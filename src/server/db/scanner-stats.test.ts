@@ -1,0 +1,206 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+process.env.DB_PATH = ':memory:'
+
+async function getDb() {
+  vi.resetModules()
+  return import('./index.js')
+}
+
+type RawDb = { prepare(sql: string): { run(...args: unknown[]): void } }
+
+// Insert a scanner_daily_stats row for a given date string ('YYYY-MM-DD').
+function insertDay(rawDb: RawDb, instanceId: number, date: string, overrides: Record<string, number> = {}) {
+  rawDb.prepare(`
+    INSERT INTO scanner_daily_stats (instance_id, date, runs, accounts_checked, accounts_actioned, accounts_silenced, accounts_frozen, accounts_suspended, ipqs_api_calls, ipqs_cache_hits)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    instanceId, date,
+    overrides.runs ?? 1,
+    overrides.accounts_checked ?? 10,
+    overrides.accounts_actioned ?? 2,
+    overrides.accounts_silenced ?? 1,
+    overrides.accounts_frozen ?? 0,
+    overrides.accounts_suspended ?? 1,
+    overrides.ipqs_api_calls ?? 5,
+    overrides.ipqs_cache_hits ?? 3,
+  )
+}
+
+describe('scanner-stats', () => {
+  let db: Awaited<ReturnType<typeof getDb>>
+  let rawDb: Awaited<ReturnType<typeof getDb>>['default']
+  let instanceId: number
+
+  beforeEach(async () => {
+    db = await getDb()
+    rawDb = db.default
+    const r = rawDb.prepare(
+      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+    ).run('https://stats.test', 'cid', 'csec')
+    instanceId = r.lastInsertRowid as number
+  })
+
+  describe('getScannerStats', () => {
+    it('returns all-zero totals when no data', () => {
+      const stats = db.getScannerStats(instanceId)
+      expect(stats.total.runs).toBe(0)
+      expect(stats.total.checked).toBe(0)
+    })
+
+    it('sums all rows into total', () => {
+      insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 2, accounts_checked: 20 })
+      insertDay(rawDb as RawDb, instanceId, '2025-02-01', { runs: 3, accounts_checked: 30 })
+      const stats = db.getScannerStats(instanceId)
+      expect(stats.total.runs).toBe(5)
+      expect(stats.total.checked).toBe(50)
+    })
+
+    it('does not include data from other instances', () => {
+      const r2 = rawDb.prepare(
+        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+      ).run('https://other.test', 'cid2', 'csec2')
+      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-01-01', { runs: 99 })
+      const stats = db.getScannerStats(instanceId)
+      expect(stats.total.runs).toBe(0)
+    })
+  })
+
+  describe('getScannerStatsByDay', () => {
+    it('returns rows for the given year/month', () => {
+      insertDay(rawDb as RawDb, instanceId, '2025-03-01')
+      insertDay(rawDb as RawDb, instanceId, '2025-03-15')
+      insertDay(rawDb as RawDb, instanceId, '2025-04-01')
+      const rows = db.getScannerStatsByDay(instanceId, 2025, 3)
+      expect(rows).toHaveLength(2)
+      expect(rows[0].period).toBe('2025-03-01')
+      expect(rows[1].period).toBe('2025-03-15')
+    })
+
+    it('returns empty array when no data for that month', () => {
+      expect(db.getScannerStatsByDay(instanceId, 2025, 6)).toHaveLength(0)
+    })
+  })
+
+  describe('getScannerStatsByMonth', () => {
+    it('groups daily rows into months', () => {
+      insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 1 })
+      insertDay(rawDb as RawDb, instanceId, '2025-01-15', { runs: 2 })
+      insertDay(rawDb as RawDb, instanceId, '2025-02-01', { runs: 4 })
+      const rows = db.getScannerStatsByMonth(instanceId, 2025)
+      const jan = rows.find(r => r.period === '2025-01')
+      const feb = rows.find(r => r.period === '2025-02')
+      expect(jan?.runs).toBe(3)
+      expect(feb?.runs).toBe(4)
+    })
+  })
+
+  describe('getScannerStatsHistory', () => {
+    it('groups by month when groupBy="month"', () => {
+      insertDay(rawDb as RawDb, instanceId, '2025-01-01')
+      insertDay(rawDb as RawDb, instanceId, '2025-02-01')
+      const rows = db.getScannerStatsHistory(instanceId, 'month')
+      const periods = rows.map(r => r.period)
+      expect(periods).toContain('2025-01')
+      expect(periods).toContain('2025-02')
+    })
+
+    it('groups by year when groupBy="year"', () => {
+      insertDay(rawDb as RawDb, instanceId, '2024-06-01')
+      insertDay(rawDb as RawDb, instanceId, '2025-06-01')
+      const rows = db.getScannerStatsHistory(instanceId, 'year')
+      const periods = rows.map(r => r.period)
+      expect(periods).toContain('2024')
+      expect(periods).toContain('2025')
+    })
+  })
+
+  describe('getAppScannerStats (cross-instance)', () => {
+    it('returns zero totals with no data', () => {
+      const stats = db.getAppScannerStats()
+      expect(stats.total.runs).toBe(0)
+    })
+
+    it('aggregates across all instances when no instanceId given', () => {
+      const r2 = rawDb.prepare(
+        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+      ).run('https://inst2.test', 'cid2', 'csec2')
+      insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 5 })
+      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-01-01', { runs: 3 })
+      const stats = db.getAppScannerStats()
+      expect(stats.total.runs).toBe(8)
+    })
+
+    it('scopes to a single instance when instanceId is given', () => {
+      const r2 = rawDb.prepare(
+        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+      ).run('https://inst2.test', 'cid2', 'csec2')
+      insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 5 })
+      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-01-01', { runs: 3 })
+      const stats = db.getAppScannerStats(instanceId)
+      expect(stats.total.runs).toBe(5)
+    })
+  })
+
+  describe('getAppScannerStatsByDay', () => {
+    it('returns daily rows across all instances', () => {
+      const r2 = rawDb.prepare(
+        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+      ).run('https://d2.test', 'cid2', 'csec2')
+      insertDay(rawDb as RawDb, instanceId, '2025-05-10', { runs: 2 })
+      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-05-10', { runs: 3 })
+      insertDay(rawDb as RawDb, instanceId, '2025-06-01', { runs: 1 })
+      const rows = db.getAppScannerStatsByDay(undefined, 2025, 5)
+      expect(rows).toHaveLength(1)
+      expect(rows[0].period).toBe('2025-05-10')
+      expect(rows[0].runs).toBe(5)
+    })
+
+    it('scopes to a single instance when instanceId given', () => {
+      insertDay(rawDb as RawDb, instanceId, '2025-05-01', { runs: 7 })
+      const rows = db.getAppScannerStatsByDay(instanceId, 2025, 5)
+      expect(rows[0].runs).toBe(7)
+    })
+  })
+
+  describe('getAppScannerStatsByMonth', () => {
+    it('groups days into months across all instances', () => {
+      const r2 = rawDb.prepare(
+        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+      ).run('https://m2.test', 'cid2', 'csec2')
+      insertDay(rawDb as RawDb, instanceId, '2025-03-01', { runs: 1 })
+      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-03-15', { runs: 2 })
+      const rows = db.getAppScannerStatsByMonth(undefined, 2025)
+      const mar = rows.find(r => r.period === '2025-03')
+      expect(mar?.runs).toBe(3)
+    })
+  })
+
+  describe('getAppScannerStatsHistory', () => {
+    it('groups by month across all instances', () => {
+      insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 1 })
+      insertDay(rawDb as RawDb, instanceId, '2025-02-01', { runs: 2 })
+      const rows = db.getAppScannerStatsHistory(undefined, 'month')
+      expect(rows.map(r => r.period)).toContain('2025-01')
+    })
+
+    it('groups by year across all instances', () => {
+      insertDay(rawDb as RawDb, instanceId, '2024-01-01', { runs: 1 })
+      insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 2 })
+      const rows = db.getAppScannerStatsHistory(undefined, 'year')
+      expect(rows.map(r => r.period)).toContain('2024')
+      expect(rows.map(r => r.period)).toContain('2025')
+    })
+
+    it('scopes to a single instance when instanceId given', () => {
+      const r2 = rawDb.prepare(
+        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+      ).run('https://h2.test', 'cid2', 'csec2')
+      insertDay(rawDb as RawDb, instanceId, '2025-06-01', { runs: 10 })
+      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-06-01', { runs: 99 })
+      const rows = db.getAppScannerStatsHistory(instanceId, 'month')
+      const jun = rows.find(r => r.period === '2025-06')
+      expect(jun?.runs).toBe(10)
+    })
+  })
+})

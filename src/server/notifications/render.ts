@@ -1,0 +1,73 @@
+import type { NotifyEvent, RenderedMessage } from './types.js'
+
+const ACTION_VERB: Record<string, { verb: string; emoji: string; color: RenderedMessage['color'] }> = {
+  suspended:   { verb: 'Suspended',   emoji: '🚫', color: 'red' },
+  frozen:      { verb: 'Froze',       emoji: '🧊', color: 'yellow' },
+  silenced:    { verb: 'Silenced',    emoji: '🔇', color: 'orange' },
+  sensitized:  { verb: 'Marked sensitive', emoji: '⚠️', color: 'orange' },
+  unsuspended: { verb: 'Unsuspended', emoji: '✅', color: 'blue' },
+  unfrozen:    { verb: 'Unfroze',     emoji: '✅', color: 'blue' },
+  unsilenced:  { verb: 'Unsilenced',  emoji: '✅', color: 'blue' },
+  approved:    { verb: 'Approved',    emoji: '✅', color: 'blue' },
+  rejected:    { verb: 'Rejected',    emoji: '🗑️', color: 'gray' },
+}
+
+function hostnameOf(url: string): string {
+  try { return new URL(url).hostname } catch { return url }
+}
+
+export function renderEvent(event: NotifyEvent): RenderedMessage {
+  if (event.kind !== 'scanner_action') {
+    // Exhaustiveness — keep compiler happy if new kinds are added.
+    throw new Error(`Unknown notify event kind`)
+  }
+  const meta = ACTION_VERB[event.action] ?? { verb: event.action, emoji: '•', color: 'gray' as const }
+  const host = hostnameOf(event.instanceUrl)
+  const userTag = event.username ? `@${event.username}` : event.accountId
+  const title = `${meta.emoji} ${meta.verb} ${userTag} on ${host}`
+  const summary = `${meta.verb} ${userTag} on ${host}`
+
+  const reasons = event.reasons && event.reasons.length > 0 ? event.reasons.slice(0, 12) : []
+
+  let scoreLine: string | null = null
+  if (event.score !== null) {
+    if (event.rawScore !== null && event.rawScore !== event.score) {
+      scoreLine = `Score: ${event.score} (raw ${event.rawScore})`
+    } else {
+      scoreLine = `Score: ${event.score}`
+    }
+  }
+
+  let thresholdLine: string | null = null
+  if (event.thresholds) {
+    const t = event.thresholds
+    thresholdLine = `Thresholds: silence ${t.silence} · freeze ${t.freeze} · suspend ${t.suspend}`
+  }
+
+  let beforeStateLine: string | null = null
+  if (event.beforeState) {
+    const s = event.beforeState
+    const flags = [
+      s.suspended ? 'suspended' : null,
+      s.silenced ? 'silenced' : null,
+      s.disabled ? 'frozen' : null,
+      !s.approved ? 'unapproved' : null,
+      !s.confirmed ? 'unconfirmed' : null,
+    ].filter(Boolean)
+    if (flags.length > 0) beforeStateLine = `Previously: ${flags.join(', ')}`
+  }
+
+  const sourceLine = event.source === 'scanner'
+    ? 'Source: scanner (automated)'
+    : event.actorUsername
+      ? `Source: admin (manual, by @${event.actorUsername})`
+      : 'Source: admin (manual)'
+
+  const appBase = (() => {
+    if (!process.env.APP_URL) return null
+    try { return new URL(process.env.APP_URL).origin } catch { return null }
+  })()
+  const link = appBase ? `${appBase}/${host}/accounts/${event.accountId}` : null
+
+  return { title, summary, reasons, scoreLine, thresholdLine, beforeStateLine, sourceLine, link, color: meta.color }
+}

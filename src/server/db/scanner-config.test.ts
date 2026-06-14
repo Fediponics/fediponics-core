@@ -1,0 +1,583 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+process.env.DB_PATH = ':memory:'
+
+async function getDb() {
+  vi.resetModules()
+  return import('./index.js')
+}
+
+describe('scanner config', () => {
+  let db: Awaited<ReturnType<typeof getDb>>
+  let instanceId: number
+
+  beforeEach(async () => {
+    db = await getDb()
+    const rawDb = (await import('./index.js')).default
+    const result = rawDb.prepare(
+      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
+    ).run('https://test.social', 'cid', 'csecret')
+    instanceId = result.lastInsertRowid as number
+  })
+
+  describe('defaults', () => {
+    it('creates default config on first access', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.enabled).toBe(false)
+      expect(config.interval_minutes).toBe(5)
+      expect(config.silence_threshold).toBe(70)
+      expect(config.freeze_threshold).toBe(90)
+      expect(config.suspend_threshold).toBe(95)
+    })
+
+    it('defaults all scoring tests to enabled', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_enabled).toBe(true)
+      expect(config.common_tlds_enabled).toBe(true)
+      expect(config.subdomain_enabled).toBe(true)
+      expect(config.night_signup_enabled).toBe(true)
+    })
+
+    it('defaults scoring test scores to their hardcoded values', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_score).toBe(30)
+      expect(config.common_tlds_score).toBe(30)
+      expect(config.subdomain_score).toBe(25)
+      expect(config.night_signup_score).toBe(35)
+    })
+
+    it('defaults custom TLD lists to null (use built-in)', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_custom).toBeNull()
+      expect(config.common_tlds_custom).toBeNull()
+      expect(config.not_common_provider_custom).toBeNull()
+    })
+
+    it('defaults ephemeral_token_mode to false (token persists across logouts)', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.ephemeral_token_mode).toBe(false)
+    })
+
+    it('round-trips ephemeral_token_mode through updateScannerConfig', () => {
+      db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
+      expect(db.getOrCreateScannerConfig(instanceId).ephemeral_token_mode).toBe(true)
+      db.updateScannerConfig(instanceId, { ephemeral_token_mode: false })
+      expect(db.getOrCreateScannerConfig(instanceId).ephemeral_token_mode).toBe(false)
+    })
+  })
+
+  describe('updates', () => {
+    it('updates individual fields', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { enabled: true, interval_minutes: 15 })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.enabled).toBe(true)
+      expect(config.interval_minutes).toBe(15)
+    })
+
+    it('returns enabled instance ids', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { enabled: true })
+      expect(db.getAllEnabledScannerInstanceIds()).toContain(instanceId)
+    })
+
+    it('does not return disabled instances', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      expect(db.getAllEnabledScannerInstanceIds()).not.toContain(instanceId)
+    })
+
+    it('updates scoring test enabled flags', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { suspicious_tlds_enabled: false, night_signup_enabled: false })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_enabled).toBe(false)
+      expect(config.night_signup_enabled).toBe(false)
+    })
+
+    it('updates scoring test scores', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { suspicious_tlds_score: 50, subdomain_score: 10 })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_score).toBe(50)
+      expect(config.subdomain_score).toBe(10)
+    })
+  })
+
+  describe('custom TLD lists', () => {
+    it('round-trips suspicious_tlds_custom as a string array', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { suspicious_tlds_custom: ['tk', 'xyz', 'top'] })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_custom).toEqual(['tk', 'xyz', 'top'])
+    })
+
+    it('round-trips common_tlds_custom as a string array', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { common_tlds_custom: ['com', 'net', 'social'] })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.common_tlds_custom).toEqual(['com', 'net', 'social'])
+    })
+
+    it('can reset custom TLD list back to null', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { suspicious_tlds_custom: ['tk'] })
+      db.updateScannerConfig(instanceId, { suspicious_tlds_custom: null })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_custom).toBeNull()
+    })
+
+    it('round-trips not_common_provider_custom as a string array', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { not_common_provider_custom: ['gmail.com', 'fastmail.com'] })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.not_common_provider_custom).toEqual(['gmail.com', 'fastmail.com'])
+    })
+
+    it('can reset not_common_provider_custom back to null', () => {
+      db.getOrCreateScannerConfig(instanceId)
+      db.updateScannerConfig(instanceId, { not_common_provider_custom: ['gmail.com'] })
+      db.updateScannerConfig(instanceId, { not_common_provider_custom: null })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.not_common_provider_custom).toBeNull()
+    })
+  })
+
+  // Regression: a non-array JSON value in a *_custom column (e.g. the string
+  // "false", a number, or an object) used to flow through safeJsonParse as
+  // `string[]` and crash UI code at .join(). The parser now validates shape.
+  describe('shape-validated JSON columns', () => {
+    async function writeRaw(column: string, rawJson: string) {
+      const rawDb = (await import('./index.js')).default
+      db.getOrCreateScannerConfig(instanceId)
+      rawDb.prepare(`UPDATE bot_scanner_config SET ${column} = ? WHERE instance_id = ?`).run(rawJson, instanceId)
+    }
+
+    const corruptValues = [
+      ['JSON string', '"false"'],
+      ['JSON number', '42'],
+      ['JSON boolean true', 'true'],
+      ['JSON null literal', 'null'],
+      ['JSON object', '{"a":1}'],
+      ['malformed JSON', '{not json'],
+    ] as const
+
+    const stringArrayColumns = [
+      'suspicious_tlds_custom',
+      'common_tlds_custom',
+      'payment_domains_custom',
+      'commercial_domains_custom',
+      'not_common_provider_custom',
+      'last_run_service_errors',
+    ] as const
+
+    for (const column of stringArrayColumns) {
+      for (const [desc, raw] of corruptValues) {
+        it(`returns null for ${column} when DB holds ${desc}`, async () => {
+          await writeRaw(column, raw)
+          const config = db.getOrCreateScannerConfig(instanceId)
+          expect(config[column]).toBeNull()
+        })
+      }
+
+      it(`returns null for ${column} when array contains non-strings`, async () => {
+        await writeRaw(column, '[1, 2, 3]')
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config[column]).toBeNull()
+      })
+
+      it(`accepts valid string array for ${column} (and .join works)`, async () => {
+        await writeRaw(column, '["a","b","c"]')
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config[column]).toEqual(['a', 'b', 'c'])
+        expect(() => (config[column] ?? []).join(' ')).not.toThrow()
+      })
+    }
+
+    const objectArrayColumns = ['commercial_keyword_lists', 'custom_keyword_groups'] as const
+
+    for (const column of objectArrayColumns) {
+      for (const [desc, raw] of corruptValues) {
+        it(`returns null for ${column} when DB holds ${desc}`, async () => {
+          await writeRaw(column, raw)
+          const config = db.getOrCreateScannerConfig(instanceId)
+          expect(config[column]).toBeNull()
+        })
+      }
+
+      it(`returns null for ${column} when array contains primitives`, async () => {
+        await writeRaw(column, '[1, "x", true]')
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config[column]).toBeNull()
+      })
+    }
+
+    const signalColumns = [
+      'username_signals',
+      'email_signals',
+      'account_signals',
+      'activity_signals',
+      'post_signals',
+      'ip_signals',
+    ] as const
+
+    for (const column of signalColumns) {
+      it(`falls back to defaults for ${column} when DB holds an array`, async () => {
+        await writeRaw(column, '[1,2,3]')
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config[column]).toBeDefined()
+        expect(typeof config[column]).toBe('object')
+        expect(Array.isArray(config[column])).toBe(false)
+      })
+
+      it(`falls back to defaults for ${column} when DB holds a primitive`, async () => {
+        await writeRaw(column, '"oops"')
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(typeof config[column]).toBe('object')
+        expect(Array.isArray(config[column])).toBe(false)
+      })
+    }
+  })
+
+  describe('sweepCorruptScannerJson', () => {
+    async function readRaw(column: string): Promise<unknown> {
+      const rawDb = (await import('./index.js')).default
+      const row = rawDb.prepare(`SELECT ${column} AS value FROM bot_scanner_config WHERE instance_id = ?`).get(instanceId) as { value: unknown }
+      return row.value
+    }
+
+    async function writeRawDirect(column: string, rawJson: string) {
+      const rawDb = (await import('./index.js')).default
+      db.getOrCreateScannerConfig(instanceId)
+      rawDb.prepare(`UPDATE bot_scanner_config SET ${column} = ? WHERE instance_id = ?`).run(rawJson, instanceId)
+    }
+
+    it.each([
+      ['number stored as JSON', 'commercial_domains_custom', '20'],
+      ['quoted string', 'payment_domains_custom', '"oops"'],
+      ['boolean', 'suspicious_tlds_custom', 'true'],
+      ['object instead of array', 'common_tlds_custom', '{"a":1}'],
+      ['malformed JSON', 'last_run_service_errors', '{not json'],
+      ['array of numbers', 'commercial_domains_custom', '[1,2,3]'],
+      ['quoted string', 'not_common_provider_custom', '"gmail.com"'],
+    ])('nulls out string[] column with %s', async (_desc, column, raw) => {
+      await writeRawDirect(column, raw)
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      expect(await readRaw(column)).toBeNull()
+    })
+
+    it.each([
+      ['number stored as JSON', 'commercial_keyword_lists', '20'],
+      ['quoted string', 'commercial_keyword_lists', '"oops"'],
+      ['malformed JSON', 'custom_keyword_groups', '{not json'],
+      ['array of strings (not objects)', 'commercial_keyword_lists', '["t.me"]'],
+      ['array of mixed primitives', 'custom_keyword_groups', '[1,"x",true]'],
+    ])('nulls out object[] column with %s', async (_desc, column, raw) => {
+      await writeRawDirect(column, raw)
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      expect(await readRaw(column)).toBeNull()
+    })
+
+    it.each([
+      ['array instead of object', 'username_signals', '[1,2,3]'],
+      ['quoted string', 'email_signals', '"oops"'],
+      ['number', 'account_signals', '42'],
+      ['malformed JSON', 'activity_signals', '{not json'],
+    ])('nulls out object column with %s', async (_desc, column, raw) => {
+      await writeRawDirect(column, raw)
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      expect(await readRaw(column)).toBeNull()
+    })
+
+    it('preserves valid string arrays in string[] columns', async () => {
+      await writeRawDirect('commercial_domains_custom', '["a.com","b.com"]')
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      expect(await readRaw('commercial_domains_custom')).toBe('["a.com","b.com"]')
+    })
+
+    it('preserves valid object arrays in object[] columns', async () => {
+      await writeRawDirect('commercial_keyword_lists', '[{"code":"x","label":"X","enabled":true,"score":10,"custom":null}]')
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      expect(await readRaw('commercial_keyword_lists')).toBe('[{"code":"x","label":"X","enabled":true,"score":10,"custom":null}]')
+    })
+
+    it('preserves valid JSON objects in object columns', async () => {
+      await writeRawDirect('username_signals', '{"hex":{"enabled":true,"score":30}}')
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      expect(await readRaw('username_signals')).toBe('{"hex":{"enabled":true,"score":30}}')
+    })
+
+    it('leaves NULL columns untouched', async () => {
+      db.getOrCreateScannerConfig(instanceId)
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      expect(await readRaw('commercial_domains_custom')).toBeNull()
+      expect(await readRaw('username_signals')).toBeNull()
+    })
+
+    it('is idempotent: a second sweep is a no-op on cleaned data', async () => {
+      await writeRawDirect('commercial_domains_custom', '20')
+      await writeRawDirect('username_signals', '[1,2,3]')
+      const { sweepCorruptScannerJson } = await import('./schema.js')
+      sweepCorruptScannerJson()
+      sweepCorruptScannerJson()
+      expect(await readRaw('commercial_domains_custom')).toBeNull()
+      expect(await readRaw('username_signals')).toBeNull()
+    })
+  })
+
+  describe('sweepCorruptScannerIntegers', () => {
+    async function readRaw(column: string): Promise<unknown> {
+      const rawDb = (await import('./index.js')).default
+      const row = rawDb.prepare(`SELECT ${column} AS value FROM bot_scanner_config WHERE instance_id = ?`).get(instanceId) as { value: unknown }
+      return row.value
+    }
+
+    async function writeRawInt(column: string, value: unknown) {
+      const rawDb = (await import('./index.js')).default
+      db.getOrCreateScannerConfig(instanceId)
+      rawDb.prepare(`UPDATE bot_scanner_config SET ${column} = ? WHERE instance_id = ?`).run(value, instanceId)
+    }
+
+    it.each([
+      ['timezone string in suspend_threshold', 'suspend_threshold', 'America/New_York'],
+      ['timezone string in freeze_threshold', 'freeze_threshold', 'America/New_York'],
+      ['timezone string in silence_threshold', 'silence_threshold', 'America/New_York'],
+      ['text in a score column', 'suspicious_tlds_score', 'oops'],
+      ['text in interval_minutes', 'interval_minutes', 'five'],
+    ])('nulls out %s', async (_desc, column, value) => {
+      await writeRawInt(column, value)
+      const { sweepCorruptScannerIntegers } = await import('./schema.js')
+      sweepCorruptScannerIntegers()
+      expect(await readRaw(column)).toBeNull()
+    })
+
+    it('preserves valid integer values', async () => {
+      await writeRawInt('suspend_threshold', 95)
+      await writeRawInt('suspicious_tlds_score', 30)
+      const { sweepCorruptScannerIntegers } = await import('./schema.js')
+      sweepCorruptScannerIntegers()
+      expect(await readRaw('suspend_threshold')).toBe(95)
+      expect(await readRaw('suspicious_tlds_score')).toBe(30)
+    })
+
+    it('leaves NULL columns untouched', async () => {
+      db.getOrCreateScannerConfig(instanceId)
+      const { sweepCorruptScannerIntegers } = await import('./schema.js')
+      sweepCorruptScannerIntegers()
+      expect(await readRaw('suspend_threshold')).toBeNull()
+    })
+
+    it('is idempotent: a second sweep is a no-op on cleaned data', async () => {
+      await writeRawInt('suspend_threshold', 'America/New_York')
+      const { sweepCorruptScannerIntegers } = await import('./schema.js')
+      sweepCorruptScannerIntegers()
+      sweepCorruptScannerIntegers()
+      expect(await readRaw('suspend_threshold')).toBeNull()
+    })
+  })
+
+  describe('areEnabledThresholdsOrdered', () => {
+    it('accepts strictly increasing values when all enabled', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      expect(areEnabledThresholdsOrdered(70, true, 80, true, 90, true)).toBe(true)
+      expect(areEnabledThresholdsOrdered(1, true, 2, true, 3, true)).toBe(true)
+    })
+
+    it('rejects freeze <= silence when both enabled', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      expect(areEnabledThresholdsOrdered(70, true, 70, true, 90, true)).toBe(false)
+      expect(areEnabledThresholdsOrdered(80, true, 70, true, 90, true)).toBe(false)
+    })
+
+    it('rejects suspend <= freeze when both enabled', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      expect(areEnabledThresholdsOrdered(70, true, 80, true, 80, true)).toBe(false)
+      expect(areEnabledThresholdsOrdered(70, true, 80, true, 75, true)).toBe(false)
+    })
+
+    it('ignores an out-of-order disabled freeze', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      // freeze=90 (off) > suspend=80 (on) — disabled freeze should not block
+      expect(areEnabledThresholdsOrdered(70, true, 90, false, 80, true)).toBe(true)
+      // freeze=7 (off) < silence=70 (on) — disabled freeze should not block
+      expect(areEnabledThresholdsOrdered(70, true, 7, false, 95, true)).toBe(true)
+    })
+
+    it('ignores an out-of-order disabled silence', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      expect(areEnabledThresholdsOrdered(95, false, 80, true, 90, true)).toBe(true)
+    })
+
+    it('ignores an out-of-order disabled suspend', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      expect(areEnabledThresholdsOrdered(70, true, 80, true, 50, false)).toBe(true)
+    })
+
+    it('still enforces silence < suspend when freeze is disabled', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      expect(areEnabledThresholdsOrdered(80, true, 50, false, 70, true)).toBe(false)
+      expect(areEnabledThresholdsOrdered(80, true, 50, false, 80, true)).toBe(false)
+    })
+
+    it('accepts any values when all disabled', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      expect(areEnabledThresholdsOrdered(95, false, 50, false, 30, false)).toBe(true)
+    })
+  })
+
+  describe('normalizeThresholds', () => {
+    it('returns input unchanged when already ordered and all enabled', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(70, true, 90, true, 95, true)).toEqual({ silence: 70, freeze: 90, suspend: 95 })
+    })
+
+    it('bumps an enabled freeze above silence using default when default suffices', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(70, true, 7, true, 95, true)).toEqual({ silence: 70, freeze: 90, suspend: 95 })
+    })
+
+    it('bumps an enabled suspend above an enabled freeze', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(91, true, 7, true, 50, true)).toEqual({ silence: 91, freeze: 92, suspend: 95 })
+    })
+
+    it('clamps a disabled freeze that sits above the enabled suspend', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      // user lowered suspend to 80; disabled freeze=90 needs to fit below
+      expect(normalizeThresholds(70, true, 90, false, 80, true)).toEqual({ silence: 70, freeze: 79, suspend: 80 })
+    })
+
+    it('clamps a disabled freeze that sits below the enabled silence', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(70, true, 7, false, 95, true)).toEqual({ silence: 70, freeze: 71, suspend: 95 })
+    })
+
+    it('leaves an in-range disabled freeze alone', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(70, true, 85, false, 95, true)).toEqual({ silence: 70, freeze: 85, suspend: 95 })
+    })
+
+    it('clamps a disabled silence to sit below freeze', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(95, false, 80, true, 90, true)).toEqual({ silence: 79, freeze: 80, suspend: 90 })
+    })
+
+    it('clamps a disabled suspend to sit above freeze', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(70, true, 80, true, 50, false)).toEqual({ silence: 70, freeze: 80, suspend: 81 })
+    })
+
+    it('preserves disabled value when its position is already valid', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      // freeze off at 85, between silence 70 and suspend 95 — no change
+      expect(normalizeThresholds(70, true, 85, false, 95, true).freeze).toBe(85)
+    })
+
+    it('clamps repaired values to 100', async () => {
+      const { normalizeThresholds } = await import('./scanner-config.js')
+      expect(normalizeThresholds(99, true, 50, true, 50, true).freeze).toBe(100)
+    })
+
+    it('handles multiple disabled thresholds together', async () => {
+      const { normalizeThresholds, areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      // all three off, weird values — result should be strictly ordered for safety
+      const r = normalizeThresholds(70, false, 50, false, 30, false)
+      expect(r.silence).toBeLessThan(r.freeze)
+      expect(r.freeze).toBeLessThan(r.suspend)
+      expect(areEnabledThresholdsOrdered(r.silence, true, r.freeze, true, r.suspend, true)).toBe(true)
+    })
+  })
+
+  describe('threshold repair on load', () => {
+    async function setRaw(
+      silence: number | null, freeze: number | null, suspend: number | null,
+      opts: { silenceOn?: boolean; freezeOn?: boolean; suspendOn?: boolean } = {},
+    ) {
+      const { silenceOn = true, freezeOn = true, suspendOn = true } = opts
+      const rawDb = (await import('./index.js')).default
+      db.getOrCreateScannerConfig(instanceId)
+      rawDb.prepare(
+        'UPDATE bot_scanner_config SET silence_threshold = ?, silence_enabled = ?, freeze_threshold = ?, freeze_enabled = ?, suspend_threshold = ?, suspend_enabled = ? WHERE instance_id = ?'
+      ).run(silence, silenceOn ? 1 : 0, freeze, freezeOn ? 1 : 0, suspend, suspendOn ? 1 : 0, instanceId)
+    }
+
+    it('returns repaired thresholds when DB row has freeze <= silence', async () => {
+      await setRaw(70, 7, 95)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.silence_threshold).toBe(70)
+      expect(config.freeze_threshold).toBe(90)
+      expect(config.suspend_threshold).toBe(95)
+    })
+
+    it('returns repaired thresholds when DB row has suspend <= freeze', async () => {
+      await setRaw(70, 85, 80)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.silence_threshold).toBe(70)
+      expect(config.freeze_threshold).toBe(85)
+      expect(config.suspend_threshold).toBe(95)
+    })
+
+    it('returns repaired thresholds when NULL columns combined with bad value violate order', async () => {
+      // silence NULL = default 70, freeze stored at 7 → freeze repaired to default 90, suspend NULL = default 95
+      await setRaw(null, 7, null)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.silence_threshold).toBe(70)
+      expect(config.freeze_threshold).toBe(90)
+      expect(config.suspend_threshold).toBe(95)
+    })
+
+    it('returns config that always satisfies the enabled-threshold ordering', async () => {
+      const { areEnabledThresholdsOrdered } = await import('./scanner-config.js')
+      await setRaw(85, 7, 50)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(areEnabledThresholdsOrdered(
+        config.silence_threshold, config.silence_enabled,
+        config.freeze_threshold, config.freeze_enabled,
+        config.suspend_threshold, config.suspend_enabled,
+      )).toBe(true)
+    })
+
+    it('leaves valid stored thresholds unchanged on load', async () => {
+      await setRaw(60, 75, 88)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.silence_threshold).toBe(60)
+      expect(config.freeze_threshold).toBe(75)
+      expect(config.suspend_threshold).toBe(88)
+    })
+
+    it('falls back to default when suspend_threshold holds a non-integer (e.g. timezone string)', async () => {
+      const rawDb = (await import('./index.js')).default
+      db.getOrCreateScannerConfig(instanceId)
+      rawDb.prepare('UPDATE bot_scanner_config SET suspend_threshold = ? WHERE instance_id = ?').run('America/New_York', instanceId)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspend_threshold).toBe(95)
+      expect(typeof config.suspend_threshold).toBe('number')
+    })
+
+    it('falls back to default when a score column holds a non-integer', async () => {
+      const rawDb = (await import('./index.js')).default
+      db.getOrCreateScannerConfig(instanceId)
+      rawDb.prepare('UPDATE bot_scanner_config SET suspicious_tlds_score = ? WHERE instance_id = ?').run('oops', instanceId)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.suspicious_tlds_score).toBe(30)
+    })
+
+    it('does not block-repair when a disabled freeze sits above an enabled suspend', async () => {
+      // freeze is OFF and 90 > suspend 80 — load should normalize freeze to fit
+      // under suspend (not bump suspend), because the disabled threshold has
+      // no behavioral effect and shouldn't dictate the enabled value.
+      await setRaw(70, 90, 80, { freezeOn: false })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.silence_threshold).toBe(70)
+      expect(config.suspend_threshold).toBe(80)
+      expect(config.freeze_enabled).toBe(false)
+      expect(config.freeze_threshold).toBe(79)
+    })
+  })
+})

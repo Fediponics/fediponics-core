@@ -1,0 +1,185 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import crypto from 'crypto'
+
+process.env.DB_PATH = ':memory:'
+process.env.MASTO_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+
+async function getDb() {
+  vi.resetModules()
+  const { initEncryption } = await import('../encryption.js')
+  initEncryption()
+  return import('./index.js')
+}
+
+describe('instances', () => {
+  let db: Awaited<ReturnType<typeof getDb>>
+  let rawDb: Awaited<ReturnType<typeof getDb>>['default']
+
+  beforeEach(async () => {
+    db = await getDb()
+    rawDb = db.default
+  })
+
+  function seedInstance(url = 'https://a.test', clientSecret = 'sec') {
+    // Insert via insertInstance so client_secret is encrypted
+    return db.insertInstance(url, 'cid', clientSecret, 'read admin:read admin:write')
+  }
+
+  describe('insertInstance / getInstanceByUrl / getInstanceById', () => {
+    it('round-trips client_secret through encryption', () => {
+      const inst = seedInstance('https://enc.test', 'super-secret')
+      const byUrl = db.getInstanceByUrl('https://enc.test')!
+      expect(byUrl.client_secret).toBe('super-secret')
+      const byId = db.getInstanceById(inst.id)!
+      expect(byId.client_secret).toBe('super-secret')
+    })
+
+    it('returns null for unknown url / id', () => {
+      expect(db.getInstanceByUrl('https://missing.test')).toBeNull()
+      expect(db.getInstanceById(999)).toBeNull()
+    })
+  })
+
+  describe('getInstanceIdByHostname', () => {
+    it('resolves hostname to instance', () => {
+      const inst = seedInstance('https://host.test')
+      const result = db.getInstanceIdByHostname('host.test')
+      expect(result?.id).toBe(inst.id)
+      expect(result?.instance_url).toBe('https://host.test')
+    })
+
+    it('returns null for unknown hostname', () => {
+      expect(db.getInstanceIdByHostname('nope.test')).toBeNull()
+    })
+  })
+
+  describe('updateInstanceCredentials', () => {
+    it('replaces client_id, client_secret, and registered_scope', () => {
+      const inst = seedInstance()
+      db.updateInstanceCredentials(inst.id, 'new-cid', 'new-sec', 'read')
+      const updated = db.getInstanceById(inst.id)!
+      expect(updated.client_id).toBe('new-cid')
+      expect(updated.client_secret).toBe('new-sec')
+      expect(updated.registered_scope).toBe('read')
+    })
+  })
+
+  describe('clearInstanceCredentials', () => {
+    it('returns true and blanks out credentials', () => {
+      const inst = seedInstance()
+      expect(db.clearInstanceCredentials(inst.id)).toBe(true)
+      const row = rawDb.prepare('SELECT client_id, client_secret FROM instances WHERE id = ?').get(inst.id) as { client_id: string; client_secret: string }
+      expect(row.client_id).toBe('')
+      expect(row.client_secret).toBe('')
+    })
+
+    it('returns false for unknown id', () => {
+      expect(db.clearInstanceCredentials(999)).toBe(false)
+    })
+  })
+
+  describe('setInstanceNotes / setInstanceActiveUsers', () => {
+    it('setInstanceNotes persists notes', () => {
+      const inst = seedInstance()
+      db.setInstanceNotes(inst.id, 'my notes')
+      const detail = db.getInstanceDetail(inst.id)!
+      expect(detail.notes).toBe('my notes')
+    })
+
+    it('setInstanceActiveUsers stores the count', () => {
+      const inst = seedInstance()
+      db.setInstanceActiveUsers(inst.id, 42)
+      const detail = db.getInstanceDetail(inst.id)!
+      expect(detail.active_users).toBe(42)
+    })
+  })
+
+  describe('getInstanceDetail', () => {
+    it('returns null for unknown instance', () => {
+      expect(db.getInstanceDetail(999)).toBeNull()
+    })
+
+    it('lists users attached to the instance', () => {
+      const inst = seedInstance()
+      const appUser = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
+      rawDb.prepare('INSERT INTO tokens (instance_id, access_token, scope, username, app_user_id) VALUES (?, ?, ?, ?, ?)').run(inst.id, 'tok', 'read', 'alice', appUser.lastInsertRowid)
+      const detail = db.getInstanceDetail(inst.id)!
+      expect(detail.users).toHaveLength(1)
+      expect(detail.users[0].username).toBe('alice')
+    })
+
+    it('has_credentials is false when client_id is empty', () => {
+      const inst = seedInstance()
+      db.clearInstanceCredentials(inst.id)
+      expect(db.getInstanceDetail(inst.id)!.has_credentials).toBe(false)
+    })
+  })
+
+  describe('listInstances', () => {
+    beforeEach(() => {
+      seedInstance('https://alpha.test')
+      seedInstance('https://beta.test')
+      seedInstance('https://gamma.test')
+    })
+
+    it('returns all instances with total count', () => {
+      const { instances, total } = db.listInstances()
+      expect(total).toBe(3)
+      expect(instances).toHaveLength(3)
+    })
+
+    it('filters by search string', () => {
+      const { instances, total } = db.listInstances({ search: 'beta' })
+      expect(total).toBe(1)
+      expect(instances[0].instance_url).toBe('https://beta.test')
+    })
+
+    it('respects limit and offset', () => {
+      const page1 = db.listInstances({ limit: 2, offset: 0 })
+      const page2 = db.listInstances({ limit: 2, offset: 2 })
+      expect(page1.instances).toHaveLength(2)
+      expect(page2.instances).toHaveLength(1)
+    })
+  })
+
+  describe('getInstanceStats', () => {
+    it('returns zeros when no instances', () => {
+      const stats = db.getInstanceStats()
+      expect(stats.total_instances).toBe(0)
+    })
+
+    it('counts total instances and scanner-enabled ones', () => {
+      const inst1 = seedInstance('https://s1.test')
+      const inst2 = seedInstance('https://s2.test')
+      rawDb.prepare('INSERT INTO bot_scanner_config (instance_id, enabled) VALUES (?, 1)').run(inst1.id)
+      rawDb.prepare('INSERT INTO bot_scanner_config (instance_id, enabled) VALUES (?, 0)').run(inst2.id)
+      const stats = db.getInstanceStats()
+      expect(stats.total_instances).toBe(2)
+      expect(stats.scanner_instances).toBe(1)
+    })
+  })
+
+  describe('getInstanceSetting / setInstanceSetting', () => {
+    it('stores and retrieves a plain setting', () => {
+      db.setInstanceSetting('https://a.test', 'some_key', 'hello')
+      expect(db.getInstanceSetting('https://a.test', 'some_key')).toBe('hello')
+    })
+
+    it('encrypts and decrypts sensitive keys (ipqs_api_key)', () => {
+      db.setInstanceSetting('https://a.test', 'ipqs_api_key', 'secret-key-value')
+      const raw = rawDb.prepare("SELECT value FROM instance_settings WHERE instance_url = ? AND key = 'ipqs_api_key'").get('https://a.test') as { value: string }
+      expect(raw.value).not.toBe('secret-key-value') // stored encrypted
+      expect(db.getInstanceSetting('https://a.test', 'ipqs_api_key')).toBe('secret-key-value')
+    })
+
+    it('deletes the setting when value is null', () => {
+      db.setInstanceSetting('https://a.test', 'some_key', 'hello')
+      db.setInstanceSetting('https://a.test', 'some_key', null)
+      expect(db.getInstanceSetting('https://a.test', 'some_key')).toBeNull()
+    })
+
+    it('returns null for missing keys', () => {
+      expect(db.getInstanceSetting('https://a.test', 'nonexistent')).toBeNull()
+    })
+  })
+})
