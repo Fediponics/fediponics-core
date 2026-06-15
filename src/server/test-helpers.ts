@@ -1,60 +1,20 @@
-// Minimal Express app + DB seed helpers for route-level integration tests.
-// Mirrors the shape of index.ts (json body, CSRF guard, /api session injection)
-// but skips production-only bits — helmet, Sentry, rate limiters, the OAuth
-// callback flow, the webhook receiver, static file serving — so tests stay
-// hermetic and fast.
+// Express app + DB seed helpers for route-level integration tests.
+//
+// buildTestApp delegates to the REAL createCoreApp factory (with rate limiting
+// disabled, since tests fire many requests from one IP) so tests validate the
+// production middleware order — CSRF guard, /api session injection, the
+// /bot-scanner-before-CSRF mount, and the /api JSON-404 fallback — rather than a
+// hand-maintained parallel app that could silently drift. Static file serving
+// stays off because NODE_ENV is not 'production' under vitest.
 //
 // Each test file should set `process.env.DB_PATH = ':memory:'` at module-load
 // time AND call `vi.resetModules()` then re-import this module from inside a
 // `beforeEach` so the DB is fresh per test.
 
-import express, { Request, Response, NextFunction } from 'express'
-import authRouter, { getSessionIdFromRequest } from './auth.js'
-import scannerRouter from './scanner-routes.js'
-import notificationRouter from './notification-routes.js'
-import botScannerRouter from './bot-scanner-routes.js'
-import mastodonProxyRouter from './api/mastodon-proxy.js'
-import { getSessionById } from './db/index.js'
+import { createCoreApp } from './create-app.js'
 
 export function buildTestApp() {
-  const app = express()
-  app.use(express.json({ limit: '50kb' }))
-
-  // /bot-scanner is mounted BEFORE the CSRF guard and session middleware in
-  // production. Keep the same ordering here so tests catch any accidental
-  // dependency on session state.
-  app.use('/bot-scanner', botScannerRouter)
-
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
-      if (!req.headers['x-requested-with']) {
-        res.status(403).json({ error: 'Forbidden' })
-        return
-      }
-    }
-    next()
-  })
-
-  app.use('/auth', authRouter)
-
-  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
-    const sessionId = getSessionIdFromRequest(req)
-    if (sessionId) {
-      const session = getSessionById(sessionId)
-      if (session) req.session = session
-    }
-    if (!req.session) {
-      res.status(401).json({ error: 'Not authenticated' })
-      return
-    }
-    next()
-  })
-
-  app.use('/api/scanner', scannerRouter)
-  app.use('/api/notifications', notificationRouter)
-  app.use('/api', mastodonProxyRouter)
-
-  return app
+  return createCoreApp({}, { rateLimiting: false })
 }
 
 // Seeds the DB with an instance + token + session and returns the cookie value
