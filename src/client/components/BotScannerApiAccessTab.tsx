@@ -47,7 +47,7 @@ export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: s
 
       <section className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">
         <div className="flex items-baseline gap-3">
-          <span className="flex-shrink-0 w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center justify-center">1</span>
+          <span className="shrink-0 w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center justify-center">1</span>
           <h2 className="text-base font-semibold text-gray-800">Create a Mastodon access token</h2>
         </div>
         <p className="text-sm text-gray-600 pl-9">
@@ -72,7 +72,7 @@ export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: s
 
       <section className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">
         <div className="flex items-baseline gap-3">
-          <span className="flex-shrink-0 w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center justify-center">2</span>
+          <span className="shrink-0 w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center justify-center">2</span>
           <h2 className="text-base font-semibold text-gray-800">POST to /bot-scanner/run</h2>
         </div>
         <div className="pl-9 space-y-2">
@@ -80,7 +80,7 @@ export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: s
             <p className="text-sm text-gray-600">Replace <code className="font-mono bg-gray-50 px-1 rounded">YOUR_MASTODON_TOKEN</code> with the token from step 1.</p>
             <button
               onClick={copyCurl}
-              className="px-3 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 flex-shrink-0"
+              className="px-3 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 shrink-0"
             >
               {copied ? 'Copied' : 'Copy'}
             </button>

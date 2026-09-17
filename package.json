@@ -1,0 +1,73 @@
+{
+  "name": "fediponics-core",
+  "version": "0.1.0",
+  "description": "Open-source core of Fediponics — Mastodon bot-scanning, scoring, and moderation engine.",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"vite\" \"NODE_ENV=development tsx watch src/server/index.ts\"",
+    "build": "vite build && tsc -p tsconfig.server.json && cp -r src/server/blocklists dist/server/",
+    "start": "node dist/server/index.js",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@blackglory/better-sqlite3-migrations": "^0.2.2",
+    "@sentry/node": "^10.52.0",
+    "better-sqlite3": "^12.6.2",
+    "dompurify": "^3.4.12",
+    "dotenv": "^17.3.1",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.5.2",
+    "franc": "^6.2.0",
+    "helmet": "^8.1.0",
+    "multer": "^2.2.0",
+    "re2js": "^2.8.6",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6",
+    "react-router-dom": "^7.15.1",
+    "recharts": "^3.8.1",
+    "undici": "^8.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tailwindcss/postcss": "^4.3.1",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/better-sqlite3": "^7.6.8",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.2.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.15",
+    "@types/react-dom": "^19.2.3",
+    "@types/supertest": "^7.2.0",
+    "@vitejs/plugin-react": "^6.0.2",
+    "@vitest/coverage-v8": "^4.1.8",
+    "concurrently": "^10.0.3",
+    "eslint": "^10.3.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^29.1.1",
+    "postcss": "^8.5.10",
+    "supertest": "^7.2.2",
+    "tailwindcss": "^4.3.1",
+    "tsx": "^4.7.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.59.3",
+    "vite": "^8.0.14",
+    "vitest": "^4.1.7"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@10.32.0",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
+  },
+  "license": "SEE LICENSE IN LICENSE"
+}

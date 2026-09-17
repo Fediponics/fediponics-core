@@ -6,7 +6,7 @@ const TEST_KEY = Buffer.alloc(32, 0xab).toString('base64')
 
 describe('encryption', () => {
   beforeAll(() => {
-    process.env.MASTO_ENCRYPTION_KEY = TEST_KEY
+    process.env.FEDIPONICS_ENCRYPTION_KEY = TEST_KEY
     initEncryption()
   })
 
@@ -54,16 +54,16 @@ describe('encryption', () => {
     afterEach(() => {
       vi.unstubAllEnvs()
       // Re-initialize with the valid test key so later tests still have a working _key.
-      process.env.MASTO_ENCRYPTION_KEY = TEST_KEY
+      process.env.FEDIPONICS_ENCRYPTION_KEY = TEST_KEY
       initEncryption()
     })
 
-    it('throws if MASTO_ENCRYPTION_KEY is missing', () => {
-      vi.stubEnv('MASTO_ENCRYPTION_KEY', undefined as unknown as string)
-      expect(() => initEncryption()).toThrow('MASTO_ENCRYPTION_KEY')
+    it('throws if FEDIPONICS_ENCRYPTION_KEY is missing', () => {
+      vi.stubEnv('FEDIPONICS_ENCRYPTION_KEY', undefined as unknown as string)
+      expect(() => initEncryption()).toThrow('FEDIPONICS_ENCRYPTION_KEY')
     })
     it('throws if the key is not 32 bytes', () => {
-      vi.stubEnv('MASTO_ENCRYPTION_KEY', Buffer.alloc(16).toString('base64'))
+      vi.stubEnv('FEDIPONICS_ENCRYPTION_KEY', Buffer.alloc(16).toString('base64'))
       expect(() => initEncryption()).toThrow('32-byte')
     })
   })

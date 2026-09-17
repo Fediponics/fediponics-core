@@ -1,13 +1,14 @@
 import { TOP_EMAIL_DOMAINS } from './scanner-constants.js'
 import { checkDomainMx, checkStopForumSpam, checkGravatar, checkDomainHttps, checkTorExitNode, checkIpqsEmail, checkIpqsIp, checkAbuseIpdbIp } from './scanner-dns.js'
-import { getIpqsCacheEntry, setIpqsCacheEntry } from './db/index.js'
+import { getIpqsCacheEntry, setIpqsCacheEntry, getSfsCacheEntry, setSfsCacheEntry } from './db/index.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
 import { mastodonFetch } from './scanner-mastodon.js'
 import type { AdminAccount, MastodonStatus, ScoreResult, DomainDnsResult, ScoringOptions } from './scanner-types.js'
+import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
 import { scoreUsernameSignals } from './scanner-scoring-username.js'
 import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
-import { scoreAccountSignals } from './scanner-scoring-account.js'
+import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
 import { scoreIpSignals } from './scanner-scoring-ip.js'
 
 export type { ScoringOptions }
@@ -20,7 +21,8 @@ export async function scoreAccount(
   timezone: string | null,
   seenIps: Map<string, number>,
   seenDisplayNames: Map<string, number>,
-  options?: ScoringOptions
+  options?: ScoringOptions,
+  inviteBatch?: InviteRequestBatch
 ): Promise<ScoreResult> {
   const usernameSignalConfig = options?.usernameSignals ?? DEFAULT_USERNAME_SIGNALS
   const emailSignalConfig = options?.emailSignals ?? DEFAULT_EMAIL_SIGNALS
@@ -61,6 +63,27 @@ export async function scoreAccount(
       : Promise.resolve(false)
 
   const emailNorm = account.email ? normalizeEmail(account.email) : null
+  const emailDomain = emailNorm ? (emailNorm.split('@')[1] ?? '') : ''
+  const emailDomainLower = emailDomain.toLowerCase()
+  const ipCacheType = options?.ipVendor === 'abuseipdb' ? 'abuseipdb_ip' : 'ip'
+
+  // Fetched together, not one `await` per signal, so these quick cache checks
+  // don't stagger when the real network calls below get kicked off — see
+  // "Kick off all async I/O concurrently" above. Each condition mirrors the
+  // one guarding its own block below; a mismatch here would only cost an
+  // unneeded cache read, never a wrong decision (the real condition is
+  // checked again in each block).
+  const [prefetchedIpqsEmail, prefetchedIpqsIp, prefetchedSfs] = await Promise.all([
+    !pre && options?.ipqsApiKey && emailNorm && options.ipVendor !== 'abuseipdb'
+      ? getIpqsCacheEntry<IpqsEmailResult>('email', emailNorm)
+      : Promise.resolve(null),
+    !pre && account.ip && options?.ipqsApiKey
+      ? getIpqsCacheEntry<IpqsIpResult>(ipCacheType, account.ip)
+      : Promise.resolve(null),
+    !pre && emailDomain && !TOP_EMAIL_DOMAINS.has(emailDomain) && emailSignalConfig.stopForumSpam.enabled
+      ? getSfsCacheEntry(emailNorm!)
+      : Promise.resolve(null),
+  ])
 
   let ipqsEmailApiCall = false
   let ipqsEmailPromise: Promise<IpqsEmailResult | null> = Promise.resolve(null)
@@ -69,7 +92,7 @@ export async function scoreAccount(
   } else if (options?.ipqsApiKey && emailNorm && options.ipVendor !== 'abuseipdb') {
     // AbuseIPDB has no email reputation endpoint — sending the AbuseIPDB key
     // to IPQS produces "Invalid or unauthorized key" service errors.
-    const cached = getIpqsCacheEntry<IpqsEmailResult>('email', emailNorm)
+    const cached = prefetchedIpqsEmail
     if (cached) {
       ipqsEmailPromise = Promise.resolve(cached)
     } else {
@@ -78,14 +101,17 @@ export async function scoreAccount(
     }
   }
 
-  const ipCacheType = options?.ipVendor === 'abuseipdb' ? 'abuseipdb_ip' : 'ip'
   let ipqsIpApiCall = false
   let ipqsIpPromise: Promise<IpqsIpResult | null> = Promise.resolve(null)
   if (pre) {
     ipqsIpPromise = Promise.resolve(pre.ipqs_ip)
   } else if (account.ip && options?.ipqsApiKey) {
-    const cached = getIpqsCacheEntry<IpqsIpResult>(ipCacheType, account.ip)
-    if (cached) {
+    const cached = prefetchedIpqsIp
+    // Rows cached before isp/domain or usage_type were added lack the key
+    // entirely — treat as a miss to refresh with the full shape instead of
+    // permanently starving knownVpsHost via the cache's sliding TTL.
+    const missingUsageType = cached != null && !('usage_type' in cached)
+    if (cached && 'isp' in cached && !missingUsageType) {
       ipqsIpPromise = Promise.resolve(cached)
     } else {
       ipqsIpApiCall = true
@@ -100,8 +126,18 @@ export async function scoreAccount(
     }
   }
 
-  const emailDomain = emailNorm ? (emailNorm.split('@')[1] ?? '') : ''
-  const emailDomainLower = emailDomain.toLowerCase()
+  // emailNorm is non-null whenever emailDomain is, since it's derived from it.
+  let sfsPromise: Promise<number> = Promise.resolve(0)
+  if (!pre && emailDomain && !TOP_EMAIL_DOMAINS.has(emailDomain) && emailSignalConfig.stopForumSpam.enabled) {
+    const cachedSfs = prefetchedSfs
+    sfsPromise = cachedSfs !== null
+      ? Promise.resolve(cachedSfs)
+      : checkStopForumSpam(emailNorm!, options?.sfsRegion, onServiceError).then(async (frequency) => {
+          if (frequency !== null) await setSfsCacheEntry(emailNorm!, frequency)
+          return frequency ?? 0
+        })
+  }
+
   let dnsChecksPromise: Promise<[boolean, DomainDnsResult, number, boolean] | null> = Promise.resolve(null)
   if (pre) {
     if (pre.domain_mx !== null) {
@@ -117,9 +153,7 @@ export async function scoreAccount(
       // true = assume reachable; scoring fires on !domainReachable so this avoids a false positive
       emailSignalConfig.domainUnreachable.enabled ? checkDomainHttps(emailDomainLower) : Promise.resolve(true),
       checkDomainMx(emailDomainLower),
-      // emailNorm is non-null here: emailDomain is derived from it, so a
-      // non-empty emailDomain implies emailNorm is set.
-      emailSignalConfig.stopForumSpam.enabled ? checkStopForumSpam(emailNorm!, onServiceError) : Promise.resolve(0),
+      sfsPromise,
       emailSignalConfig.gravatar.enabled ? checkGravatar(emailNorm!, onServiceError) : Promise.resolve(false),
     ]) as Promise<[boolean, DomainDnsResult, number, boolean]>).catch(() => null)
   }
@@ -142,7 +176,7 @@ export async function scoreAccount(
       if (ipqsEmailApiCall) {
         // Count any attempted API call against quota — failed calls still cost.
         ipqsApiCalls++
-        if (ipqsEmail) setIpqsCacheEntry('email', emailNorm, ipqsEmail, instanceUrl)
+        if (ipqsEmail) await setIpqsCacheEntry('email', emailNorm, ipqsEmail, instanceUrl)
       } else if (ipqsEmail) {
         ipqsCacheHits++
       }
@@ -150,7 +184,7 @@ export async function scoreAccount(
     if (account.ip && options?.ipqsApiKey) {
       if (ipqsIpApiCall) {
         ipqsApiCalls++
-        if (ipqsIp) setIpqsCacheEntry(ipCacheType, account.ip, ipqsIp, instanceUrl)
+        if (ipqsIp) await setIpqsCacheEntry(ipCacheType, account.ip, ipqsIp, instanceUrl)
       } else if (ipqsIp) {
         ipqsCacheHits++
       }
@@ -161,10 +195,10 @@ export async function scoreAccount(
 
   let score = 0
   const reasons: string[] = []
-  const info: string[] = []
+  const signals: ScoredSignal[] = []
 
   const usResult = scoreUsernameSignals(account.username.toLowerCase(), account.username, usernameSignalConfig)
-  score += usResult.score; reasons.push(...usResult.reasons)
+  score += usResult.score; reasons.push(...usResult.reasons); signals.push(...usResult.signals)
 
   if (emailNorm) {
     const emResult = scoreEmailSignals({
@@ -174,31 +208,35 @@ export async function scoreAccount(
       opts: options ?? {},
       emailSignalConfig: emailSignalConfig,
     })
-    score += emResult.score; reasons.push(...emResult.reasons); info.push(...emResult.info)
+    score += emResult.score; reasons.push(...emResult.reasons); signals.push(...emResult.signals)
   }
 
   const acResult = scoreAccountSignals({
     account, posts, instanceLanguage, timezone, opts: options ?? {},
     accountSignalConfig, activitySignalConfig, postSignalConfig, firstFollowing, seenDisplayNames,
+    inviteBatch,
   })
-  score += acResult.score; reasons.push(...acResult.reasons)
+  score += acResult.score; reasons.push(...acResult.reasons); signals.push(...acResult.signals)
 
   const ipResult = scoreIpSignals({ ip: account.ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts: options ?? {}, ipSignalConfig, ipVendor: options?.ipVendor })
-  score += ipResult.score; reasons.push(...ipResult.reasons); info.push(...ipResult.info)
+  score += ipResult.score; reasons.push(...ipResult.reasons); signals.push(...ipResult.signals)
 
   if (options?.inviteChain?.enabled && account.invited_by_account?.id) {
     if (options.inviteChain.actionedInviterIds?.has(account.invited_by_account.id)) {
       score += options.inviteChain.score
+      signals.push({ key: 'inviteChain', score: options.inviteChain.score })
       reasons.push(`Invited by previously actioned account (@${account.invited_by_account.acct ?? account.invited_by_account.username})`)
     }
   }
 
   const rawScore = Math.max(0, score)
   return {
-    score: Math.min(100, rawScore), raw_score: rawScore, reasons, info,
+    score: Math.min(100, rawScore), raw_score: rawScore, reasons, signals,
     ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits,
     service_errors: serviceErrors.size > 0 ? [...serviceErrors] : undefined,
     ip_country_code: ipqsIp?.country_code ?? null,
     dns: dnsResult ? dnsResult[1] : null,
+    ip_reputation: ipqsIp ? { ...ipqsIp, vendor: options?.ipVendor === 'abuseipdb' ? 'abuseipdb' : 'ipqs' } : null,
+    email_reputation: ipqsEmail ?? null,
   }
 }

@@ -3,7 +3,7 @@ import request from 'supertest'
 import crypto from 'crypto'
 
 process.env.DB_PATH = ':memory:'
-process.env.MASTO_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
 
 // /auth/callback uses instanceFetch (undici) for the OAuth token exchange,
 // verify_credentials, and active_users fetches — none of those go through
@@ -74,7 +74,7 @@ describe('schema migration backfills scanner_user_handle and write-intent flags'
     const rawDb = (await import('./db/index.js')).default
     rawDb.prepare('INSERT OR IGNORE INTO bot_scanner_config (instance_id) VALUES (?)').run(instanceId)
     rawDb.prepare(`UPDATE bot_scanner_config SET
-      welcome_post_enabled = 0, silence_enabled = 0, freeze_enabled = 0, suspend_enabled = 0,
+      silence_enabled = 0, freeze_enabled = 0, suspend_enabled = 0,
       scanner_needs_admin_write = 0, scanner_needs_write_statuses = 0
       WHERE instance_id = ?`).run(instanceId)
 
@@ -85,33 +85,55 @@ describe('schema migration backfills scanner_user_handle and write-intent flags'
          OR freeze_enabled IS NULL OR freeze_enabled = 1
          OR suspend_enabled = 1
     `)
-    rawDb.exec(`UPDATE bot_scanner_config SET scanner_needs_write_statuses = 1 WHERE welcome_post_enabled = 1`)
 
     expect(env.db.getScannerUserIntent(instanceId).scanner_needs_admin_write).toBe(false)
     expect(env.db.getScannerUserIntent(instanceId).scanner_needs_write_statuses).toBe(false)
   })
 
-  it('backfills scanner_needs_write_statuses=1 when welcome posts are enabled', async () => {
+  // scanner_needs_write_statuses is recomputed on demand from
+  // onboarding_posts/onboarding_config whenever a post's enabled state or
+  // the master toggle changes. Both are required for it to be true.
+  it('recomputes scanner_needs_write_statuses=1 when onboarding is on with an enabled post', async () => {
     const { instanceId } = await env.seedSession()
-    const rawDb = (await import('./db/index.js')).default
-    rawDb.prepare('INSERT OR IGNORE INTO bot_scanner_config (instance_id) VALUES (?)').run(instanceId)
-    rawDb.prepare('UPDATE bot_scanner_config SET welcome_post_enabled = 1, scanner_needs_write_statuses = 0 WHERE instance_id = ?').run(instanceId)
-
-    rawDb.exec(`UPDATE bot_scanner_config SET scanner_needs_write_statuses = 1 WHERE welcome_post_enabled = 1`)
+    env.db.createOnboardingPost(instanceId, { template: 'Welcome!', visibility: 'unlisted', delayMinutes: 0, enabled: true })
+    await env.db.setOnboardingEnabled(instanceId, true)
+    env.db.recomputeScannerWriteIntent(instanceId)
 
     expect(env.db.getScannerUserIntent(instanceId).scanner_needs_write_statuses).toBe(true)
+  })
+
+  it('stays false when the master toggle is off even with an enabled post', async () => {
+    const { instanceId } = await env.seedSession()
+    env.db.createOnboardingPost(instanceId, { template: 'Welcome!', visibility: 'unlisted', delayMinutes: 0, enabled: true })
+    env.db.recomputeScannerWriteIntent(instanceId)
+
+    expect(env.db.getScannerUserIntent(instanceId).scanner_needs_write_statuses).toBe(false)
+  })
+
+  // The client never creates this combination (a draft is always enabled:
+  // false), but PATCH /api/onboarding/posts/:id accepts is_draft and
+  // enabled independently, so nothing stops a direct API call from
+  // producing it. A draft is never a send candidate
+  // (getEnabledOnboardingPosts filters is_draft=0), so it must not require
+  // write:statuses either.
+  it('stays false for a draft post even if its enabled column is (inconsistently) true', async () => {
+    const { instanceId } = await env.seedSession()
+    env.db.createOnboardingPost(instanceId, { template: 'Welcome!', visibility: 'unlisted', delayMinutes: 0, enabled: true, isDraft: true })
+    await env.db.setOnboardingEnabled(instanceId, true)
+    env.db.recomputeScannerWriteIntent(instanceId)
+
+    expect(env.db.getScannerUserIntent(instanceId).scanner_needs_write_statuses).toBe(false)
   })
 })
 
 describe('patchAffectsWriteIntent', () => {
   beforeEach(() => vi.resetModules())
 
-  it('returns true for each of the four trigger columns', async () => {
+  it('returns true for each of the three trigger columns', async () => {
     const { patchAffectsWriteIntent } = await import('./db/scanner-config.js')
     expect(patchAffectsWriteIntent({ silence_enabled: true })).toBe(true)
     expect(patchAffectsWriteIntent({ freeze_enabled: false })).toBe(true)
     expect(patchAffectsWriteIntent({ suspend_enabled: true })).toBe(true)
-    expect(patchAffectsWriteIntent({ welcome_post_enabled: false })).toBe(true)
   })
 
   it('returns false for unrelated columns', async () => {
@@ -162,24 +184,36 @@ describe('updateScannerConfig auto-recomputes write-intent flags', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  it('sets both flags true on a fresh row (defaults: silence/freeze on) without explicit recompute call', async () => {
+  it('sets scanner_needs_admin_write true on a fresh row (defaults: silence/freeze on) without explicit recompute call', async () => {
     const { instanceId } = await env.seedSession()
     // Touch a relevant column so the auto-recompute fires; sending the same
     // default value still triggers the patch path.
-    env.db.updateScannerConfig(instanceId, { welcome_post_enabled: true })
+    env.db.updateScannerConfig(instanceId, { silence_enabled: true })
     const intent = env.db.getScannerUserIntent(instanceId)
     expect(intent.scanner_needs_admin_write).toBe(true)
-    expect(intent.scanner_needs_write_statuses).toBe(true)
+    expect(intent.scanner_needs_write_statuses).toBe(false)
   })
 
-  it('clears both flags when all write-needing features are disabled', async () => {
+  it('clears scanner_needs_admin_write when all auto-actions are disabled', async () => {
     const { instanceId } = await env.seedSession()
     env.db.updateScannerConfig(instanceId, {
-      silence_enabled: false, freeze_enabled: false, suspend_enabled: false, welcome_post_enabled: false,
+      silence_enabled: false, freeze_enabled: false, suspend_enabled: false,
     })
     const intent = env.db.getScannerUserIntent(instanceId)
     expect(intent.scanner_needs_admin_write).toBe(false)
     expect(intent.scanner_needs_write_statuses).toBe(false)
+  })
+
+  // scanner_needs_write_statuses isn't in updateScannerConfig's patch surface
+  // at all (onboarding posts live in their own table) — the onboarding routes
+  // call recomputeScannerWriteIntent directly whenever a post's enabled state
+  // changes, rather than relying on this auto-recompute path.
+  it('recomputeScannerWriteIntent picks up an enabled onboarding post with the master toggle on', async () => {
+    const { instanceId } = await env.seedSession()
+    env.db.createOnboardingPost(instanceId, { template: 'Welcome!', visibility: 'unlisted', delayMinutes: 0, enabled: true })
+    await env.db.setOnboardingEnabled(instanceId, true)
+    env.db.recomputeScannerWriteIntent(instanceId)
+    expect(env.db.getScannerUserIntent(instanceId).scanner_needs_write_statuses).toBe(true)
   })
 
   it('does NOT recompute when the patch only touches unrelated columns', async () => {
@@ -221,7 +255,7 @@ describe('POST /api/scanner/config recomputes write-intent flags on save', () =>
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ silence_enabled: false, freeze_enabled: false, suspend_enabled: false, welcome_post_enabled: false })
+      .send({ silence_enabled: false, freeze_enabled: false, suspend_enabled: false })
     expect(res.status).toBe(200)
 
     const intent = env.db.getScannerUserIntent(instanceId)
@@ -257,7 +291,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     })
   }
 
-  async function startOauthState(instanceId: number, requestedScope: string) {
+  async function startOauthState(instanceId: string, requestedScope: string) {
     return env.db.createPendingOauthState(instanceId, requestedScope, null)
   }
 
@@ -278,15 +312,19 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     expect(res.headers.location).toMatch(/^\/auth\/elevate\?return_to=/)
   })
 
-  it('redirects to /auth/elevate when scanner needs write:statuses (welcome posts) and granted scope lacks it', async () => {
+  it('redirects to /auth/elevate when scanner needs write:statuses (onboarding posts) and granted scope lacks it', async () => {
     const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
     rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
     env.db.setScannerPreferredToken(instanceId, tokenId)
-    // Turn off auto-actions, leave only welcome posts enabled.
+    // Turn off auto-actions, leave only an onboarding post enabled with the
+    // master toggle on.
     env.db.updateScannerConfig(instanceId, {
-      silence_enabled: false, freeze_enabled: false, suspend_enabled: false, welcome_post_enabled: true,
+      silence_enabled: false, freeze_enabled: false, suspend_enabled: false,
     })
+    env.db.createOnboardingPost(instanceId, { template: 'Welcome!', visibility: 'unlisted', delayMinutes: 0, enabled: true })
+    await env.db.setOnboardingEnabled(instanceId, true)
+    env.db.recomputeScannerWriteIntent(instanceId)
     expect(env.db.getScannerUserIntent(instanceId)).toMatchObject({
       scanner_needs_admin_write: false, scanner_needs_write_statuses: true,
     })
@@ -301,13 +339,14 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     expect(res.headers.location).toMatch(/^\/auth\/elevate/)
   })
 
-  it('does NOT auto-elevate when both write-intent flags are false', async () => {
-    const { instanceId, tokenId } = await env.seedSession()
+  it('does NOT auto-elevate when both write-intent flags are false and previous token had no write scope', async () => {
+    // Seed with read-only scope so the "prev had write" check also doesn't fire.
+    const { instanceId, tokenId } = await env.seedSession({ scope: 'read admin:read' })
     const rawDb = (await import('./db/index.js')).default
     rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
     env.db.setScannerPreferredToken(instanceId, tokenId)
     env.db.updateScannerConfig(instanceId, {
-      silence_enabled: false, freeze_enabled: false, suspend_enabled: false, welcome_post_enabled: false,
+      silence_enabled: false, freeze_enabled: false, suspend_enabled: false,
     })
 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
@@ -317,6 +356,27 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     expect(res.status).toBe(302)
     expect(res.headers.location).not.toMatch(/\/auth\/elevate/)
+  })
+
+  it('auto-elevates when previous token had write scope, even if write-intent flags are now false', async () => {
+    // Old token has admin:write (e.g. user previously elevated manually).
+    // Write-intent flags are false (e.g. auto-actions were later disabled).
+    // Re-login should still restore write scope.
+    const { instanceId, tokenId } = await env.seedSession({ scope: 'read admin:read admin:write' })
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
+    env.db.setScannerPreferredToken(instanceId, tokenId)
+    env.db.updateScannerConfig(instanceId, {
+      silence_enabled: false, freeze_enabled: false, suspend_enabled: false,
+    })
+
+    scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
+    const state = await startOauthState(instanceId, 'read admin:read')
+
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/^\/auth\/elevate\?return_to=/)
   })
 
   it('does NOT auto-elevate when the logging-in user is NOT the anointed scanner user', async () => {
@@ -515,5 +575,54 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     expect(res.status).toBe(302)
     expect(res.headers.location).not.toMatch(/\/auth\/elevate/)
+  })
+
+  // Regression guard: previously a captured pre-elevation session cookie
+  // would silently inherit whatever scope the elevation callback granted,
+  // because upsertToken() updates the token row in place and the old
+  // session row (still pointing at that same token_id) was never
+  // deleted. See AUTH-VULN-02/AUTHZ-VULN-04.
+  it('rotates out the pre-elevation session so a captured cookie cannot ride the newly-granted elevated scope', async () => {
+    const { instanceId, tokenId, cookie: preElevationCookie, sessionId: preElevationSessionId } = await env.seedSession()
+    const rawDb = (await import('./db/index.js')).default
+    // upsertToken() matches the existing row on (instance_id, username), which
+    // is how a real re-elevation of the SAME account updates the token in
+    // place — this needs to match scriptMastodon's username below for that.
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('elevated-user', tokenId)
+
+    scriptMastodon({ scope: 'read write:statuses admin:read admin:write', username: 'elevated-user' })
+    const state = env.db.createPendingOauthState(instanceId, 'read write:statuses admin:read admin:write', '/dest')
+
+    const res = await request(env.app)
+      .get(`/auth/callback?code=fake&state=${state}`)
+      .set('Cookie', preElevationCookie)
+
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/dest$/)
+
+    const setCookie = res.headers['set-cookie'] as unknown as string[] | string
+    const cookieStr = Array.isArray(setCookie) ? setCookie.join(';') : setCookie
+    expect(cookieStr).toMatch(/^session=/)
+    expect(cookieStr).not.toContain(preElevationSessionId)
+
+    expect(await env.db.getSessionById(preElevationSessionId)).toBeNull()
+  })
+
+  it('does NOT rotate the current session when the callback is for a different instance (adding an instance while logged in)', async () => {
+    const { cookie: existingCookie, sessionId: existingSessionId } = await env.seedSession({ instanceUrl: 'https://existing.social' })
+    const rawDb = (await import('./db/index.js')).default
+    const newInstanceId = crypto.randomUUID()
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+      .run(newInstanceId, 'https://new.social', 'cid2', 'csec2')
+
+    scriptMastodon({ scope: 'read admin:read', username: 'someone-new' })
+    const state = await startOauthState(newInstanceId, 'read admin:read')
+
+    const res = await request(env.app)
+      .get(`/auth/callback?code=fake&state=${state}`)
+      .set('Cookie', existingCookie)
+
+    expect(res.status).toBe(302)
+    expect(await env.db.getSessionById(existingSessionId)).not.toBeNull()
   })
 })

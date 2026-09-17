@@ -1,22 +1,45 @@
 import { Response } from 'express'
 
-const clients = new Map<number, Set<Response>>()
+// Each connected tab keeps its own session's token id, for fields that
+// are only meaningful per-recipient (see broadcastConfig's enrichForClient).
+interface SseClient { res: Response; tokenId: string }
 
-export function registerSseClient(instanceId: number, res: Response): () => void {
+const clients = new Map<string, Set<SseClient>>()
+
+export function registerSseClient(instanceId: string, res: Response, tokenId: string): () => void {
   if (!clients.has(instanceId)) clients.set(instanceId, new Set())
   const set = clients.get(instanceId)!
-  set.add(res)
+  const client: SseClient = { res, tokenId }
+  set.add(client)
   return () => {
-    set.delete(res)
+    set.delete(client)
     if (set.size === 0) clients.delete(instanceId)
   }
 }
 
-export function broadcastConfig(instanceId: number, payload: object): void {
+// Broadcasts `payload` to every client for instanceId. `enrichForClient`,
+// if given, runs once per client with that client's own token id, merging
+// the result onto `payload` — for fields that depend on which token the
+// recipient holds, not on whoever triggered the broadcast.
+export function broadcastConfig(instanceId: string, payload: object, enrichForClient?: (tokenId: string) => Record<string, unknown>): void {
   const set = clients.get(instanceId)
   if (!set?.size) return
+  for (const client of set) {
+    let body: object = payload
+    if (enrichForClient) {
+      try { body = { ...payload, ...enrichForClient(client.tokenId) } }
+      catch { /* enrichment failed for this client; still send the base payload */ }
+    }
+    const line = `data: ${JSON.stringify(body)}\n\n`
+    try { client.res.write(line) } catch { /* client already disconnected */ }
+  }
+}
+
+export function broadcastAll(payload: object): void {
   const line = `data: ${JSON.stringify(payload)}\n\n`
-  for (const res of set) {
-    try { res.write(line) } catch { /* client already disconnected */ }
+  for (const set of clients.values()) {
+    for (const client of set) {
+      try { client.res.write(line) } catch { /* client already disconnected */ }
+    }
   }
 }

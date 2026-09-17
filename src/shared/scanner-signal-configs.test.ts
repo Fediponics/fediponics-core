@@ -6,6 +6,8 @@ import {
   DEFAULT_ACTIVITY_SIGNALS,
   DEFAULT_POST_SIGNALS,
   DEFAULT_IP_SIGNALS,
+  DEFAULT_IPQS_EMAIL_SIGNALS,
+  sparseSignalGroup,
 } from './scanner-signal-configs.js'
 
 const ALL_DEFAULTS = [
@@ -37,5 +39,36 @@ describe('DEFAULT signal configs', () => {
       expect(signal, key).not.toBeNull()
       expect(signal, key).not.toBeUndefined()
     }
+  })
+})
+
+describe('sparseSignalGroup', () => {
+  // Regression: an earlier version compared with plain JSON.stringify,
+  // sensitive to order not just value — a reordered bands array would be
+  // wrongly treated as a customization and pinned instead of defaulting.
+  it('treats a bands array as unchanged from the default even when its entries are reordered', () => {
+    const reorderedDefault = {
+      ...DEFAULT_IPQS_EMAIL_SIGNALS,
+      fraudScore: {
+        ...DEFAULT_IPQS_EMAIL_SIGNALS.fraudScore,
+        bands: [...DEFAULT_IPQS_EMAIL_SIGNALS.fraudScore.bands].reverse(),
+      },
+    }
+    const result = sparseSignalGroup(DEFAULT_IPQS_EMAIL_SIGNALS, reorderedDefault)
+    expect(result).toBeNull()
+  })
+
+  it('still detects a genuinely different bands array as a customization', () => {
+    const changed = {
+      ...DEFAULT_IPQS_EMAIL_SIGNALS,
+      fraudScore: { enabled: true, bands: [{ threshold: 50, score: 5 }] },
+    }
+    const result = sparseSignalGroup(DEFAULT_IPQS_EMAIL_SIGNALS, changed)
+    expect(result).toEqual({ fraudScore: { enabled: true, bands: [{ threshold: 50, score: 5 }] } })
+  })
+
+  it('returns null when every key matches the default', () => {
+    const result = sparseSignalGroup(DEFAULT_IPQS_EMAIL_SIGNALS, { ...DEFAULT_IPQS_EMAIL_SIGNALS })
+    expect(result).toBeNull()
   })
 })

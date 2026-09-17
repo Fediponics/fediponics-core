@@ -1,9 +1,13 @@
-export interface LinkedInstance {
-  token_id: number
-  instance_url: string
-  username: string | null
-  display_name: string | null
-  color: string | null
+// SaaS-only plan entitlements for the current instance (see
+// src/saas/shared/entitlements.ts). Undefined on self-hosted, where
+// everything is always allowed — treat a missing/undefined field as "on."
+export interface ClientEntitlements {
+  onboarding: boolean
+  reports: boolean
+  webhookScanning: boolean
+  scanIntervalFloorMinutes: number
+  customLists: boolean
+  scannerStats: boolean
 }
 
 export interface AuthStatus {
@@ -12,5 +16,6 @@ export interface AuthStatus {
   username?: string
   scope?: string
   app_role?: 'owner' | 'admin' | 'user'
-  linked_instances?: LinkedInstance[]
+  instance_color?: string | null
+  entitlements?: ClientEntitlements
 }

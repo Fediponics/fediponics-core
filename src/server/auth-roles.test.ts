@@ -3,7 +3,7 @@ import crypto from 'crypto'
 import type { Response } from 'express'
 
 process.env.DB_PATH = ':memory:'
-process.env.MASTO_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
 
 async function load() {
   vi.resetModules()
@@ -14,10 +14,10 @@ async function load() {
   return { db: db.default, ...roles }
 }
 
-function makeSession(appUserId: number | null) {
+function makeSession(appUserId: string | null) {
   return {
-    token: { id: 1, instance_id: 1, access_token: 'tok', token_type: 'Bearer', scope: 'read', username: 'alice', app_user_id: appUserId },
-    instance: { id: 1, instance_url: 'https://test.social', client_id: 'cid', client_secret: 'sec', oauth_state: null, registered_scope: null },
+    token: { id: 't1', instance_id: 'i1', access_token: 'tok', token_type: 'Bearer', scope: 'read', username: 'alice', display_name: null, color: null, app_user_id: appUserId },
+    instance: { id: 'i1', instance_url: 'https://test.social', client_id: 'cid', client_secret: 'sec', oauth_state: null, registered_scope: null },
   }
 }
 
@@ -46,20 +46,23 @@ describe('getAppRole', () => {
   })
 
   it('returns "user" when no app_user_roles row exists', () => {
-    const { lastInsertRowid } = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-    expect(getAppRole(makeSession(lastInsertRowid as number))).toBe('user')
+    const lastInsertRowid = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(lastInsertRowid)
+    expect(getAppRole(makeSession(lastInsertRowid))).toBe('user')
   })
 
   it('returns the stored role for owner', () => {
-    const { lastInsertRowid } = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-    const id = lastInsertRowid as number
+    const lastInsertRowid = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(lastInsertRowid)
+    const id = lastInsertRowid
     rawDb.prepare("INSERT INTO app_user_roles (app_user_id, role) VALUES (?, 'owner')").run(id)
     expect(getAppRole(makeSession(id))).toBe('owner')
   })
 
   it('returns the stored role for admin', () => {
-    const { lastInsertRowid } = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-    const id = lastInsertRowid as number
+    const lastInsertRowid = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(lastInsertRowid)
+    const id = lastInsertRowid
     rawDb.prepare("INSERT INTO app_user_roles (app_user_id, role) VALUES (?, 'admin')").run(id)
     expect(getAppRole(makeSession(id))).toBe('admin')
   })
@@ -76,8 +79,9 @@ describe('requireAppAdminOrOwner', () => {
   })
 
   it('returns true for owner', () => {
-    const { lastInsertRowid } = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-    const id = lastInsertRowid as number
+    const lastInsertRowid = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(lastInsertRowid)
+    const id = lastInsertRowid
     rawDb.prepare("INSERT INTO app_user_roles (app_user_id, role) VALUES (?, 'owner')").run(id)
     const req = { session: makeSession(id) } as never
     const res = mockRes()
@@ -86,8 +90,9 @@ describe('requireAppAdminOrOwner', () => {
   })
 
   it('returns true for admin', () => {
-    const { lastInsertRowid } = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-    const id = lastInsertRowid as number
+    const lastInsertRowid = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(lastInsertRowid)
+    const id = lastInsertRowid
     rawDb.prepare("INSERT INTO app_user_roles (app_user_id, role) VALUES (?, 'admin')").run(id)
     const req = { session: makeSession(id) } as never
     const res = mockRes()
@@ -95,8 +100,9 @@ describe('requireAppAdminOrOwner', () => {
   })
 
   it('returns false and sends 403 for plain user', () => {
-    const { lastInsertRowid } = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-    const id = lastInsertRowid as number
+    const lastInsertRowid = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(lastInsertRowid)
+    const id = lastInsertRowid
     const req = { session: makeSession(id) } as never
     const res = mockRes()
     expect(requireAppAdminOrOwner(req, res as unknown as Response)).toBe(false)

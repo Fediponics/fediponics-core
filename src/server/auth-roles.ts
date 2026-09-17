@@ -1,23 +1,14 @@
-// Two distinct authorisation layers exist in this app:
+// Two authorisation layers:
+//   1. Mastodon role — role.permissions from OAuth /verify_credentials;
+//      /auth/callback only issues a session for an admin/moderator. Gates
+//      *per-instance* features (scanner config, runs, keys, webhook,
+//      domain blocks, reports).
+//   2. App role — owner/admin/user in `app_user_roles`. Gates
+//      *cross-tenant, app-operator* actions (managing app users, signup
+//      mode, invites, waitlist, viewing all customers' data).
 //
-//   1. Mastodon role  — the `role.permissions` bitfield from the Mastodon
-//      OAuth /verify_credentials response. The /auth/callback flow only
-//      issues a session if the user is a Mastodon admin or moderator on
-//      their instance. Any authenticated session therefore implies "Mastodon
-//      admin/moderator on this session's instance", and that is the right
-//      gate for *per-instance* features (scanner config, runs, IPQS key,
-//      webhook, domain blocks, reports, etc. — the actual product surface
-//      our customers use).
-//
-//   2. App role      — owner / admin / user, stored in `app_user_roles`.
-//      This governs *cross-tenant, app-operator* actions: managing other
-//      app users, blocking app users, signup mode, invite tokens, the
-//      waitlist, IPQS cache settings, viewing instances/feedback across
-//      all customers, scanner test-account labels, etc.
-//
-// `requireAppAdminOrOwner` is for layer 2 ONLY. Don't reach for it on a
-// route that just operates on the caller's own Mastodon instance — that
-// would lock Mastodon admins out of features they're entitled to.
+// `requireAppAdminOrOwner` is for layer 2 ONLY — using it on a
+// per-instance route locks out admins entitled to that feature.
 import type { Request, Response } from 'express'
 import db from './db/client.js'
 import type { ActiveSession } from './db/index.js'

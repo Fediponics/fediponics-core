@@ -50,6 +50,14 @@ const baseEntry: DryRunEntry = {
       dnssec: true,
     },
   },
+  ip_reputation: {
+    vendor: 'ipqs', fraud_score: 90, proxy: true, vpn: false, tor: false,
+    bot_status: true, recent_abuse: true, country_code: 'US', isp: 'Example ISP', domain: null,
+  },
+  email_reputation: {
+    fraud_score: 85, disposable: true, honeypot: false, spam_trap_score: 10,
+    recent_abuse: false, leaked: true, valid: true,
+  },
 }
 
 describe('redactDryRunEntryForStorage', () => {
@@ -72,6 +80,16 @@ describe('redactDryRunEntryForStorage', () => {
   it('drops the structured dns object', async () => {
     const { redactDryRunEntryForStorage } = await loadFeedback()
     expect(redactDryRunEntryForStorage(baseEntry).dns).toBeNull()
+  })
+
+  // ip_reputation/email_reputation are derived vendor scores/flags (fraud
+  // score, proxy/vpn/disposable flags, country, ISP), not the raw address,
+  // so they're tuning-relevant signals kept alongside reasons/score/domain.
+  it('preserves the structured vendor reputation objects', async () => {
+    const { redactDryRunEntryForStorage } = await loadFeedback()
+    const out = redactDryRunEntryForStorage(baseEntry)
+    expect(out.ip_reputation).toEqual(baseEntry.ip_reputation)
+    expect(out.email_reputation).toEqual(baseEntry.email_reputation)
   })
 
   it('preserves reasons, score, domain, country, username (tuning-relevant)', async () => {

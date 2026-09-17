@@ -101,7 +101,7 @@ export function ThresholdSlider({
         ))}
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-lg font-bold w-8 text-center flex-shrink-0 select-none" style={{ color: zones[0].color }}>0</span>
+        <span className="text-lg font-bold w-8 text-center shrink-0 select-none" style={{ color: zones[0].color }}>0</span>
         <div ref={trackRef} className="relative h-8 flex items-center select-none flex-1">
           <div className="absolute inset-x-0 h-2 rounded-full overflow-hidden bg-gray-100">
             {segments.map((seg, i) => (
@@ -122,7 +122,7 @@ export function ThresholdSlider({
             />
           ))}
         </div>
-        <span className="text-lg font-bold w-10 text-center flex-shrink-0 select-none" style={{ color: zones[zones.length - 1].color }}>100</span>
+        <span className="text-lg font-bold w-10 text-center shrink-0 select-none" style={{ color: zones[zones.length - 1].color }}>100</span>
       </div>
       <div className="relative h-7 mx-10">
         {enabledHandles.map((h) => (

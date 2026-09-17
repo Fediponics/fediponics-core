@@ -1,9 +1,9 @@
 import { apiFetch } from '../../lib/api.ts'
 import type { AccountScanResult } from './types.ts'
 
-// Subset of the Mastodon AdminAccount payload that we use to overlay current
-// state onto stored scan results. `approved`/`confirmed` are optional in the
-// response for remote accounts, so callers must default them sensibly.
+// Subset of the Mastodon AdminAccount payload used to overlay current
+// state onto stored scan results. `approved`/`confirmed` are optional for
+// remote accounts, so callers must default them sensibly.
 export interface LiveAdminAccount {
   id: string
   suspended?: boolean
@@ -15,12 +15,9 @@ export interface LiveAdminAccount {
 
 const LIVE_FETCH_TIMEOUT_MS = 8000
 
-// Best-effort fetch of the 80 newest local accounts' current status. The
-// `/admin/accounts` proxy returns `{ data, nextMaxId }`; we unwrap and index
-// by id. Any failure (network, 4xx/5xx, timeout, bad shape) returns an empty
-// map so the caller can fall back to stored account_status without breaking
-// the panel. Failures are surfaced via console.warn so an outage doesn't go
-// silent in production debugging.
+// Best-effort fetch of the 80 newest accounts' current status, unwrapped
+// and indexed by id. Any failure returns an empty map so the caller falls
+// back to stored account_status; failures still go to console.warn.
 export async function fetchLiveAccountStatuses(): Promise<Map<string, LiveAdminAccount>> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), LIVE_FETCH_TIMEOUT_MS)

@@ -1,7 +1,5 @@
-// Panel-only component: just the two radios (Store / Ephemeral) with brief
-// descriptions. The detailed ephemeral content (API docs link, welcome-post
-// warning, logout footnote) lives in EphemeralModeInfo and gets rendered as
-// the main below-header content when ephemeral is on — see TriggerModeSection.
+// Panel-only: the two radios (Store / Ephemeral) with brief descriptions.
+// Detailed ephemeral content lives in EphemeralModeInfo — see TriggerModeSection.
 export function TokenStorageSection({
   ephemeralTokenMode,
   setEphemeralTokenMode,
@@ -23,7 +21,7 @@ export function TokenStorageSection({
         />
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium text-gray-800">Store OAuth token</p>
-          <p className="text-xs text-gray-500">Default. Scheduled scans, webhooks, and manual scans all work. The token stays in the app until you explicitly disconnect.</p>
+          <p className="text-xs text-gray-500">Default. Scheduled scans, webhooks, and manual scans all work. The token stays in the app as long as a feature relies on it (or you've pinned it); otherwise signing out clears it.</p>
         </div>
       </label>
 

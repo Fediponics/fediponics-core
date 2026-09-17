@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import crypto from 'crypto'
 
 process.env.DB_PATH = ':memory:'
-process.env.MASTO_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
 
 async function getDb() {
   vi.resetModules()
@@ -36,7 +36,7 @@ describe('instances', () => {
 
     it('returns null for unknown url / id', () => {
       expect(db.getInstanceByUrl('https://missing.test')).toBeNull()
-      expect(db.getInstanceById(999)).toBeNull()
+      expect(db.getInstanceById('no-such-instance')).toBeNull()
     })
   })
 
@@ -74,7 +74,7 @@ describe('instances', () => {
     })
 
     it('returns false for unknown id', () => {
-      expect(db.clearInstanceCredentials(999)).toBe(false)
+      expect(db.clearInstanceCredentials('no-such-instance')).toBe(false)
     })
   })
 
@@ -94,15 +94,36 @@ describe('instances', () => {
     })
   })
 
+  describe('getInstanceActiveUsersUpdatedAt', () => {
+    it('returns null before active_users has ever been set', () => {
+      const inst = seedInstance()
+      expect(db.getInstanceActiveUsersUpdatedAt(inst.id)).toBeNull()
+    })
+
+    it('returns a recent unix timestamp after setInstanceActiveUsers', () => {
+      const inst = seedInstance()
+      const before = Math.floor(Date.now() / 1000)
+      db.setInstanceActiveUsers(inst.id, 42)
+      const updatedAt = db.getInstanceActiveUsersUpdatedAt(inst.id)!
+      expect(updatedAt).toBeGreaterThanOrEqual(before)
+      expect(updatedAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 1)
+    })
+
+    it('returns null for an unknown instance', () => {
+      expect(db.getInstanceActiveUsersUpdatedAt('no-such-instance')).toBeNull()
+    })
+  })
+
   describe('getInstanceDetail', () => {
     it('returns null for unknown instance', () => {
-      expect(db.getInstanceDetail(999)).toBeNull()
+      expect(db.getInstanceDetail('no-such-instance')).toBeNull()
     })
 
     it('lists users attached to the instance', () => {
       const inst = seedInstance()
-      const appUser = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-      rawDb.prepare('INSERT INTO tokens (instance_id, access_token, scope, username, app_user_id) VALUES (?, ?, ?, ?, ?)').run(inst.id, 'tok', 'read', 'alice', appUser.lastInsertRowid)
+      const appUser = globalThis.crypto.randomUUID()
+      rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(appUser)
+      rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, scope, username, app_user_id) VALUES (?, ?, ?, ?, ?, ?)').run(globalThis.crypto.randomUUID(), inst.id, 'tok', 'read', 'alice', appUser)
       const detail = db.getInstanceDetail(inst.id)!
       expect(detail.users).toHaveLength(1)
       expect(detail.users[0].username).toBe('alice')
@@ -134,6 +155,24 @@ describe('instances', () => {
       expect(instances[0].instance_url).toBe('https://beta.test')
     })
 
+    it('filters case-insensitively', () => {
+      const { instances, total } = db.listInstances({ search: 'BETA' })
+      expect(total).toBe(1)
+      expect(instances[0].instance_url).toBe('https://beta.test')
+    })
+
+    // Regression guard: SQLite's LOWER() only folds ASCII, while
+    // .toLowerCase() is Unicode-aware. Pre-lowering the search term in JS
+    // and comparing against SQL LOWER(column) would fail to match an
+    // exact-case search containing a non-ASCII uppercase letter. Wrapping
+    // both sides in SQL LOWER() (see like-utils.ts) keeps them consistent.
+    it('matches an exact-case search containing non-ASCII characters', () => {
+      seedInstance('https://Émile.test')
+      const { instances, total } = db.listInstances({ search: 'Émile' })
+      expect(total).toBe(1)
+      expect(instances[0].instance_url).toBe('https://Émile.test')
+    })
+
     it('respects limit and offset', () => {
       const page1 = db.listInstances({ limit: 2, offset: 0 })
       const page2 = db.listInstances({ limit: 2, offset: 2 })
@@ -161,8 +200,8 @@ describe('instances', () => {
 
   describe('getInstanceSetting / setInstanceSetting', () => {
     it('stores and retrieves a plain setting', () => {
-      db.setInstanceSetting('https://a.test', 'some_key', 'hello')
-      expect(db.getInstanceSetting('https://a.test', 'some_key')).toBe('hello')
+      db.setInstanceSetting('https://a.test', 'signup_mode', 'hello')
+      expect(db.getInstanceSetting('https://a.test', 'signup_mode')).toBe('hello')
     })
 
     it('encrypts and decrypts sensitive keys (ipqs_api_key)', () => {
@@ -173,13 +212,13 @@ describe('instances', () => {
     })
 
     it('deletes the setting when value is null', () => {
-      db.setInstanceSetting('https://a.test', 'some_key', 'hello')
-      db.setInstanceSetting('https://a.test', 'some_key', null)
-      expect(db.getInstanceSetting('https://a.test', 'some_key')).toBeNull()
+      db.setInstanceSetting('https://a.test', 'signup_mode', 'hello')
+      db.setInstanceSetting('https://a.test', 'signup_mode', null)
+      expect(db.getInstanceSetting('https://a.test', 'signup_mode')).toBeNull()
     })
 
     it('returns null for missing keys', () => {
-      expect(db.getInstanceSetting('https://a.test', 'nonexistent')).toBeNull()
+      expect(db.getInstanceSetting('https://a.test', 'signup_mode')).toBeNull()
     })
   })
 })

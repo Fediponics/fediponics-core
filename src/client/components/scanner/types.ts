@@ -1,6 +1,8 @@
-import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
+import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig, IpqsEmailSignalsConfig, IpqsIpSignalsConfig, MiscSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import type { FraudBand, CountryEntry } from '../../../shared/scanner-defaults.ts'
 import type { DomainDnsResult } from '../../../shared/scanner-dns-types.ts'
+import type { IpReputationResult, EmailReputationResult } from '../../../shared/scanner-reputation-types.ts'
+export type { IpReputationResult, EmailReputationResult }
 
 export type IpqsEmailState = {
   honeypotEnabled: boolean; honeypotScore: number
@@ -17,7 +19,7 @@ export type IpqsIpState = {
   proxyEnabled: boolean; proxyScore: number
   vpnEnabled: boolean; vpnScore: number
   recentAbuseEnabled: boolean; recentAbuseScore: number
-  countryEnabled: boolean; countryEntries: CountryEntry[]
+  countryEnabled: boolean; countryEntries: CountryEntry[]; countryDefaultScore: number | null
 }
 
 export interface ScannerConfig {
@@ -40,82 +42,30 @@ export interface ScannerConfig {
   last_run_ipqs_cache_hits: number | null
   last_run_ipqs_error: string | null
   last_run_service_errors: string[] | null
+  last_run_warnings: string[] | null
   is_scanning: boolean
   is_dry_running: boolean
   timezone: string | null
-  suspicious_tlds_enabled: boolean
-  suspicious_tlds_score: number
   suspicious_tlds_custom: string[] | null
   not_common_provider_custom: string[] | null
-  common_tlds_enabled: boolean
-  common_tlds_score: number
+  disposable_custom: string[] | null
+  known_vps_host_keywords_custom: string[] | null
+  asn_blocklist_custom: string[] | null
   common_tlds_custom: string[] | null
-  subdomain_enabled: boolean
-  subdomain_score: number
-  night_signup_enabled: boolean
-  night_signup_score: number
-  language_check_enabled: boolean
-  language_check_score: number
-  homoglyph_matching_enabled: boolean
-  no_avatar_enabled: boolean
-  no_avatar_score: number
-  empty_bio_enabled: boolean
-  empty_bio_score: number
-  no_header_enabled: boolean
-  no_header_score: number
-  no_posts_enabled: boolean
-  no_posts_score: number
-  invite_chain_enabled: boolean
-  invite_chain_score: number
-  payment_domains_enabled: boolean
-  payment_domains_score: number
   payment_domains_custom: string[] | null
-  commercial_domains_enabled: boolean
-  commercial_domains_score: number
   commercial_domains_custom: string[] | null
   commercial_keyword_lists: import('../../../shared/scanner-defaults.ts').CommercialKeywordListConfig[] | null
   custom_keyword_groups: import('../../../shared/scanner-defaults.ts').CustomKeywordGroupConfig[] | null
   interval_enabled: boolean
-  ipqs_email_honeypot_enabled: boolean
-  ipqs_email_honeypot_score: number
-  ipqs_email_spam_trap_enabled: boolean
-  ipqs_email_spam_trap_score: number
-  ipqs_email_disposable_enabled: boolean
-  ipqs_email_disposable_score: number
-  ipqs_email_fraud_enabled: boolean
-  ipqs_email_fraud_bands: FraudBand[]
-  ipqs_email_recent_abuse_enabled: boolean
-  ipqs_email_recent_abuse_score: number
-  ipqs_email_leaked_enabled: boolean
-  ipqs_email_leaked_score: number
-  ipqs_ip_bot_enabled: boolean
-  ipqs_ip_bot_score: number
-  ipqs_ip_fraud_enabled: boolean
-  ipqs_ip_fraud_bands: FraudBand[]
-  ipqs_ip_proxy_enabled: boolean
-  ipqs_ip_proxy_score: number
-  ipqs_ip_vpn_enabled: boolean
-  ipqs_ip_vpn_score: number
-  ipqs_ip_recent_abuse_enabled: boolean
-  ipqs_ip_recent_abuse_score: number
-  ipqs_ip_country_enabled: boolean
-  ipqs_ip_country_entries: CountryEntry[] | null
+  ipqs_email_signals: IpqsEmailSignalsConfig
+  ipqs_ip_signals: IpqsIpSignalsConfig
+  misc_signals: MiscSignalsConfig
   username_signals: UsernameSignalsConfig
   email_signals: EmailSignalsConfig
   account_signals: AccountSignalsConfig
   activity_signals: ActivitySignalsConfig
   post_signals: PostSignalsConfig
   ip_signals: IpSignalsConfig
-  welcome_post_enabled: boolean
-  welcome_post_template: string | null
-  welcome_post_visibility: 'public' | 'unlisted' | 'private' | 'direct'
-  welcome_post_min_interaction_seconds: number
-  welcome_post_too_fast_reply_enabled: boolean
-  welcome_post_too_fast_reply_score: number
-  welcome_post_too_fast_fav_enabled: boolean
-  welcome_post_too_fast_fav_score: number
-  welcome_post_too_fast_boost_enabled: boolean
-  welcome_post_too_fast_boost_score: number
   public_scanner_profile: boolean
   ephemeral_token_mode: boolean
   silence_action_message: string | null
@@ -124,6 +74,7 @@ export interface ScannerConfig {
   ip_reputation_vendor: 'ipqs' | 'abuseipdb'
   ipqs_enabled: boolean
   abuseipdb_enabled: boolean
+  sfs_region: 'global' | 'eu'
   // Server-computed: count of tokens for this instance whose sessions expired
   // without an explicit logout. Only non-zero when ephemeral mode is on.
   orphan_token_count: number
@@ -134,6 +85,8 @@ export interface WebhookInfo {
   webhook_url: string | null
   webhook_base_url_configured: boolean
 }
+
+export type { WebhookDeliveryOutcome, WebhookDelivery } from '../../../shared/webhook-types.ts'
 
 export interface AccountStatus {
   suspended: boolean
@@ -169,6 +122,8 @@ export interface ScanEntry {
   statuses_count: number
   last_status_at: string | null
   dns: DomainDnsResult | null
+  ip_reputation: IpReputationResult | null
+  email_reputation: EmailReputationResult | null
 }
 
 export interface ScanRunResult {
@@ -180,11 +135,12 @@ export interface ScanRunResult {
   ipqs_cache_hits: number
   ipqs_error?: string
   service_errors?: string[]
+  warnings?: string[]
   error?: string
 }
 
 export interface AccountScanResult {
-  instance_id: number
+  instance_id: string
   account_id: string
   scan_run_id: number
   username: string | null
@@ -196,34 +152,10 @@ export interface AccountScanResult {
   account_status: AccountStatus
   scanned_at: number
   scan_ip_country: string | null
+  invite_request: string | null
   dns: DomainDnsResult | null
-}
-
-export interface TestSuiteStatus {
-  available: boolean
-  total: number
-  labeled: number
-}
-
-export interface TestSuiteAccountResult {
-  account_id: string
-  username: string
-  email: string | null
-  label: 'flag' | 'pass' | null
-  note?: string
-  default_score: number
-  default_reasons: string[]
-  default_action: 'none' | 'silenced' | 'frozen' | 'suspended'
-  current_score: number
-  current_reasons: string[]
-  current_action: 'none' | 'silenced' | 'frozen' | 'suspended'
-  default_correct: boolean | null
-  current_correct: boolean | null
-}
-
-export interface TestSuiteMetrics {
-  tp: number; fp: number; tn: number; fn: number
-  precision: number; recall: number; f1: number
+  ip_reputation: IpReputationResult | null
+  email_reputation: EmailReputationResult | null
 }
 
 export interface ScannerStatsPeriod {
@@ -247,10 +179,4 @@ export interface ScannerStats {
 
 export interface ScannerStatsHistoryRow extends ScannerStatsPeriod {
   period: string
-}
-
-export interface TestSuiteResult {
-  accounts: TestSuiteAccountResult[]
-  default_metrics: TestSuiteMetrics
-  current_metrics: TestSuiteMetrics
 }

@@ -2,6 +2,10 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 
 process.env.DB_PATH = ':memory:'
+// instanceFetch uses undici's hardenedFetch, bypassing vi.stubGlobal
+// ('fetch'). ALLOW_TEST_INSTANCE makes it fall back to globalThis.fetch
+// for the test URL so our stub intercepts.
+process.env.ALLOW_TEST_INSTANCE = 'https://example.social'
 
 // Stub DNS resolution to a public-looking IP so the SSRF guard in /bot-scanner/run
 // lets the synthetic `.social` test hostnames through. Without this, dns.lookup
@@ -40,10 +44,9 @@ async function loadApp() {
 // Insert the test instance so getInstanceIdByHostname succeeds for it.
 async function seedInstance(instanceUrl = 'https://example.social') {
   const rawDb = (await import('./db/index.js')).default
-  const inst = rawDb.prepare(
-    'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-  ).run(instanceUrl, 'cid', 'csec')
-  return { instanceId: inst.lastInsertRowid as number, instanceUrl }
+  const instanceId = globalThis.crypto.randomUUID()
+  rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, instanceUrl, 'cid', 'csec')
+  return { instanceId, instanceUrl }
 }
 
 describe('POST /bot-scanner/run — header validation', () => {
@@ -157,7 +160,11 @@ describe('POST /bot-scanner/run — auth + lookup flow', () => {
   })
 
   it('returns 404 when the instance is not registered in this app', async () => {
-    // Note: NO seedInstance() — the hostname won't resolve
+    // Note: NO seedInstance() — the app has no record of this instance
+    // even though Mastodon itself (mocked below) accepts the token. Uses
+    // the ALLOW_TEST_INSTANCE hostname (see top of file) so verifyToken's
+    // instanceFetch call is intercepted by the fetch stub instead of
+    // attempting a real network connection.
     vi.stubGlobal('fetch', scriptedFetch([
       { match: 'verify_credentials', status: 200, body: { username: 'u', role: { permissions: '1' } } },
       { match: '/api/v1/admin/accounts', status: 200, body: [] },
@@ -166,7 +173,7 @@ describe('POST /bot-scanner/run — auth + lookup flow', () => {
     const res = await request(env.app)
       .post('/bot-scanner/run')
       .set('Authorization', 'Bearer good-token')
-      .set('X-Mastodon-Instance', 'https://unknown.social')
+      .set('X-Mastodon-Instance', 'https://example.social')
       .send({})
 
     expect(res.status).toBe(404)

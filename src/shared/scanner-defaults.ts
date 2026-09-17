@@ -5,8 +5,15 @@ export interface FraudBand {
 
 export interface CountryEntry {
   code: string  // ISO 3166-1 alpha-2, uppercase
-  score: number
+  score: number  // may be negative/zero: a country can be a real-person signal, not just a risk one
 }
+
+// Single source of truth for the country score range (per-entry and the
+// signal's defaultScore) — shared by client validation, server sanitization,
+// and the UI's input bounds, so a future range change can't update one and
+// silently miss another.
+export const COUNTRY_SCORE_MIN = -100
+export const COUNTRY_SCORE_MAX = 100
 
 export function isCountryEntryArray(v: unknown): v is CountryEntry[] {
   return Array.isArray(v) && v.every((e) =>
@@ -14,7 +21,35 @@ export function isCountryEntryArray(v: unknown): v is CountryEntry[] {
     typeof (e as CountryEntry).code === 'string' &&
     /^[A-Z]{2}$/.test((e as CountryEntry).code) &&
     typeof (e as CountryEntry).score === 'number' &&
-    (e as CountryEntry).score >= 1 && (e as CountryEntry).score <= 100
+    (e as CountryEntry).score >= COUNTRY_SCORE_MIN && (e as CountryEntry).score <= COUNTRY_SCORE_MAX
+  )
+}
+
+// A country/default score can be negative (real-person signal), so it needs
+// an explicit sign rather than an assumed '+' — the negative case's '-' is
+// already part of the number's own string form.
+export function formatSignedScore(score: number): string {
+  return score < 0 ? `${score}` : `+${score}`
+}
+
+// A single admin-defined MX exchange host with its own score, e.g. {
+// host: 'mailgun.org', score: 20 }. Unlike the disposable-provider
+// blocklists (one shared score), each provider here weights
+// independently — a bulk sender is weaker evidence than a disposable MX.
+export interface MxProviderEntry {
+  host: string
+  score: number
+}
+
+export const MAX_MX_PROVIDER_ENTRIES = 100
+
+export function isMxProviderEntryArray(v: unknown): v is MxProviderEntry[] {
+  return Array.isArray(v) && v.length <= MAX_MX_PROVIDER_ENTRIES && v.every((e) =>
+    e !== null && typeof e === 'object' &&
+    typeof (e as MxProviderEntry).host === 'string' &&
+    (e as MxProviderEntry).host.trim().length > 0 && (e as MxProviderEntry).host.length <= 253 &&
+    typeof (e as MxProviderEntry).score === 'number' &&
+    (e as MxProviderEntry).score >= 1 && (e as MxProviderEntry).score <= 100
   )
 }
 
@@ -26,8 +61,6 @@ export const DEFAULT_ACTION_MESSAGES = {
   frozen: 'Automated freeze: high bot likelihood score - appeal if this seems like a mistake',
   suspended: 'Automated suspension: high bot likelihood score - appeal if this seems like a mistake',
 } as const
-
-export type ActionMessageKey = keyof typeof DEFAULT_ACTION_MESSAGES
 
 // Substitutes {{username}} in a message template. Unknown {{tokens}} are left
 // intact so future additions don't silently strip user-typed text.
@@ -61,6 +94,54 @@ export function isFraudBandArray(v: unknown): v is FraudBand[] {
   )
 }
 
+export interface UnconfirmedEmailBand {
+  hours: number  // account age in hours; award score if still unconfirmed and age >= this
+  score: number
+}
+
+export const DEFAULT_UNCONFIRMED_EMAIL_BANDS: UnconfirmedEmailBand[] = [
+  { hours: 48, score: 15 },
+]
+
+export const MAX_UNCONFIRMED_EMAIL_BANDS = 10
+
+export function isUnconfirmedEmailBandArray(v: unknown): v is UnconfirmedEmailBand[] {
+  return Array.isArray(v) && v.length <= MAX_UNCONFIRMED_EMAIL_BANDS && v.every((b) =>
+    b !== null && typeof b === 'object' &&
+    typeof (b as UnconfirmedEmailBand).hours === 'number' &&
+    typeof (b as UnconfirmedEmailBand).score === 'number' &&
+    (b as UnconfirmedEmailBand).hours >= 1 && (b as UnconfirmedEmailBand).hours <= 720 &&
+    (b as UnconfirmedEmailBand).score >= 1 && (b as UnconfirmedEmailBand).score <= 100
+  )
+}
+
+export interface DecorativeBand {
+  threshold: number  // % of letters that are decorative (1–100); award score if actual >= this
+  score: number
+}
+
+// Graduated tiers: the more of the text is a stylized/decorative font, the higher
+// the score. Ordered high→low, but the scorer re-sorts defensively so an admin can
+// enter tiers in any order (see buildScoringOptions).
+export const DEFAULT_DECORATIVE_BANDS: DecorativeBand[] = [
+  { threshold: 90, score: 16 },
+  { threshold: 70, score: 12 },
+  { threshold: 50, score: 8 },
+  { threshold: 30, score: 4 },
+]
+
+export const MAX_DECORATIVE_BANDS = 10
+
+export function isDecorativeBandArray(v: unknown): v is DecorativeBand[] {
+  return Array.isArray(v) && v.length <= MAX_DECORATIVE_BANDS && v.every((b) =>
+    b !== null && typeof b === 'object' &&
+    typeof (b as DecorativeBand).threshold === 'number' &&
+    typeof (b as DecorativeBand).score === 'number' &&
+    (b as DecorativeBand).threshold >= 1 && (b as DecorativeBand).threshold <= 100 &&
+    (b as DecorativeBand).score >= 1 && (b as DecorativeBand).score <= 100
+  )
+}
+
 export const DEFAULT_COMMON_TLDS = [
   'ac.uk', 'at', 'be', 'ca', 'ch',
   'co.jp', 'co.nz', 'co.uk', 'co.za', 'com', 'com.au', 'com.br', 'com.mx', 'cz',
@@ -89,6 +170,10 @@ export interface CustomKeywordGroupTargets {
   displayName: boolean
   bio: boolean
   posts: boolean
+  username?: boolean  // default false; matches the account's local username (handle)
+  email?: boolean     // default false; matches the account's email address (local accounts only)
+  inviteRequest?: boolean  // default false for legacy groups (on for new groups); matches the signup "reason to join"
+  fields?: boolean    // default false for legacy groups (on for new groups); matches the structured profile fields (metadata name/value rows)
 }
 
 export interface CustomKeywordGroupConfig {
@@ -98,6 +183,10 @@ export interface CustomKeywordGroupConfig {
   score: number
   words: string[]
   targets: CustomKeywordGroupTargets
+  wordBoundary?: boolean  // default true; false matches the word/phrase anywhere, including mid-word
+  // default false (literal phrases); true treats each `words` entry as an RE2
+  // regex pattern instead — see shared/scanner-regex.ts for compilation/validation.
+  useRegex?: boolean
 }
 
 export const DEFAULT_COMMERCIAL_KEYWORD_LISTS: DefaultCommercialKeywordList[] = [
@@ -111,130 +200,148 @@ export const DEFAULT_COMMERCIAL_KEYWORD_LISTS: DefaultCommercialKeywordList[] = 
       'affordable',
       'affiliate',
       'bargain',
-      'best',
+      'best deal',
+      'best offer',
+      'best price',
+      'best value',
+      'bitcoin',
+      'blockchain',
       'booking',
       'businesses',
-      'buy',
+      'buy direct',
+      'buy now',
+      'buy online',
       'call girls',
       'casino',
       'cheap',
       'checkout',
-      'choice',
       'clearance',
-      'collab',
-      'commute',
       'companions',
-      'consulting',
-      'coupon',
+      'consultancy services',
+      'consulting services',
       'convenience',
-      'course',
-      'customers',
-      'deal',
-      'delivery',
-      'direct',
+      'coupon',
+      'crypto',
+      'cryptocurrency',
+      'defi',
+      'digital marketing',
       'discount',
-      'distinctive',
       'distinctive niche',
       'dm for',
       'dropship',
-      'elite',
-      'exclusive',
-      'express',
-      'fast',
-      'free',
+      'exclusive content',
+      'exclusive offer',
+      'express shipping',
+      'fast delivery',
+      'fast shipping',
+      'free delivery',
+      'free download',
       'free shipping',
-      'gadget',
-      'global',
-      'gold',
-      'guarantee',
+      'free trial',
+      'global shipping',
+      'great deal',
+      'great value',
+      'guaranteed results',
       'high-end',
       'high-end fashion',
+      'hot deals',
       'hotdeal',
-      'instant',
+      'instant access',
+      'instant delivery',
       'investments',
       'learn more',
+      'limited time offer',
       'link in bio',
       'listings',
       'lowprice',
       'luxury',
-      'magic',
-      'markdown',
-      'marketing',
-      'meetings',
+      'marketing agency',
+      'money back guarantee',
       'more info',
-      'niche',
-      'offer',
+      'nft',
       'official',
-      'online',
-      'order',
+      'online store',
+      'order now',
       'our collection',
-      'platform',
-      'premier',
+      'our customers',
       'premier destination',
-      'prime',
-      'pro',
-      'professional',
-      'professionals',
+      'premium quality',
+      'premium service',
+      'premium services',
+      'pro account',
+      'pro plan',
+      'professional quality',
+      'professional services',
       'promo',
-      'quality',
       'reliable',
       'sale',
-      'save',
+      'save big',
+      'save money',
+      'save up to',
       'savings',
       'seo',
-      'service',
-      'services',
-      'shop',
-      'smart',
-      'spending',
-      'sponsor',
-      'store',
+      'shop now',
+      'shop online',
+      'solutions worldwide',
+      'staking',
       'subscription',
-      'tech',
-      'top',
+      'top quality',
+      'top rated',
+      'top seller',
       'trusted',
-      'ultimate',
       'unlimited',
       'unparalleled',
       'unparalleled service',
-      'users',
-      'value',
-      'verified',
       'wholesale',
-      'win',
+      'worldwide shipping',
     ],
   },
   {
     code: 'vi',
     label: 'Vietnamese',
-    // ASCII \b doesn't compose well with Vietnamese diacritic letters, so disable boundary matching
+    // ASCII \b doesn't compose with Vietnamese diacritics, so disable boundary matching
     wordBoundary: false,
+    // Unaccented forms only: homoglyph normalization folds diacritics to
+    // base letters, so the accented spelling is caught via that pass.
+    // Listing both would double-count when homoglyph matching is on.
     words: [
       'ban hang',
-      'bán hàng',
       'bao bi',
-      'bao bì',
+      'ca cuoc',
+      'cam ket',
       'cao cap',
-      'cao cấp',
+      'cham soc',
+      'chat luong cao',
+      'chiet khau',
+      'cho thue',
+      'chuyen nghiep',
       'cua hang',
-      'cửa hàng',
       'dat hang',
-      'đặt hàng',
+      'dau tu',
+      'dich vu',
+      'gia re',
       'giam gia',
       'giao hang',
-      'giao hàng',
-      'giảm giá',
       'khuyen mai',
-      'khuyến mãi',
+      'kiem tien',
+      'lai suat',
+      'lay ma',
+      'lien he',
       'mua hang',
-      'mua hàng',
       'mua ngay',
+      'nha cai',
+      'nhan like',
       'si le',
-      'sỉ lẻ',
+      'tang sub',
+      'thu hang',
+      'tien ao',
+      'tien dien tu',
+      'tien ma hoa',
       'to roi',
-      'tờ rơi',
+      'tu van',
+      'uy tin',
+      'vay tien',
       'xuong in',
-      'xưởng in',
       'zalo',
     ],
   },
@@ -243,10 +350,13 @@ export const DEFAULT_COMMERCIAL_KEYWORD_LISTS: DefaultCommercialKeywordList[] = 
     label: 'Russian',
     wordBoundary: false,
     words: [
+      'биткоин',
       'вайбер',
       'вотсап',
       'доставка',
       'доставки',
+      'инвестиции',
+      'криптовалюта',
       'купить',
       'магазин',
       'оптом',
@@ -292,4 +402,37 @@ export const DEFAULT_PAYMENT_DOMAINS = [
 export const DEFAULT_COMMERCIAL_DOMAINS = [
   'beacons.ai', 'bio.site', 'etsy.com', 'linkin.bio',
   'shopify.com', 'stan.store', 't.me',
+]
+
+// Substrings matched against the ISP/org name and reverse-DNS domain
+// IPQS/AbuseIPDB report. Real users don't sign up from a cloud/VPS box,
+// catching bot farms even when the vendor's proxy/vpn flags miss it
+// (those target consumer VPNs, not bare hosting).
+export const DEFAULT_VPS_HOST_KEYWORDS = [
+  'digitalocean', 'digital ocean',
+  'amazon technologies', 'amazon.com', 'amazon web services',
+  'google cloud',
+  'microsoft azure',
+  'linode', 'akamai connected cloud',
+  'vultr', 'choopa', 'the constant company',
+  'ovh',
+  'hetzner',
+  'contabo',
+  'scaleway', 'online sas',
+  'oracle cloud',
+  'leaseweb',
+  'hostinger',
+  'ionos',
+  'rackspace',
+  'alibaba cloud', 'aliyun',
+  'tencent cloud',
+  'softlayer', 'ibm cloud',
+  'psychz',
+  'm247',
+  'g-core',
+  'upcloud',
+  'netcup',
+  'hostwinds',
+  'interserver',
+  'liquid web',
 ]

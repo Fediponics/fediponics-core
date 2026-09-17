@@ -1,23 +1,30 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { FraudBand, CountryEntry } from '../../../shared/scanner-defaults.ts'
+import { COUNTRY_SCORE_MIN } from '../../../shared/scanner-defaults.ts'
 import { countryFlag } from '../../lib/countryFlag.ts'
+import { useCommittedNumberInput } from '../../lib/useCommittedNumberInput.ts'
+import { RemoveRowButton } from './ScoringPrimitives.tsx'
 
 export function IpqsToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
   return (
     <button
       onClick={onToggle}
-      className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors flex-shrink-0 ${on ? 'bg-indigo-500' : 'bg-gray-200'}`}
+      className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${on ? 'bg-indigo-500' : 'bg-gray-200'}`}
     >
       <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${on ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
     </button>
   )
 }
 
-export function IpqsScoreInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+export function IpqsScoreInput({ value, onChange, min = 1, max = 100 }: { value: number; onChange: (v: number) => void; min?: number; max?: number }) {
+  const { text, handleChange, handleFocus, handleBlur } = useCommittedNumberInput(value, onChange)
+
   return (
     <input
-      type="number" min={1} max={100} value={value}
-      onChange={(e) => onChange(Number(e.target.value))}
+      type="number" min={min} max={max} value={text}
+      onChange={handleChange}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
       className="w-14 px-2 py-1 border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
     />
   )
@@ -35,7 +42,7 @@ export function IpqsRow({ label, desc, enabled, onToggle, score, onScore }: {
           <span className="text-xs text-gray-400 ml-2">{desc}</span>
         </div>
         {enabled && (
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <label className="text-xs text-gray-500">Score</label>
             <IpqsScoreInput value={score} onChange={onScore} />
           </div>
@@ -55,7 +62,7 @@ export function IpqsGroup({ label, note, children }: { label: string; note?: str
         className="w-full flex items-center gap-1.5 text-left py-1 group"
       >
         <svg
-          className={`w-3.5 h-3.5 text-gray-400 flex-shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
+          className={`w-3.5 h-3.5 text-gray-400 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
           fill="none" viewBox="0 0 24 24" stroke="currentColor"
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
@@ -203,15 +210,16 @@ function CountryRow({ entry, onEntryChange, onRemove, datalistId }: {
         className="w-48 px-2 py-1 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
       />
       <span className="text-xs text-gray-400">score</span>
-      <IpqsScoreInput value={entry.score} onChange={(v) => onEntryChange({ ...entry, score: v })} />
-      <button onClick={onRemove} className="text-xs text-gray-300 hover:text-red-400 px-1">✕</button>
+      <IpqsScoreInput value={entry.score} onChange={(v) => onEntryChange({ ...entry, score: v })} min={COUNTRY_SCORE_MIN} />
+      <RemoveRowButton onClick={onRemove} />
     </div>
   )
 }
 
-export function CountryTable({ label, desc, enabled, onToggle, entries, onChange }: {
+export function CountryTable({ label, desc, enabled, onToggle, entries, onChange, defaultScore, onDefaultScoreChange }: {
   label: string; desc: string; enabled: boolean; onToggle: () => void
   entries: CountryEntry[]; onChange: (entries: CountryEntry[]) => void
+  defaultScore: number | null; onDefaultScoreChange: (score: number | null) => void
 }) {
   const datalistId = useId()
   return (
@@ -230,15 +238,30 @@ export function CountryTable({ label, desc, enabled, onToggle, entries, onChange
       </div>
       {enabled && (
         <div className="pl-10 space-y-1">
-          {entries.map((entry, i) => (
-            <CountryRow
-              key={entry.code || `blank-${i}`}
-              entry={entry}
-              datalistId={datalistId}
-              onEntryChange={(updated) => { const next = [...entries]; next[i] = updated; onChange(next) }}
-              onRemove={() => onChange(entries.filter((_, j) => j !== i))}
-            />
-          ))}
+          <div className="flex items-center gap-2 pb-1">
+            <IpqsToggle on={defaultScore !== null} onToggle={() => onDefaultScoreChange(defaultScore !== null ? null : 20)} />
+            <span className="text-xs text-gray-500">Default score for all other countries</span>
+            {defaultScore !== null && (
+              <IpqsScoreInput value={defaultScore} onChange={onDefaultScoreChange} min={COUNTRY_SCORE_MIN} />
+            )}
+          </div>
+          {entries
+            .map((entry, i) => ({ entry, i }))
+            .sort((a, b) => {
+              const an = a.entry.code ? countryDisplayValue(a.entry.code) : null
+              const bn = b.entry.code ? countryDisplayValue(b.entry.code) : null
+              if (an === null || bn === null) return an === bn ? 0 : an === null ? 1 : -1
+              return an.localeCompare(bn)
+            })
+            .map(({ entry, i }) => (
+              <CountryRow
+                key={entry.code || `blank-${i}`}
+                entry={entry}
+                datalistId={datalistId}
+                onEntryChange={(updated) => { const next = [...entries]; next[i] = updated; onChange(next) }}
+                onRemove={() => onChange(entries.filter((_, j) => j !== i))}
+              />
+            ))}
           <button
             onClick={() => onChange([...entries, { code: '', score: 20 }])}
             className="text-xs text-indigo-500 hover:text-indigo-700 pt-0.5"
@@ -267,14 +290,14 @@ export function FraudBandTable({ label, desc, enabled, onToggle, bands, onChange
           {bands.map((band, i) => (
             <div key={i} className="flex items-center gap-2">
               <span className="text-xs text-gray-400 w-4">≥</span>
-              <input
-                type="number" min={0} max={100} value={band.threshold}
-                onChange={(e) => { const next = [...bands]; next[i] = { ...next[i], threshold: Number(e.target.value) }; onChange(next) }}
-                className="w-14 px-2 py-1 border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              <IpqsScoreInput
+                value={band.threshold}
+                onChange={(v) => { const next = [...bands]; next[i] = { ...next[i], threshold: v }; onChange(next) }}
+                min={0}
               />
               <span className="text-xs text-gray-400">score</span>
               <IpqsScoreInput value={band.score} onChange={(v) => { const next = [...bands]; next[i] = { ...next[i], score: v }; onChange(next) }} />
-              <button onClick={() => onChange(bands.filter((_, j) => j !== i))} className="text-xs text-gray-300 hover:text-red-400 px-1">✕</button>
+              <RemoveRowButton onClick={() => onChange(bands.filter((_, j) => j !== i))} />
             </div>
           ))}
           <button

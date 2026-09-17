@@ -3,6 +3,7 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts'
 import type { ScannerStatsHistoryRow } from './types.ts'
+import { formatDate } from '../../lib/formatDate.ts'
 
 export type ActionKey = 'silenced' | 'frozen' | 'suspended'
 export type ChartType = 'stacked' | 'grouped' | 'line'
@@ -14,6 +15,14 @@ export const ACTION_TYPES: { key: ActionKey; label: string; color: string }[] = 
 ]
 
 export const MONTH_NUMS = ['01','02','03','04','05','06','07','08','09','10','11','12']
+
+// Step a (year, month) by ±1 month, rolling over the year boundary.
+export function wrapMonth(year: number, month: number, dir: 1 | -1): { year: number; month: number } {
+  let m = month + dir, y = year
+  if (m > 12) { m = 1; y++ }
+  if (m < 1)  { m = 12; y-- }
+  return { year: y, month: m }
+}
 
 const TOOLTIP_STYLE = { fontSize: 12, borderRadius: 8, border: '1px solid #e5e7eb' }
 const AXIS_TICK = { fontSize: 11, fill: '#9ca3af' }
@@ -44,7 +53,7 @@ export function MonthNav({ year, month, maxYear, maxMonth, onStep }: {
   year: number; month: number; maxYear: number; maxMonth: number; onStep: (d: 1 | -1) => void
 }) {
   const atMax = year === maxYear && month === maxMonth
-  const label = new Date(year, month - 1, 2).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+  const label = formatDate(new Date(year, month - 1, 2), { month: 'long', year: 'numeric' })
   return (
     <div className="flex items-center gap-1">
       <button onClick={() => onStep(-1)} className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700" aria-label="Previous month">
@@ -74,7 +83,7 @@ export function ChartControls({ visibleActions, onToggleAction, chartType, onCha
             onClick={() => onToggleAction(key)}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border transition-colors ${on ? 'text-gray-700 border-gray-300 bg-white' : 'text-gray-400 border-gray-200 bg-gray-50'}`}
           >
-            <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: on ? color : '#d1d5db' }} />
+            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: on ? color : '#d1d5db' }} />
             {label}
           </button>
         )

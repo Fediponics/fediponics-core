@@ -99,14 +99,10 @@ export default function ScannerPublicProfile() {
 
   return (
     <div className="min-h-screen relative p-4 py-8" style={{ backgroundColor: '#e0e7ff' }}>
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{ backgroundImage: "url('/plant-background.png')", backgroundRepeat: 'repeat', backgroundSize: '10%', opacity: 0.3 }}
-      />
       <div className="max-w-2xl mx-auto relative space-y-4">
 
         {/* Header */}
-        <div className="bg-white rounded-2xl shadow-sm p-6 text-center">
+        <div className="bg-white rounded-2xl shadow-xs p-6 text-center">
           <div className="text-4xl mb-2">🛡️</div>
           <h1 className="text-xl font-bold text-gray-900">{instanceHostname}</h1>
           <p className="text-sm text-gray-500 mt-1">Bot scanner transparency report</p>
@@ -124,12 +120,12 @@ export default function ScannerPublicProfile() {
 
         {/* Diff sections */}
         {profile.sections.length === 0 ? (
-          <div className="bg-white rounded-xl shadow-sm p-5 text-center text-sm text-gray-500">
+          <div className="bg-white rounded-xl shadow-xs p-5 text-center text-sm text-gray-500">
             All scanner settings are at their defaults.
           </div>
         ) : (
           profile.sections.map((section) => (
-            <div key={section.label} className="bg-white rounded-xl shadow-sm overflow-hidden">
+            <div key={section.label} className="bg-white rounded-xl shadow-xs overflow-hidden">
               <div className="px-4 py-2.5 bg-gray-50 border-b border-gray-100">
                 <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">{section.label}</span>
               </div>
@@ -138,7 +134,7 @@ export default function ScannerPublicProfile() {
                   <li key={item.key} className="px-4 py-3 space-y-2">
                     <div className="flex items-center justify-between gap-4">
                       <span className="text-sm text-gray-700">{item.label}</span>
-                      <div className="flex items-center gap-2 flex-shrink-0">
+                      <div className="flex items-center gap-2 shrink-0">
                         <span className="text-xs text-gray-400 line-through">{formatValue(item.default_value)}</span>
                         <span className="text-gray-300">→</span>
                         <ValueBadge value={item.value} />

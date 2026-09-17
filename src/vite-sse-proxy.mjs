@@ -5,7 +5,7 @@ import http from 'http'
 // sync (rsync src/core/ -> src/) carries it; both the root and the public
 // template vite.config import from here, so the workaround has a single home.
 export const EXPRESS_HOST = 'localhost'
-export const EXPRESS_PORT = 3000
+export const EXPRESS_PORT = parseInt(process.env.PORT ?? '3000', 10)
 export const EXPRESS_TARGET = `http://${EXPRESS_HOST}:${EXPRESS_PORT}`
 const SSE_PATH = '/api/scanner/stream'
 

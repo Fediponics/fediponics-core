@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
+import { formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import ConfirmActionModal from './ConfirmActionModal.tsx'
 import type { AdminReport, AccountDetail, Status, ImageSettings } from './reportDetail/types.ts'
@@ -261,6 +263,13 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
     }
   }
 
+  const sanitizedPostContents = useMemo(() => {
+    if (!report) return []
+    const posts = expandedPosts[report.id]
+    if (!Array.isArray(posts)) return []
+    return posts.map(s => sanitizeHtml(s.content))
+  }, [expandedPosts, report])
+
   if (loading) {
     return <div className="text-center py-12 text-gray-400">Loading report...</div>
   }
@@ -356,9 +365,9 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
               </div>
             </div>
             <div className="text-right text-sm text-gray-600">
-              <p>Created: {new Date(report.created_at).toLocaleString()}</p>
+              <p>Created: {formatDateTime(new Date(report.created_at))}</p>
               {report.action_taken_at && (
-                <p>Resolved: {new Date(report.action_taken_at).toLocaleString()}</p>
+                <p>Resolved: {formatDateTime(new Date(report.action_taken_at))}</p>
               )}
             </div>
           </div>
@@ -455,7 +464,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
             )}
             {Array.isArray(expandedPosts[report.id]) && (
               <div className="space-y-3">
-                {(expandedPosts[report.id] as Status[]).map((status) => (
+                {(expandedPosts[report.id] as Status[]).map((status, i) => (
                   <div key={status.id} className="bg-gray-50 rounded-lg p-4 border border-gray-200">
                     {status.spoiler_text && (
                       <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 mb-3">
@@ -465,7 +474,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
                     )}
                     <div
                       className="text-sm text-gray-800 mb-3 [&_a]:text-indigo-600 [&_a]:underline [&_p]:mb-1 last:[&_p]:mb-0"
-                      dangerouslySetInnerHTML={{ __html: status.content }}
+                      dangerouslySetInnerHTML={{ __html: sanitizedPostContents[i] ?? '' }}
                     />
                     {status.media_attachments.length > 0 && (
                       <div className="flex flex-wrap gap-3 mb-3">
@@ -497,7 +506,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
                               </audio>
                             </div>
                           ) : (
-                            <a key={m.id} href={m.url} target="_blank" rel="noreferrer"
+                            <a key={m.id} href={safeHref(m.url)} target="_blank" rel="noreferrer"
                               className="text-sm text-indigo-600 underline">
                               [{m.type} attachment]
                             </a>
@@ -506,8 +515,8 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
                       </div>
                     )}
                     <p className="text-xs text-gray-400">
-                      <a href={status.url} target="_blank" rel="noreferrer" className="hover:underline">
-                        {new Date(status.created_at).toLocaleString()}
+                      <a href={safeHref(status.url)} target="_blank" rel="noreferrer" className="hover:underline">
+                        {formatDateTime(new Date(status.created_at))}
                       </a>
                     </p>
                   </div>

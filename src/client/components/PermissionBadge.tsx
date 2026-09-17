@@ -1,13 +1,10 @@
 import { elevationUrl } from '../lib/api.ts'
 import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 
-// Sidebar indicator showing whether the current session's Mastodon token
-// holds write scope. Read-only links to the elevation flow; read+write jumps
-// to Settings → Mastodon permissions for downgrade/management.
-//
-// Note: this reflects the *session* token, not the bot scanner's selected
-// token — those can diverge. The bot scanner tab has its own indicator for
-// the scanner-token case.
+// Sidebar indicator for whether the session's Mastodon token holds write
+// scope. Read-only links to elevation; read+write jumps to Settings.
+// Reflects the *session* token, not the bot scanner's — those can
+// diverge, and the scanner tab has its own indicator.
 export function PermissionBadge({ scope, onManage }: { scope: string; onManage: () => void }) {
   const hasWrite = tokenHasAnyWriteScope(scope)
 
@@ -24,7 +21,7 @@ export function PermissionBadge({ scope, onManage }: { scope: string; onManage: 
   ) : (
     <a
       href={elevationUrl()}
-      title="Grant write access to enable suspending accounts, welcome posts, and auto-actions"
+      title="Grant write access to enable suspending accounts, onboarding posts, and auto-actions"
       className={baseClasses}
     >
       Read-only mode

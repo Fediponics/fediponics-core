@@ -6,5 +6,7 @@ export function getAppSetting(key: string): string | null {
 }
 
 export function setAppSetting(key: string, value: string): void {
-  db.prepare('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)').run(key, value)
+  db.prepare(
+    'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'
+  ).run(key, value)
 }

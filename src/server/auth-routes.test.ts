@@ -5,11 +5,11 @@ import dnsPromises from 'dns/promises'
 
 process.env.DB_PATH = ':memory:'
 
-async function loadApp() {
+async function loadApp(hooks: import('./create-app.js').CoreAppHooks = {}) {
   vi.resetModules()
   const { buildTestApp, seedSession } = await import('./test-helpers.js')
   const db = await import('./db/index.js')
-  return { app: buildTestApp(), db, seedSession }
+  return { app: buildTestApp(hooks), db, seedSession }
 }
 
 describe('POST /auth/logout', () => {
@@ -30,12 +30,29 @@ describe('POST /auth/logout', () => {
     const rawDb = (await import('./db/index.js')).default
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
     expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
-    expect(env.db.getSessionById(sessionId)).toBeNull()
+    expect(await env.db.getSessionById(sessionId)).toBeNull()
   })
 
-  it('with ephemeral_token_mode=false: deletes only the session, preserves the token', async () => {
+  it('with ephemeral_token_mode=false and the token unpinned: deletes the token too, not just the session', async () => {
     const { cookie, tokenId, sessionId } = await env.seedSession()
-    // ephemeral_token_mode default is false — don't touch it
+    // ephemeral_token_mode default is false, and seedSession's token isn't
+    // pinned anywhere — nothing depends on it, so logout cleans it up.
+
+    const res = await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+
+    expect(res.status).toBe(200)
+
+    const rawDb = (await import('./db/index.js')).default
+    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
+  })
+
+  it('with ephemeral_token_mode=false and the token pinned for the bot scanner: preserves the token, deletes only the session', async () => {
+    const { cookie, instanceId, tokenId, sessionId } = await env.seedSession()
+    env.db.setScannerPreferredToken(instanceId, tokenId)
 
     const res = await request(env.app)
       .post('/auth/logout')
@@ -49,15 +66,92 @@ describe('POST /auth/logout', () => {
     expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
   })
 
+  it('with ephemeral_token_mode=false and the token pinned for onboarding: preserves the token', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    env.db.setOnboardingPreferredToken(instanceId, tokenId)
+
+    await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+
+    const rawDb = (await import('./db/index.js')).default
+    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
+  })
+
+  it('with ephemeral_token_mode=false and the token pinned for IFTAS: preserves the token', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    env.db.setIftasPreferredToken(instanceId, tokenId)
+
+    await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+
+    const rawDb = (await import('./db/index.js')).default
+    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
+  })
+
+  it('with ephemeral_token_mode=false, scanner enabled, and no explicit pin: still preserves the token (unpinned "latest" fallback)', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    env.db.updateScannerConfig(instanceId, { enabled: true })
+
+    await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+
+    const rawDb = (await import('./db/index.js')).default
+    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
+  })
+
+  it('does not stop a live scan when the departing (unused) token is not the one actually running it', async () => {
+    // Two admins on one instance: B's token is pinned and runs the
+    // scanner; A's is unused. A signing out should delete A's token
+    // without touching B's already-running scheduled scan.
+    const a = await env.seedSession({ instanceUrl: 'https://multi-admin.social' })
+    const rawDb = (await import('./db/index.js')).default
+    const bToken = globalThis.crypto.randomUUID()
+    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(bToken, a.instanceId, 'admin-b-token', 'Bearer', 'admin:read admin:write', Math.floor(Date.now() / 1000) + 1000)
+    env.db.setScannerPreferredToken(a.instanceId, bToken)
+    const bSession = await env.db.createSession(bToken)
+
+    // Turn the scanner on for real (via the route, so startScanner runs)
+    // using B's pinned token.
+    const enableRes = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', `session=${bSession}`)
+      .set('x-requested-with', 'test')
+      .send({ enabled: true })
+    expect(enableRes.status).toBe(200)
+
+    const { getState } = await import('./scanner-state.js')
+    expect(getState(a.instanceId).timer).not.toBeNull()
+
+    await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', a.cookie)
+      .set('x-requested-with', 'test')
+
+    // A's unused token is gone, but B's scan is still scheduled.
+    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(a.tokenId)).toBeUndefined()
+    expect(getState(a.instanceId).timer).not.toBeNull()
+
+    const { stopScanner } = await import('./scanner.js')
+    stopScanner(a.instanceId)
+  })
+
   it('preserves OTHER tokens on the same instance when ephemeral logout fires', async () => {
     // Two admins of the same instance: A logs out (ephemeral), B keeps their token.
     const a = await env.seedSession({ instanceUrl: 'https://shared.social' })
     env.db.updateScannerConfig(a.instanceId, { ephemeral_token_mode: true })
 
     const rawDb = (await import('./db/index.js')).default
-    const bToken = rawDb.prepare('INSERT INTO tokens (instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?)')
-      .run(a.instanceId, 'admin-b-token', 'Bearer', 'admin:read admin:write').lastInsertRowid as number
-    const bSession = env.db.createSession(bToken)
+    const bToken = globalThis.crypto.randomUUID()
+    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
+      .run(bToken, a.instanceId, 'admin-b-token', 'Bearer', 'admin:read admin:write')
+    const bSession = await env.db.createSession(bToken)
 
     await request(env.app)
       .post('/auth/logout')
@@ -66,30 +160,36 @@ describe('POST /auth/logout', () => {
 
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(a.tokenId)).toBeUndefined()
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(bToken)).toBeDefined()
-    expect(env.db.getSessionById(bSession)).not.toBeNull()
+    expect(await env.db.getSessionById(bSession)).not.toBeNull()
   })
 
   it('sweeps sessions for all linked instances on logout', async () => {
     // One app user with two linked instances. Logging out of either should
     // clear sessions for both — the cookie is gone, so the other sessions
-    // would be unreachable anyway.
+    // would be unreachable anyway. Both tokens are pinned here so the test
+    // stays focused on the session sweep, independent of the separate
+    // unpinned-token-deletion behavior covered above.
     const rawDb = (await import('./db/index.js')).default
     const a = await env.seedSession({ instanceUrl: 'https://instanceA.social' })
+    env.db.setScannerPreferredToken(a.instanceId, a.tokenId)
 
-    const instB = rawDb.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)')
-      .run('https://instanceB.social', 'cidB', 'csecB')
-    const tokenB = rawDb.prepare('INSERT INTO tokens (instance_id, access_token, token_type, scope, app_user_id) VALUES (?, ?, ?, ?, ?)')
-      .run(instB.lastInsertRowid, 'tok-b', 'Bearer', 'admin:read', a.appUserId).lastInsertRowid as number
-    const sessionB = env.db.createSession(tokenB)
+    const instB = globalThis.crypto.randomUUID()
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+      .run(instB, 'https://instanceB.social', 'cidB', 'csecB')
+    const tokenB = globalThis.crypto.randomUUID()
+    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, app_user_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(tokenB, instB, 'tok-b', 'Bearer', 'admin:read', a.appUserId)
+    const sessionB = await env.db.createSession(tokenB)
+    env.db.setScannerPreferredToken(instB, tokenB)
 
     await request(env.app)
       .post('/auth/logout')
       .set('Cookie', a.cookie)
       .set('x-requested-with', 'test')
 
-    expect(env.db.getSessionById(a.sessionId)).toBeNull()
-    expect(env.db.getSessionById(sessionB)).toBeNull()
-    // Tokens themselves are preserved (non-ephemeral)
+    expect(await env.db.getSessionById(a.sessionId)).toBeNull()
+    expect(await env.db.getSessionById(sessionB)).toBeNull()
+    // Tokens themselves are preserved (non-ephemeral, both pinned)
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(a.tokenId)).toBeDefined()
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenB)).toBeDefined()
   })
@@ -104,8 +204,8 @@ describe('POST /auth/logout', () => {
       .set('x-requested-with', 'test')
 
     // A's session is gone, B's is untouched
-    expect(env.db.getSessionById(a.sessionId)).toBeNull()
-    expect(env.db.getSessionById(b.sessionId)).not.toBeNull()
+    expect(await env.db.getSessionById(a.sessionId)).toBeNull()
+    expect(await env.db.getSessionById(b.sessionId)).not.toBeNull()
   })
 
   it('sweeps all dangling sessions for the same token on logout', async () => {
@@ -115,8 +215,8 @@ describe('POST /auth/logout', () => {
     const rawDb = (await import('./db/index.js')).default
     const { createSession } = await import('./db/index.js')
     const a = await env.seedSession()
-    const extraSession1 = createSession(a.tokenId)
-    const extraSession2 = createSession(a.tokenId)
+    const extraSession1 = await createSession(a.tokenId)
+    const extraSession2 = await createSession(a.tokenId)
 
     await request(env.app)
       .post('/auth/logout')
@@ -124,8 +224,8 @@ describe('POST /auth/logout', () => {
       .set('x-requested-with', 'test')
 
     expect(rawDb.prepare('SELECT COUNT(*) as cnt FROM sessions WHERE token_id = ?').get(a.tokenId)).toEqual({ cnt: 0 })
-    expect(env.db.getSessionById(extraSession1)).toBeNull()
-    expect(env.db.getSessionById(extraSession2)).toBeNull()
+    expect(await env.db.getSessionById(extraSession1)).toBeNull()
+    expect(await env.db.getSessionById(extraSession2)).toBeNull()
   })
 
   it('returns 200 even when called without a session cookie (no-op)', async () => {
@@ -138,7 +238,9 @@ describe('POST /auth/logout', () => {
 
 describe('GET /auth/login — SSRF guards on user-supplied instance hostname', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
-  beforeEach(async () => { env = await loadApp() })
+  // Multi-tenant mode so arbitrary hostnames reach the SSRF guards rather than
+  // being rejected first by the single-instance lock.
+  beforeEach(async () => { env = await loadApp({ multiTenant: true }) })
   afterEach(() => vi.restoreAllMocks())
 
   it('returns 400 when the supplied hostname resolves to a private IP (pre-flight blocked)', async () => {
@@ -180,5 +282,194 @@ describe('GET /auth/login — SSRF guards on user-supplied instance hostname', (
     const rawDb = (await import('./db/index.js')).default
     const row = rawDb.prepare('SELECT id, client_id FROM instances WHERE instance_url = ?').get('https://rebind.test')
     expect(row).toBeUndefined()
+  })
+})
+
+describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
+  afterEach(() => { delete process.env.INSTANCE_DOMAIN; vi.restoreAllMocks() })
+
+  it('rejects a host other than INSTANCE_DOMAIN with instance_not_allowed', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp()
+    const res = await request(env.app).get('/auth/login?instance=https://other.social')
+    expect(res.status).toBe(400)
+    expect(res.body).toEqual({ error: 'instance_not_allowed' })
+  })
+
+  it('lets the configured host through the lock to the SSRF guard', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp()
+    // Private IP => SSRF block ('Invalid instance URL'). Reaching that error
+    // proves the lock allowed the host through instead of rejecting it first.
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).get('/auth/login?instance=https://allowed.social')
+    expect(res.status).toBe(400)
+    expect(res.body).toEqual({ error: 'Invalid instance URL' })
+  })
+
+  it('normalizes a full URL in INSTANCE_DOMAIN to its hostname', async () => {
+    process.env.INSTANCE_DOMAIN = 'https://allowed.social/'
+    const env = await loadApp()
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).get('/auth/login?instance=allowed.social')
+    expect(res.status).toBe(400)
+    expect(res.body).toEqual({ error: 'Invalid instance URL' })
+  })
+
+  it('accepts a domain that begins with "http" (no false scheme detection)', async () => {
+    process.env.INSTANCE_DOMAIN = 'http2.example.com'
+    const env = await loadApp()
+    // Reaching the SSRF guard (not instance_not_configured / instance_not_allowed)
+    // proves the domain parsed to a hostname and the lock allowed the matching host.
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).get('/auth/login?instance=http2.example.com')
+    expect(res.status).toBe(400)
+    expect(res.body).toEqual({ error: 'Invalid instance URL' })
+  })
+
+  it('refuses all logins when INSTANCE_DOMAIN is unset (single-instance, unconfigured)', async () => {
+    delete process.env.INSTANCE_DOMAIN
+    const env = await loadApp()
+    const res = await request(env.app).get('/auth/login?instance=https://anything.social')
+    expect(res.status).toBe(503)
+    expect(res.body).toEqual({ error: 'instance_not_configured' })
+  })
+
+  it('refuses to create a second instance when one for a different host already exists', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp()
+    // Simulate a DB that already holds a different instance (e.g. INSTANCE_DOMAIN was
+    // changed across a restart). A fresh public IP would otherwise let registration
+    // proceed; the guard must reject before that.
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)')
+      .run('https://old.social', 'cid', 'csec')
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '93.184.216.34', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).get('/auth/login?instance=https://allowed.social')
+    expect(res.status).toBe(409)
+    expect(res.body).toEqual({ error: 'instance_already_configured' })
+    // No new instance row was created.
+    const row = rawDb.prepare('SELECT id FROM instances WHERE instance_url = ?').get('https://allowed.social')
+    expect(row).toBeUndefined()
+  })
+
+  it('allows the existing configured instance to keep signing in (no false positive)', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp()
+    const rawDb = (await import('./db/index.js')).default
+    // The configured host is already registered with the full scope, so login skips
+    // re-registration (no network) and redirects to the instance's OAuth authorize.
+    // Reaching that redirect proves the second-instance guard did not fire.
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
+      .run(globalThis.crypto.randomUUID(), 'https://allowed.social', 'cid', 'csec', 'read write:statuses admin:read admin:write')
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '93.184.216.34', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).get('/auth/login?instance=https://allowed.social')
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toContain('https://allowed.social/oauth/authorize')
+  })
+
+  it('multi-tenant mode ignores INSTANCE_DOMAIN and allows any host', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp({ multiTenant: true })
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).get('/auth/login?instance=https://other.social')
+    // Not instance_not_allowed: it passes the disabled lock and hits the SSRF guard.
+    expect(res.body).toEqual({ error: 'Invalid instance URL' })
+  })
+})
+
+describe('GET /auth/signup-mode — instance lock fields', () => {
+  afterEach(() => { delete process.env.INSTANCE_DOMAIN })
+
+  it('reports the locked domain as required in single-instance mode', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp()
+    const res = await request(env.app).get('/auth/signup-mode')
+    expect(res.status).toBe(200)
+    expect(res.body.instance_domain).toBe('allowed.social')
+    expect(res.body.instance_domain_required).toBe(true)
+  })
+
+  it('reports required + null domain when single-instance is unconfigured', async () => {
+    delete process.env.INSTANCE_DOMAIN
+    const env = await loadApp()
+    const res = await request(env.app).get('/auth/signup-mode')
+    expect(res.body.instance_domain).toBeNull()
+    expect(res.body.instance_domain_required).toBe(true)
+  })
+
+  it('reports not-required + null domain in multi-tenant mode', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp({ multiTenant: true })
+    const res = await request(env.app).get('/auth/signup-mode')
+    expect(res.body.instance_domain).toBeNull()
+    expect(res.body.instance_domain_required).toBe(false)
+  })
+})
+
+describe('reconcileSingleInstance — startup domain reconciliation', () => {
+  // Fresh module graph (incl. a new :memory: DB) per test, then import the DB and
+  // the reconcile fn from the SAME graph so they share the connection.
+  async function loadReconcile() {
+    vi.resetModules()
+    const db = (await import('./db/index.js')).default
+    const { reconcileSingleInstance } = await import('./create-app.js')
+    return { db, reconcileSingleInstance }
+  }
+
+  let exitSpy: ReturnType<typeof vi.spyOn>
+  let errSpy: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+    errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+  afterEach(() => { delete process.env.INSTANCE_DOMAIN; exitSpy.mockRestore(); errSpy.mockRestore() })
+
+  it('exits when the DB holds an instance for a host other than INSTANCE_DOMAIN', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const { db, reconcileSingleInstance } = await loadReconcile()
+    db.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)')
+      .run('https://old.social', 'cid', 'csec')
+    reconcileSingleInstance(false)
+    expect(exitSpy).toHaveBeenCalledWith(1)
+  })
+
+  it('does not exit when the only instance matches INSTANCE_DOMAIN', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const { db, reconcileSingleInstance } = await loadReconcile()
+    db.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)')
+      .run('https://allowed.social', 'cid', 'csec')
+    reconcileSingleInstance(false)
+    expect(exitSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not exit in multi-tenant mode even with a mismatched instance', async () => {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const { db, reconcileSingleInstance } = await loadReconcile()
+    db.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)')
+      .run('https://old.social', 'cid', 'csec')
+    reconcileSingleInstance(true)
+    expect(exitSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not exit when INSTANCE_DOMAIN is unset (single-instance, unconfigured)', async () => {
+    delete process.env.INSTANCE_DOMAIN
+    const { db, reconcileSingleInstance } = await loadReconcile()
+    db.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)')
+      .run('https://old.social', 'cid', 'csec')
+    reconcileSingleInstance(false)
+    expect(exitSpy).not.toHaveBeenCalled()
   })
 })

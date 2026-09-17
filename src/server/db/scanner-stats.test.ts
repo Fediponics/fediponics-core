@@ -9,8 +9,27 @@ async function getDb() {
 
 type RawDb = { prepare(sql: string): { run(...args: unknown[]): void } }
 
+// Insert a scanner_actions row. `actionedAt` is a unix-seconds timestamp;
+// `signals` becomes the JSON scan_signals column read by getAppScannerReasonCounts.
+function insertAction(
+  rawDb: RawDb,
+  instanceId: string,
+  opts: { action?: string; actionedAt?: number; signals?: { key: string }[] } = {},
+) {
+  rawDb.prepare(`
+    INSERT INTO scanner_actions (instance_id, account_id, action, actioned_at, scan_signals)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(
+    instanceId,
+    'acct1',
+    opts.action ?? 'silenced',
+    opts.actionedAt ?? Math.floor(Date.now() / 1000),
+    opts.signals ? JSON.stringify(opts.signals) : null,
+  )
+}
+
 // Insert a scanner_daily_stats row for a given date string ('YYYY-MM-DD').
-function insertDay(rawDb: RawDb, instanceId: number, date: string, overrides: Record<string, number> = {}) {
+function insertDay(rawDb: RawDb, instanceId: string, date: string, overrides: Record<string, number> = {}) {
   rawDb.prepare(`
     INSERT INTO scanner_daily_stats (instance_id, date, runs, accounts_checked, accounts_actioned, accounts_silenced, accounts_frozen, accounts_suspended, ipqs_api_calls, ipqs_cache_hits)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -30,15 +49,14 @@ function insertDay(rawDb: RawDb, instanceId: number, date: string, overrides: Re
 describe('scanner-stats', () => {
   let db: Awaited<ReturnType<typeof getDb>>
   let rawDb: Awaited<ReturnType<typeof getDb>>['default']
-  let instanceId: number
+  let instanceId: string
 
   beforeEach(async () => {
     db = await getDb()
     rawDb = db.default
-    const r = rawDb.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://stats.test', 'cid', 'csec')
-    instanceId = r.lastInsertRowid as number
+    const r = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://stats.test', 'cid', 'csec')
+    instanceId = r
   })
 
   describe('getScannerStats', () => {
@@ -57,10 +75,9 @@ describe('scanner-stats', () => {
     })
 
     it('does not include data from other instances', () => {
-      const r2 = rawDb.prepare(
-        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-      ).run('https://other.test', 'cid2', 'csec2')
-      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-01-01', { runs: 99 })
+      const r2 = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r2, 'https://other.test', 'cid2', 'csec2')
+      insertDay(rawDb as RawDb, r2, '2025-01-01', { runs: 99 })
       const stats = db.getScannerStats(instanceId)
       expect(stats.total.runs).toBe(0)
     })
@@ -122,21 +139,19 @@ describe('scanner-stats', () => {
     })
 
     it('aggregates across all instances when no instanceId given', () => {
-      const r2 = rawDb.prepare(
-        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-      ).run('https://inst2.test', 'cid2', 'csec2')
+      const r2 = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r2, 'https://inst2.test', 'cid2', 'csec2')
       insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 5 })
-      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-01-01', { runs: 3 })
+      insertDay(rawDb as RawDb, r2, '2025-01-01', { runs: 3 })
       const stats = db.getAppScannerStats()
       expect(stats.total.runs).toBe(8)
     })
 
     it('scopes to a single instance when instanceId is given', () => {
-      const r2 = rawDb.prepare(
-        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-      ).run('https://inst2.test', 'cid2', 'csec2')
+      const r2 = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r2, 'https://inst2.test', 'cid2', 'csec2')
       insertDay(rawDb as RawDb, instanceId, '2025-01-01', { runs: 5 })
-      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-01-01', { runs: 3 })
+      insertDay(rawDb as RawDb, r2, '2025-01-01', { runs: 3 })
       const stats = db.getAppScannerStats(instanceId)
       expect(stats.total.runs).toBe(5)
     })
@@ -144,11 +159,10 @@ describe('scanner-stats', () => {
 
   describe('getAppScannerStatsByDay', () => {
     it('returns daily rows across all instances', () => {
-      const r2 = rawDb.prepare(
-        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-      ).run('https://d2.test', 'cid2', 'csec2')
+      const r2 = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r2, 'https://d2.test', 'cid2', 'csec2')
       insertDay(rawDb as RawDb, instanceId, '2025-05-10', { runs: 2 })
-      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-05-10', { runs: 3 })
+      insertDay(rawDb as RawDb, r2, '2025-05-10', { runs: 3 })
       insertDay(rawDb as RawDb, instanceId, '2025-06-01', { runs: 1 })
       const rows = db.getAppScannerStatsByDay(undefined, 2025, 5)
       expect(rows).toHaveLength(1)
@@ -165,11 +179,10 @@ describe('scanner-stats', () => {
 
   describe('getAppScannerStatsByMonth', () => {
     it('groups days into months across all instances', () => {
-      const r2 = rawDb.prepare(
-        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-      ).run('https://m2.test', 'cid2', 'csec2')
+      const r2 = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r2, 'https://m2.test', 'cid2', 'csec2')
       insertDay(rawDb as RawDb, instanceId, '2025-03-01', { runs: 1 })
-      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-03-15', { runs: 2 })
+      insertDay(rawDb as RawDb, r2, '2025-03-15', { runs: 2 })
       const rows = db.getAppScannerStatsByMonth(undefined, 2025)
       const mar = rows.find(r => r.period === '2025-03')
       expect(mar?.runs).toBe(3)
@@ -193,14 +206,105 @@ describe('scanner-stats', () => {
     })
 
     it('scopes to a single instance when instanceId given', () => {
-      const r2 = rawDb.prepare(
-        'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-      ).run('https://h2.test', 'cid2', 'csec2')
+      const r2 = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r2, 'https://h2.test', 'cid2', 'csec2')
       insertDay(rawDb as RawDb, instanceId, '2025-06-01', { runs: 10 })
-      insertDay(rawDb as RawDb, r2.lastInsertRowid as number, '2025-06-01', { runs: 99 })
+      insertDay(rawDb as RawDb, r2, '2025-06-01', { runs: 99 })
       const rows = db.getAppScannerStatsHistory(instanceId, 'month')
       const jun = rows.find(r => r.period === '2025-06')
       expect(jun?.runs).toBe(10)
+    })
+  })
+
+  describe('getAppScannerReasonCounts', () => {
+    it('counts signals grouped by their resolved label', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'digitRatio' }] })
+      const { counts } = db.getAppScannerReasonCounts()
+      expect(counts).toContainEqual({ reason: 'Username ends with digits', count: 2 })
+      expect(counts).toContainEqual({ reason: 'Username is mostly digits', count: 1 })
+    })
+
+    it('falls back to the raw key when no label is registered for it', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'totallyUnknownKey' }] })
+      const { counts } = db.getAppScannerReasonCounts()
+      expect(counts).toContainEqual({ reason: 'totallyUnknownKey', count: 1 })
+    })
+
+    it('only counts silenced/frozen/suspended/sensitized actions, not "none"', () => {
+      insertAction(rawDb as RawDb, instanceId, { action: 'none', signals: [{ key: 'trailingDigits' }] })
+      const { counts } = db.getAppScannerReasonCounts()
+      expect(counts).toHaveLength(0)
+    })
+
+    it('ignores rows with no scan_signals', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: undefined })
+      const { counts, debug } = db.getAppScannerReasonCounts()
+      expect(counts).toHaveLength(0)
+      expect(debug.total_actioned).toBe(1)
+      expect(debug.has_signals).toBe(0)
+    })
+
+    it('reports debug totals separately from the signal counts', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: undefined })
+      const { debug } = db.getAppScannerReasonCounts()
+      expect(debug.total_actioned).toBe(2)
+      expect(debug.has_signals).toBe(1)
+    })
+
+    it('scopes to a single instance when instanceId is given', () => {
+      const r2 = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r2, 'https://reasons2.test', 'cid2', 'csec2')
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, r2, { signals: [{ key: 'trailingDigits' }] })
+      const { counts } = db.getAppScannerReasonCounts(instanceId)
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+    })
+
+    it('filters to a specific year+month window', () => {
+      const inWindow = Math.floor(new Date('2025-03-15T00:00:00Z').getTime() / 1000)
+      const outOfWindow = Math.floor(new Date('2025-04-01T00:00:00Z').getTime() / 1000)
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: inWindow, signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: outOfWindow, signals: [{ key: 'digitRatio' }] })
+      const { counts } = db.getAppScannerReasonCounts(undefined, { year: 2025, month: 3 })
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+    })
+
+    it('filters to a whole year when only year is given', () => {
+      const inYear = Math.floor(new Date('2025-06-01T00:00:00Z').getTime() / 1000)
+      const outOfYear = Math.floor(new Date('2024-12-31T00:00:00Z').getTime() / 1000)
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: inYear, signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: outOfYear, signals: [{ key: 'digitRatio' }] })
+      const { counts } = db.getAppScannerReasonCounts(undefined, { year: 2025 })
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+    })
+
+    it('falls back to a whole-year window when month is out of range (defensive against an invalid date string)', () => {
+      const inYear = Math.floor(new Date('2025-06-01T00:00:00Z').getTime() / 1000)
+      const outOfYear = Math.floor(new Date('2024-06-01T00:00:00Z').getTime() / 1000)
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: inYear, signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: outOfYear, signals: [{ key: 'digitRatio' }] })
+      // month:13 is invalid, so this degrades to the validYear-only branch (whole 2025).
+      const { counts } = db.getAppScannerReasonCounts(undefined, { year: 2025, month: 13 })
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+    })
+
+    it('sorts counts descending and truncates to the limit', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'digitRatio' }] })
+      const { counts } = db.getAppScannerReasonCounts(undefined, {}, 1)
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 3 }])
+    })
+
+    it('sums multiple signals from the same action row', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }, { key: 'digitRatio' }] })
+      const { counts } = db.getAppScannerReasonCounts()
+      expect(counts).toContainEqual({ reason: 'Username ends with digits', count: 1 })
+      expect(counts).toContainEqual({ reason: 'Username is mostly digits', count: 1 })
     })
   })
 })

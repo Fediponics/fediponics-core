@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { apiFetch } from '../lib/api.ts'
+import { formatDate } from '../lib/formatDate.ts'
 import type { ScannerStats, ScannerStatsHistoryRow } from './scanner/types.ts'
 import {
   MONTH_NUMS,
   type ActionKey, type ChartType, type ChartRow,
-  emptyRow, YearNav, MonthNav, ChartControls, ChecksChart, ActionChart,
+  emptyRow, wrapMonth, YearNav, MonthNav, ChartControls, ChecksChart, ActionChart,
 } from './scanner/StatsCharts.tsx'
+import SignalBreakdownPanel from './scanner/SignalBreakdownPanel.tsx'
 
 export default function ScannerStatsTab() {
   const now = new Date()
@@ -53,9 +55,7 @@ export default function ScannerStatsTab() {
   }, [])
 
   const stepDailyMonth = (dir: 1 | -1) => {
-    let m = dailyMonth + dir, y = dailyYear
-    if (m > 12) { m = 1; y++ }
-    if (m < 1)  { m = 12; y-- }
+    const { year: y, month: m } = wrapMonth(dailyYear, dailyMonth, dir)
     setDailyMonth(m); setDailyYear(y); fetchDaily(y, m)
   }
 
@@ -97,7 +97,7 @@ export default function ScannerStatsTab() {
   const monthlyChartData: ChartRow[] = MONTH_NUMS.map(m => {
     const period = `${monthlyYear}-${m}`
     const row = monthlyData.find(r => r.period === period)
-    const label = new Date(period + '-02').toLocaleDateString(undefined, { month: 'short' })
+    const label = formatDate(new Date(period + '-02'), { month: 'short' })
     return row ? { ...row, label } : emptyRow(period, label)
   })
 
@@ -152,6 +152,9 @@ export default function ScannerStatsTab() {
           </table>
         </div>
       </div>
+
+      {/* Scoring signal breakdown (this instance) */}
+      <SignalBreakdownPanel endpoint="/api/scanner/stats/action-counts" />
 
       {/* Actions chart (daily / monthly toggle) */}
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">
@@ -215,7 +218,7 @@ export default function ScannerStatsTab() {
                 {historyRows.map(row => (
                   <tr key={row.period} className="hover:bg-gray-50/50">
                     <td className="text-left py-1.5 pr-4 font-medium text-gray-600">
-                      {new Date(row.period + '-02').toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}
+                      {formatDate(new Date(row.period + '-02'), { month: 'short', year: 'numeric' })}
                     </td>
                     <td className={`py-1.5 px-3 tabular-nums ${row.runs      === 0 ? 'text-gray-300' : 'text-gray-700'}`}>{row.runs.toLocaleString()}</td>
                     <td className={`py-1.5 px-3 tabular-nums ${row.checked   === 0 ? 'text-gray-300' : 'text-gray-700'}`}>{row.checked.toLocaleString()}</td>

@@ -1,5 +1,7 @@
-import db from './client.js'
+import db, { dbClient } from './client.js'
 import { truncateDnsForStorage, type DomainDnsResult } from '../../shared/scanner-dns-types.js'
+import type { IpReputationResult, EmailReputationResult } from '../../shared/scanner-reputation-types.js'
+import { nowUnix } from './time.js'
 
 export type PredictedAction = 'none' | 'silenced' | 'frozen' | 'suspended'
 
@@ -12,7 +14,7 @@ export interface AccountStatus {
 }
 
 export interface AccountScanResult {
-  instance_id: number
+  instance_id: string
   account_id: string
   scan_run_id: number
   username: string | null
@@ -24,11 +26,14 @@ export interface AccountScanResult {
   account_status: AccountStatus
   scanned_at: number
   scan_ip_country: string | null
+  invite_request: string | null
   dns: DomainDnsResult | null
+  ip_reputation: IpReputationResult | null
+  email_reputation: EmailReputationResult | null
 }
 
 export interface UpsertAccountScanResultOptions {
-  instanceId: number
+  instanceId: string
   accountId: string
   scanRunId: number
   username: string | null
@@ -39,18 +44,31 @@ export interface UpsertAccountScanResultOptions {
   didAction: boolean
   accountStatus: AccountStatus
   ipCountryCode?: string | null
+  inviteRequest: string | null
   dns: DomainDnsResult | null
+  ipReputation?: IpReputationResult | null
+  emailReputation?: EmailReputationResult | null
 }
 
-export function upsertAccountScanResult(opts: UpsertAccountScanResultOptions): void {
+// Synchronous core, safe to call from inside a db.transaction() callback
+// (e.g. commitScanSnapshot's) — better-sqlite3 requires those to stay plain
+// synchronous functions, and calling the async wrapper below from inside one
+// would swallow any thrown error as a discarded promise rejection instead of
+// a real exception that triggers rollback.
+function upsertAccountScanResultSync(opts: UpsertAccountScanResultOptions): void {
   const reasons = opts.reasons.length > 0 ? JSON.stringify(opts.reasons) : null
   const dns = opts.dns ? JSON.stringify(truncateDnsForStorage(opts.dns)) : null
+  const ipReputation = opts.ipReputation ? JSON.stringify(opts.ipReputation) : null
+  const emailReputation = opts.emailReputation ? JSON.stringify(opts.emailReputation) : null
   const s = opts.accountStatus
   db.prepare(`
     INSERT INTO account_scan_results
       (instance_id, account_id, scan_run_id, username, score, raw_score, reasons, predicted_action, did_action,
-       acc_suspended, acc_silenced, acc_disabled, acc_approved, acc_confirmed, scanned_at, scan_ip_country, dns_data)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch(), ?, ?)
+       acc_suspended, acc_silenced, acc_disabled, acc_approved, acc_confirmed, scanned_at, scan_ip_country, invite_request,
+       dns_data, ip_reputation_data, email_reputation_data)
+    VALUES (@instance_id, @account_id, @scan_run_id, @username, @score, @raw_score, @reasons, @predicted_action, @did_action,
+      @acc_suspended, @acc_silenced, @acc_disabled, @acc_approved, @acc_confirmed, @scanned_at, @scan_ip_country, @invite_request,
+      @dns_data, @ip_reputation_data, @email_reputation_data)
     ON CONFLICT (instance_id, account_id) DO UPDATE SET
       scan_run_id = excluded.scan_run_id,
       username = excluded.username,
@@ -66,38 +84,85 @@ export function upsertAccountScanResult(opts: UpsertAccountScanResultOptions): v
       acc_confirmed = excluded.acc_confirmed,
       scanned_at = excluded.scanned_at,
       scan_ip_country = excluded.scan_ip_country,
-      dns_data = excluded.dns_data
-  `).run(
-    opts.instanceId, opts.accountId, opts.scanRunId, opts.username,
-    opts.score, opts.rawScore, reasons,
-    opts.predictedAction, opts.didAction ? 1 : 0,
-    s.suspended ? 1 : 0, s.silenced ? 1 : 0, s.disabled ? 1 : 0,
-    s.approved ? 1 : 0, s.confirmed ? 1 : 0,
-    opts.ipCountryCode ?? null,
-    dns,
-  )
+      invite_request = excluded.invite_request,
+      dns_data = excluded.dns_data,
+      ip_reputation_data = excluded.ip_reputation_data,
+      email_reputation_data = excluded.email_reputation_data
+  `).run({
+    instance_id: opts.instanceId,
+    account_id: opts.accountId,
+    scan_run_id: opts.scanRunId,
+    username: opts.username,
+    score: opts.score,
+    raw_score: opts.rawScore,
+    reasons,
+    predicted_action: opts.predictedAction,
+    did_action: opts.didAction ? 1 : 0,
+    acc_suspended: s.suspended ? 1 : 0,
+    acc_silenced: s.silenced ? 1 : 0,
+    acc_disabled: s.disabled ? 1 : 0,
+    acc_approved: s.approved ? 1 : 0,
+    acc_confirmed: s.confirmed ? 1 : 0,
+    scanned_at: nowUnix(),
+    scan_ip_country: opts.ipCountryCode ?? null,
+    invite_request: opts.inviteRequest ?? null,
+    dns_data: dns,
+    ip_reputation_data: ipReputation,
+    email_reputation_data: emailReputation,
+  })
+}
+
+export async function upsertAccountScanResult(opts: UpsertAccountScanResultOptions): Promise<void> {
+  upsertAccountScanResultSync(opts)
 }
 
 // Delete a single (instance, account) row. Used when an admin rejects a
 // pending account from the panel — the underlying Mastodon account is gone
 // and we don't want a phantom row to come back on the next page reload.
-export function deleteAccountScanResult(instanceId: number, accountId: string): number {
-  return db.prepare(
-    'DELETE FROM account_scan_results WHERE instance_id = ? AND account_id = ?'
-  ).run(instanceId, accountId).changes
+export async function deleteAccountScanResult(instanceId: string, accountId: string): Promise<number> {
+  return (await dbClient.run(
+    'DELETE FROM account_scan_results WHERE instance_id = ? AND account_id = ?', [instanceId, accountId]
+  )).changes
 }
 
 // Drop every row for this instance whose scan_run_id doesn't match the just-
 // completed run. Accounts that disappeared from the scan window vanish from
 // the stored results — by design, we only keep the latest full snapshot.
-export function pruneAccountScanResults(instanceId: number, currentScanRunId: number): number {
+function pruneAccountScanResultsSync(instanceId: string, currentScanRunId: number): number {
   return db.prepare(
     'DELETE FROM account_scan_results WHERE instance_id = ? AND scan_run_id != ?'
   ).run(instanceId, currentScanRunId).changes
 }
 
+export async function pruneAccountScanResults(instanceId: string, currentScanRunId: number): Promise<number> {
+  return pruneAccountScanResultsSync(instanceId, currentScanRunId)
+}
+
+// Atomically write all scan results for a completed run and prune stale rows
+// from prior runs in one transaction, minimising event-loop blocking time.
+//
+// The transaction callback below calls the *Sync helpers directly, not the
+// async-wrapped exported functions — better-sqlite3 requires the callback to
+// stay a plain synchronous function, and calling the async wrappers with
+// `void` would swallow any thrown error as a discarded promise rejection
+// instead of a real exception that triggers rollback (data loss risk: a
+// failed upsert would still let the prune step delete that account's prior
+// row). Calling the Sync helpers keeps exceptions real and atomicity intact.
+export async function commitScanSnapshot(
+  results: UpsertAccountScanResultOptions[],
+  instanceId: string,
+  scanRunId: number,
+): Promise<void> {
+  await dbClient.transaction(() => {
+    for (const opts of results) {
+      upsertAccountScanResultSync(opts)
+    }
+    pruneAccountScanResultsSync(instanceId, scanRunId)
+  })
+}
+
 interface RawRow {
-  instance_id: number
+  instance_id: string
   account_id: string
   scan_run_id: number
   username: string | null
@@ -113,7 +178,10 @@ interface RawRow {
   acc_confirmed: number
   scanned_at: number
   scan_ip_country: string | null
+  invite_request: string | null
   dns_data: string | null
+  ip_reputation_data: string | null
+  email_reputation_data: string | null
 }
 
 function rowToResult(r: RawRow): AccountScanResult {
@@ -136,20 +204,23 @@ function rowToResult(r: RawRow): AccountScanResult {
     },
     scanned_at: r.scanned_at,
     scan_ip_country: r.scan_ip_country,
+    invite_request: r.invite_request,
     dns: r.dns_data ? (JSON.parse(r.dns_data) as DomainDnsResult) : null,
+    ip_reputation: r.ip_reputation_data ? (JSON.parse(r.ip_reputation_data) as IpReputationResult) : null,
+    email_reputation: r.email_reputation_data ? (JSON.parse(r.email_reputation_data) as EmailReputationResult) : null,
   }
 }
 
-export function getAccountScanResult(instanceId: number, accountId: string): AccountScanResult | null {
-  const row = db.prepare(
-    'SELECT * FROM account_scan_results WHERE instance_id = ? AND account_id = ?'
-  ).get(instanceId, accountId) as RawRow | undefined
+export async function getAccountScanResult(instanceId: string, accountId: string): Promise<AccountScanResult | null> {
+  const row = await dbClient.get<RawRow>(
+    'SELECT * FROM account_scan_results WHERE instance_id = ? AND account_id = ?', [instanceId, accountId]
+  )
   return row ? rowToResult(row) : null
 }
 
-export function getAccountScanResults(instanceId: number): AccountScanResult[] {
-  const rows = db.prepare(
-    'SELECT * FROM account_scan_results WHERE instance_id = ? ORDER BY scanned_at DESC'
-  ).all(instanceId) as RawRow[]
+export async function getAccountScanResults(instanceId: string): Promise<AccountScanResult[]> {
+  const rows = await dbClient.all<RawRow>(
+    'SELECT * FROM account_scan_results WHERE instance_id = ? ORDER BY scanned_at DESC', [instanceId]
+  )
   return rows.map(rowToResult)
 }

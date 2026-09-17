@@ -1,33 +1,34 @@
 import { type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
-import Login from './pages/Login.tsx'
-import Dashboard from './pages/Dashboard.tsx'
+import Login from 'saas_else_core/pages/Login'
 import ScannerPublicProfile from './pages/ScannerPublicProfile.tsx'
+import ScrollToTop from './components/ScrollToTop.tsx'
+import UpdateAvailableBanner from './components/UpdateAvailableBanner.tsx'
 import { useAuthState } from './lib/useAuthState.ts'
+import { useVersionCheck } from './lib/useVersionCheck.ts'
 import { AuthStatus } from './auth-types.ts'
-
-interface DashboardProps {
-  auth: AuthStatus
-  onLogout: () => void
-  onInstanceColorChange: (tokenId: number, color: string | null) => void
-}
+import Dashboard from 'saas_else_core/pages/Dashboard'
+import type { DashboardRenderProps } from './pages/Dashboard.tsx'
 
 // Injection surface for the SaaS layer (mirrors DashboardExtension). With no
 // props, App is a complete standalone OSS moderation app.
 interface AppProps {
   // Side effect on every auth refresh (e.g. Sentry.setUser).
   onAuthChange?: (data: AuthStatus) => void
-  // Override the authed catch-all view (e.g. SaaS dashboard with operator tabs).
-  renderDashboard?: (props: DashboardProps) => ReactNode
   // Extra <Route> elements inserted before /scanner and the catch-all
   // (e.g. marketing pages).
   extraRoutes?: ReactNode
   // Rendered inside the router, before <Routes> (e.g. analytics tracker).
   children?: ReactNode
+  // What unauthenticated visitors see at "/". Defaults to the login form (OSS
+  // deployments). SaaS overrides this with a marketing homepage; the login form
+  // remains reachable at /signin.
+  loggedOutHome?: ReactNode
 }
 
-export default function App({ onAuthChange, renderDashboard, extraRoutes, children }: AppProps = {}) {
-  const { auth, checkAuth, handleInstanceColorChange } = useAuthState(onAuthChange)
+export default function App({ onAuthChange, extraRoutes, children, loggedOutHome }: AppProps = {}) {
+  const { auth, checkAuth } = useAuthState(onAuthChange)
+  const { updateAvailable, applyUpdate } = useVersionCheck()
 
   if (auth === null) {
     return (
@@ -38,15 +39,17 @@ export default function App({ onAuthChange, renderDashboard, extraRoutes, childr
   }
 
   const homeRedirect = auth.instance_url ? `/${new URL(auth.instance_url).hostname}/bot_scanner` : '/'
-  const dashboardProps: DashboardProps = { auth, onLogout: checkAuth, onInstanceColorChange: handleInstanceColorChange }
+  const dashboardProps: DashboardRenderProps = { auth, onLogout: checkAuth, onRefresh: checkAuth }
 
   return (
     <BrowserRouter>
+      <ScrollToTop />
+      {updateAvailable && <UpdateAvailableBanner onRefresh={applyUpdate} />}
       {children}
       <Routes>
         <Route
           path="/"
-          element={auth.authenticated ? <Navigate to={homeRedirect} replace /> : <Login onLogin={checkAuth} />}
+          element={auth.authenticated ? <Navigate to={homeRedirect} replace /> : (loggedOutHome ?? <Login onLogin={checkAuth} />)}
         />
         <Route
           path="/signin"
@@ -58,8 +61,8 @@ export default function App({ onAuthChange, renderDashboard, extraRoutes, childr
           path="/*"
           element={
             auth.authenticated
-              ? (renderDashboard ? renderDashboard(dashboardProps) : <Dashboard {...dashboardProps} />)
-              : <Navigate to="/" replace />
+              ? <Dashboard {...dashboardProps} />
+              : <Navigate to="/signin" replace />
           }
         />
       </Routes>

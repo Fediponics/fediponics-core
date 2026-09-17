@@ -1,5 +1,6 @@
 import { useEffect, useState, FormEvent } from 'react'
 import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 
 interface DomainBlock {
@@ -319,13 +320,13 @@ export default function DomainBlocksTab() {
                     </p>
                   )}
                 </div>
-                <span className="text-xs text-gray-400 flex-shrink-0">
-                  {new Date(block.created_at).toLocaleDateString()}
+                <span className="text-xs text-gray-400 shrink-0">
+                  {formatDate(new Date(block.created_at))}
                 </span>
                 <button
                   onClick={() => deleteBlock(block.id, block.domain)}
                   disabled={deleteLoading === block.id}
-                  className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50 flex-shrink-0"
+                  className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50 shrink-0"
                 >
                   {block.severity === 'suspend' ? 'Unsuspend' : block.severity === 'silence' ? 'Unsilence' : 'Remove'}
                 </button>

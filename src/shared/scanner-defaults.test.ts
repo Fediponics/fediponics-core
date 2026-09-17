@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray } from './scanner-defaults.js'
+import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray, isUnconfirmedEmailBandArray, MAX_UNCONFIRMED_EMAIL_BANDS, formatSignedScore } from './scanner-defaults.js'
 
 describe('interpolateActionMessage', () => {
   it('substitutes {{username}}', () => {
@@ -45,8 +45,8 @@ describe('isCountryEntryArray', () => {
   it('rejects a three-letter country code', () => {
     expect(isCountryEntryArray([{ code: 'USA', score: 50 }])).toBe(false)
   })
-  it('rejects score below 1', () => {
-    expect(isCountryEntryArray([{ code: 'US', score: 0 }])).toBe(false)
+  it('rejects score below -100', () => {
+    expect(isCountryEntryArray([{ code: 'US', score: -101 }])).toBe(false)
   })
   it('rejects score above 100', () => {
     expect(isCountryEntryArray([{ code: 'US', score: 101 }])).toBe(false)
@@ -54,11 +54,29 @@ describe('isCountryEntryArray', () => {
   it('rejects non-number score', () => {
     expect(isCountryEntryArray([{ code: 'US', score: '50' }])).toBe(false)
   })
-  it('accepts score at the minimum boundary (1)', () => {
-    expect(isCountryEntryArray([{ code: 'US', score: 1 }])).toBe(true)
+  it('accepts a zero score (neutral)', () => {
+    expect(isCountryEntryArray([{ code: 'US', score: 0 }])).toBe(true)
+  })
+  it('accepts a negative score (real-person signal)', () => {
+    expect(isCountryEntryArray([{ code: 'US', score: -20 }])).toBe(true)
+  })
+  it('accepts score at the minimum boundary (-100)', () => {
+    expect(isCountryEntryArray([{ code: 'US', score: -100 }])).toBe(true)
   })
   it('accepts score at the maximum boundary (100)', () => {
     expect(isCountryEntryArray([{ code: 'US', score: 100 }])).toBe(true)
+  })
+})
+
+describe('formatSignedScore', () => {
+  it('prefixes a positive score with +', () => {
+    expect(formatSignedScore(20)).toBe('+20')
+  })
+  it('prefixes a zero score with + (neutral, not negative)', () => {
+    expect(formatSignedScore(0)).toBe('+0')
+  })
+  it('does not double up the sign on a negative score', () => {
+    expect(formatSignedScore(-20)).toBe('-20')
   })
 })
 
@@ -104,5 +122,34 @@ describe('isFraudBandArray', () => {
   })
   it('accepts score at the maximum boundary (100)', () => {
     expect(isFraudBandArray([{ threshold: 85, score: 100 }])).toBe(true)
+  })
+})
+
+describe('isUnconfirmedEmailBandArray', () => {
+  it('accepts a valid array', () => {
+    expect(isUnconfirmedEmailBandArray([{ hours: 72, score: 15 }])).toBe(true)
+  })
+  it('accepts an empty array', () => {
+    expect(isUnconfirmedEmailBandArray([])).toBe(true)
+  })
+  it('rejects null', () => {
+    expect(isUnconfirmedEmailBandArray(null)).toBe(false)
+  })
+  it('rejects a non-array', () => {
+    expect(isUnconfirmedEmailBandArray({ hours: 72, score: 15 })).toBe(false)
+  })
+  it('rejects hours below 1', () => {
+    expect(isUnconfirmedEmailBandArray([{ hours: 0, score: 15 }])).toBe(false)
+  })
+  it('rejects hours above 720', () => {
+    expect(isUnconfirmedEmailBandArray([{ hours: 721, score: 15 }])).toBe(false)
+  })
+  it('accepts an array at the max tier count', () => {
+    const bands = Array.from({ length: MAX_UNCONFIRMED_EMAIL_BANDS }, (_, i) => ({ hours: i + 1, score: 10 }))
+    expect(isUnconfirmedEmailBandArray(bands)).toBe(true)
+  })
+  it('rejects an array over the max tier count', () => {
+    const bands = Array.from({ length: MAX_UNCONFIRMED_EMAIL_BANDS + 1 }, (_, i) => ({ hours: i + 1, score: 10 }))
+    expect(isUnconfirmedEmailBandArray(bands)).toBe(false)
   })
 })

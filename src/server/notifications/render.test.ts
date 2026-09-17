@@ -1,14 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { renderEvent } from './render.js'
-import type { NotifyEvent } from './types.js'
+import type { ScannerActionEvent } from './types.js'
 
-function makeEvent(overrides: Partial<NotifyEvent> = {}): NotifyEvent {
+function makeEvent(overrides: Partial<ScannerActionEvent> = {}): ScannerActionEvent {
   return {
     kind: 'scanner_action',
-    instanceId: 1,
+    instanceId: '1',
     instanceUrl: 'https://mastodon.example',
     action: 'suspended',
     source: 'scanner',
+    trigger: null,
     accountId: '123456',
     username: 'spambot',
     score: 75,
@@ -59,13 +60,13 @@ describe('renderEvent', () => {
       ['approved',    'blue',   'Approved'],
       ['rejected',    'gray',   'Rejected'],
     ] as const)('%s → color=%s, verb=%s', (action, color, verb) => {
-      const msg = renderEvent(makeEvent({ action: action as NotifyEvent['action'] }))
+      const msg = renderEvent(makeEvent({ action: action as ScannerActionEvent['action'] }))
       expect(msg.color).toBe(color)
       expect(msg.title).toContain(verb)
     })
 
     it('unknown action falls back to gray with the raw action name', () => {
-      const msg = renderEvent(makeEvent({ action: 'nuked' as NotifyEvent['action'] }))
+      const msg = renderEvent(makeEvent({ action: 'nuked' as ScannerActionEvent['action'] }))
       expect(msg.color).toBe('gray')
       expect(msg.title).toContain('nuked')
     })
@@ -121,8 +122,20 @@ describe('renderEvent', () => {
   })
 
   describe('sourceLine', () => {
-    it('labels scanner source', () => {
-      expect(renderEvent(makeEvent({ source: 'scanner' })).sourceLine).toBe('Source: scanner (automated)')
+    it('labels scanner source with no trigger recorded', () => {
+      expect(renderEvent(makeEvent({ source: 'scanner', trigger: null })).sourceLine).toBe('Source: scanner (automated)')
+    })
+    it('labels scanner source triggered by the interval poller', () => {
+      expect(renderEvent(makeEvent({ source: 'scanner', trigger: 'interval' })).sourceLine).toBe('Source: scanner (interval)')
+    })
+    it('labels scanner source triggered by a webhook', () => {
+      expect(renderEvent(makeEvent({ source: 'scanner', trigger: 'webhook' })).sourceLine).toBe('Source: scanner (webhook)')
+    })
+    it('labels scanner source triggered manually', () => {
+      expect(renderEvent(makeEvent({ source: 'scanner', trigger: 'manual' })).sourceLine).toBe('Source: scanner (manual run)')
+    })
+    it('labels scanner source triggered via the bot API', () => {
+      expect(renderEvent(makeEvent({ source: 'scanner', trigger: 'api' })).sourceLine).toBe('Source: scanner (API)')
     })
     it('labels admin source with actor username', () => {
       const msg = renderEvent(makeEvent({ source: 'admin', actorUsername: 'moderator' }))
@@ -164,5 +177,65 @@ describe('renderEvent', () => {
 
   it('throws for an unknown event kind', () => {
     expect(() => renderEvent({ ...makeEvent(), kind: 'unknown' as 'scanner_action' })).toThrow()
+  })
+
+  describe('account_registered', () => {
+    it('builds a title and summary for a new signup', () => {
+      const msg = renderEvent({
+        kind: 'account_registered',
+        instanceId: '1',
+        instanceUrl: 'https://mastodon.example',
+        accountId: '123456',
+        username: 'newuser',
+      })
+      expect(msg.title).toBe('🆕 New account @newuser on mastodon.example')
+      expect(msg.summary).toBe('New account @newuser registered on mastodon.example')
+      expect(msg.sourceLine).toBe('Source: signup webhook')
+      expect(msg.color).toBe('blue')
+      expect(msg.scoreLine).toBeNull()
+    })
+
+    it('falls back to accountId when username is null', () => {
+      const msg = renderEvent({
+        kind: 'account_registered',
+        instanceId: '1',
+        instanceUrl: 'https://mastodon.example',
+        accountId: '123456',
+        username: null,
+      })
+      expect(msg.title).toContain('123456')
+      expect(msg.title).not.toContain('@')
+    })
+
+    it('generates an account link when APP_URL is set', () => {
+      process.env.APP_URL = 'https://app.example.com'
+      const msg = renderEvent({
+        kind: 'account_registered',
+        instanceId: '1',
+        instanceUrl: 'https://mastodon.example',
+        accountId: '123456',
+        username: 'newuser',
+      })
+      expect(msg.link).toBe('https://app.example.com/mastodon.example/accounts/123456')
+    })
+  })
+
+  describe('iftas_sync_error', () => {
+    it('builds a title and summary naming the host and list', () => {
+      const msg = renderEvent({
+        kind: 'iftas_sync_error',
+        instanceId: '1',
+        instanceUrl: 'https://mastodon.example',
+        listId: 'dni',
+        message: 'Mastodon GET /api/v1/admin/domain_blocks → 401',
+      })
+      expect(msg.title).toBe('⚠️ IFTAS sync failing on mastodon.example')
+      expect(msg.summary).toContain('mastodon.example')
+      expect(msg.summary).toContain('dni')
+      expect(msg.sourceLine).toBe('List: dni')
+      expect(msg.color).toBe('red')
+      expect(msg.reasons).toEqual(['Mastodon GET /api/v1/admin/domain_blocks → 401'])
+      expect(msg.link).toBeNull()
+    })
   })
 })

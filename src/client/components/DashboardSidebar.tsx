@@ -1,0 +1,245 @@
+import React, { useState, useRef, useEffect } from 'react'
+import { createPortal } from 'react-dom'
+import type { AuthStatus } from '../auth-types.ts'
+import { PermissionBadge } from './PermissionBadge.tsx'
+import AccountSidebarInfo from 'saas_else_core/components/AccountSidebarInfo'
+import AdminLinks from 'saas_else_core/components/AdminLinks'
+import FooterLinks from 'saas_else_core/components/FooterLinks'
+import type { DashboardTabDef } from '../lib/appTabs.tsx'
+
+
+export interface ScannerStatus { enabled: boolean; is_scanning: boolean }
+export interface RateLimitInfo { limit: number; remaining: number; reset: string }
+
+function NavButton({ tab, active, onClick, scannerStatus, iftasPendingCount, small }: {
+  tab: DashboardTabDef
+  active: boolean
+  onClick: () => void
+  scannerStatus: ScannerStatus | null
+  iftasPendingCount: number
+  small?: boolean
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-2 px-3 rounded-lg font-medium transition-all text-left w-full ${
+        small ? 'py-1.5 text-xs' : 'py-2 text-sm gap-2.5'
+      } ${
+        active ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow'
+      }`}
+    >
+      <span>{tab.icon}</span>
+      <span className="flex-1">{tab.label}</span>
+      {tab.id === 'bot_scanner' && scannerStatus && (
+        scannerStatus.is_scanning ? (
+          <span className="relative flex h-2 w-2">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
+            <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500" />
+          </span>
+        ) : scannerStatus.enabled ? (
+          <span className="inline-flex rounded-full h-2 w-2 bg-green-500" />
+        ) : (
+          <span className="inline-flex rounded-full h-2 w-2 bg-gray-300" />
+        )
+      )}
+      {tab.id === 'federation' && iftasPendingCount > 0 && (
+        <span className="inline-flex rounded-full h-2 w-2 bg-red-500" title={`${iftasPendingCount} IFTAS domains awaiting review`} />
+      )}
+    </button>
+  )
+}
+
+function formatReset(reset: string): string {
+  const diff = Math.max(0, Math.floor((new Date(reset).getTime() - Date.now()) / 1000))
+  if (diff < 60) return `in ${diff}s`
+  const m = Math.floor(diff / 60)
+  const s = diff % 60
+  return `in ${m}m ${s}s`
+}
+
+interface DashboardSidebarProps {
+  auth: AuthStatus
+  activeTab: string
+  scannerStatus: ScannerStatus | null
+  rateLimits: RateLimitInfo | null
+  iftasPendingCount: number
+  instanceTabs: DashboardTabDef[]
+  settingsTab: DashboardTabDef
+  footerTabs: DashboardTabDef[]
+  appTabs: DashboardTabDef[]
+  showAdmin: boolean
+  onLogout: () => void
+  onSelectTab: (tab: string) => void
+  isCurrentAuthedHost: boolean
+  navOpen: boolean
+  onCloseNav: () => void
+  onHello?: (e: React.MouseEvent<HTMLElement>) => void
+}
+
+export default function DashboardSidebar({
+  auth, activeTab, scannerStatus, rateLimits, iftasPendingCount, instanceTabs, settingsTab, footerTabs, appTabs,
+  showAdmin, onLogout,
+  onSelectTab, isCurrentAuthedHost, navOpen, onCloseNav, onHello,
+}: DashboardSidebarProps) {
+  const [adminFlyoutOpen, setAdminFlyoutOpen] = useState(false)
+  const [adminFlyoutPos, setAdminFlyoutPos] = useState<{ top: number; left: number } | null>(null)
+  const adminButtonRef = useRef<HTMLButtonElement>(null)
+  const adminPortalRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (
+        adminButtonRef.current && !adminButtonRef.current.contains(e.target as Node) &&
+        adminPortalRef.current && !adminPortalRef.current.contains(e.target as Node)
+      )
+        setAdminFlyoutOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  const toggleAdminFlyout = () => {
+    if (!adminFlyoutOpen && adminButtonRef.current) {
+      const rect = adminButtonRef.current.getBoundingClientRect()
+      // Clamp so the flyout never overflows the viewport — when the Admin
+      // button is near the bottom (small screen / many sibling tabs), pin the
+      // flyout's bottom edge instead of its top. ~44px per item + ~16px chrome.
+      const estimatedHeight = (appTabs.length + 2) * 44 + 16
+      const margin = 8
+      const maxTop = window.innerHeight - estimatedHeight - margin
+      const top = Math.max(margin, Math.min(rect.top, maxTop))
+      setAdminFlyoutPos({ top, left: rect.right + 4 })
+    }
+    setAdminFlyoutOpen(o => !o)
+  }
+
+  return (
+    <>
+      {isCurrentAuthedHost && navOpen && (
+        <div className="fixed inset-0 bg-black/20 z-30 md:hidden" onClick={onCloseNav} />
+      )}
+      <nav
+        className={`w-48 border-r border-gray-200 p-3 flex-col gap-1 overflow-y-auto z-40 ${isCurrentAuthedHost && navOpen ? 'flex fixed inset-y-0 left-0' : 'hidden'} ${!isCurrentAuthedHost ? '' : 'md:flex'} md:relative md:inset-auto md:z-10`}
+        style={{ backgroundColor: 'rgba(255,255,255,0.85)' }}
+      >
+        <AccountSidebarInfo auth={auth} onSelectTab={onSelectTab} onLogout={onLogout} />
+
+        <div className="border-t border-gray-100 mt-1 mb-1" />
+        <PermissionBadge scope={auth.scope ?? ''} onManage={() => onSelectTab('settings')} />
+        {instanceTabs
+          .filter((tab) => !tab.parentId)
+          .map((tab) => (
+          <div key={tab.id}>
+            <NavButton
+              tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
+              scannerStatus={scannerStatus} iftasPendingCount={iftasPendingCount}
+            />
+            {/* Child tabs (parentId) only surface once you're inside the
+                parent feature — indented and styled as a sub-page, not a
+                permanent top-level destination, mirroring the Notifications
+                sub-link above. */}
+            {instanceTabs
+              .filter((child) => child.parentId === tab.id && (activeTab === tab.id || activeTab === child.id))
+              .map((child) => (
+                <button
+                  key={child.id}
+                  onClick={() => onSelectTab(child.id)}
+                  className={`flex items-center gap-2 pl-9 pr-3 py-1.5 rounded-lg text-xs font-medium transition-all text-left w-full mt-0.5 ${
+                    activeTab === child.id ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/30 text-gray-500 hover:bg-white/70 hover:text-gray-800'
+                  }`}
+                >
+                  <span>{child.icon}</span>
+                  <span>{child.label}</span>
+                </button>
+              ))}
+          </div>
+        ))}
+        <a
+          href={`${auth.instance_url}/admin/disputes/appeals`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all text-left bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow"
+        >
+          <span>⚖️</span>
+          Appeals ↗
+        </a>
+
+        {showAdmin && (
+          <div className="mt-3 pt-3 border-t border-gray-100">
+            <button
+              ref={adminButtonRef}
+              onClick={toggleAdminFlyout}
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all text-left w-full ${
+                appTabs.some(t => t.id === activeTab) ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow'
+              }`}
+            >
+              <span>🔧</span>
+              <span className="flex-1">Admin</span>
+              <svg className={`w-3 h-3 shrink-0 transition-transform ${adminFlyoutOpen ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+              </svg>
+            </button>
+            {adminFlyoutOpen && adminFlyoutPos && createPortal(
+              <div
+                ref={adminPortalRef}
+                style={{ position: 'fixed', top: adminFlyoutPos.top, left: adminFlyoutPos.left, maxHeight: 'calc(100vh - 16px)' }}
+                className="w-44 bg-white border border-gray-200 rounded-xl shadow-lg z-[9999] overflow-y-auto py-1"
+              >
+                {appTabs.map(tab => (
+                  <button
+                    key={tab.id}
+                    onClick={() => { onSelectTab(tab.id); setAdminFlyoutOpen(false) }}
+                    className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
+                      activeTab === tab.id ? 'bg-indigo-50 text-indigo-700' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    }`}
+                  >
+                    <span>{tab.icon}</span>
+                    <span>{tab.label}</span>
+                  </button>
+                ))}
+                <AdminLinks onClose={() => setAdminFlyoutOpen(false)} />
+              </div>,
+              document.body
+            )}
+          </div>
+        )}
+
+        <div className="mt-auto pt-3 border-t border-gray-100 flex flex-col gap-1">
+          {footerTabs.map(tab => (
+            <NavButton
+              key={tab.id} tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
+              scannerStatus={scannerStatus} iftasPendingCount={iftasPendingCount} small
+            />
+          ))}
+          <NavButton
+            tab={settingsTab} active={activeTab === settingsTab.id} onClick={() => onSelectTab(settingsTab.id)}
+            scannerStatus={scannerStatus} iftasPendingCount={iftasPendingCount} small
+          />
+          <FooterLinks onHello={onHello} />
+          {rateLimits && (
+            <a href="https://docs.joinmastodon.org/api/rate-limits/" target="_blank" rel="noopener noreferrer" className="px-3 pt-1 pb-1 relative group block cursor-pointer">
+              <div className="h-1 bg-gray-300 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    rateLimits.remaining < 50 ? 'bg-red-500' : rateLimits.remaining < 150 ? 'bg-amber-400' : 'bg-gray-500'
+                  }`}
+                  style={{ width: `${((rateLimits.limit - rateLimits.remaining) / rateLimits.limit) * 100}%` }}
+                />
+              </div>
+              <p className="text-xs text-gray-500 mt-0.5">
+                {rateLimits.limit - rateLimits.remaining}/{rateLimits.limit} · {formatReset(rateLimits.reset)}
+              </p>
+              <div className="absolute bottom-full left-0 right-0 mb-1 hidden group-hover:block pointer-events-none">
+                <div className="mx-3 bg-gray-800 text-white text-xs rounded-lg px-2.5 py-2 leading-snug">
+                  Mastodon API requests used this window. Authenticated requests are throttled
+                  per token (300/5 min) and per account (1500/5 min); headers reflect whichever
+                  limit is closest.
+                </div>
+              </div>
+            </a>
+          )}
+        </div>
+      </nav>
+    </>
+  )
+}

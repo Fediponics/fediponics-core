@@ -1,0 +1,97 @@
+// Scanner token preference + IPQS/AbuseIPDB API key management, split out of
+// scanner-routes.ts. Mounted by that router at the same base path
+// (/api/scanner) — per-instance Mastodon admin/moderator routes, see the
+// audience note at the top of scanner-routes.ts. Only the secret keys
+// themselves live here; vendor selection and the per-vendor enabled flag are
+// staged through the main POST /config Save settings flow.
+import { Router, Request, Response } from 'express'
+import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getLatestTokenForInstance } from './db/index.js'
+import { broadcastState } from './scanner.js'
+
+const router = Router()
+
+// GET /api/scanner/token — returns current token user and all available tokens
+router.get('/token', (req: Request, res: Response) => {
+  const instanceId = req.session!.instance.id
+  const current = getLatestTokenForInstance(instanceId)
+  const preferredId = getScannerPreferredTokenId(instanceId)
+  const available = getTokensForInstance(instanceId)
+  res.json({ current_token_id: current?.id ?? null, preferred_token_id: preferredId, username: current?.username ?? null, available })
+})
+
+// POST /api/scanner/token — set preferred token (or null to revert to latest)
+router.post('/token', (req: Request, res: Response) => {
+  const instanceId = req.session!.instance.id
+  const { token_id } = req.body as { token_id: string | null }
+  if (token_id !== null && typeof token_id !== 'string') {
+    res.status(400).json({ error: 'token_id must be a string or null' })
+    return
+  }
+  setScannerPreferredToken(instanceId, token_id)
+  const current = getLatestTokenForInstance(instanceId)
+  const available = getTokensForInstance(instanceId)
+  // Pinning changes what counts as "in use" for this instance — broadcast
+  // so every open dashboard tab's Sign-out indicator updates, not just
+  // the one that made the change.
+  broadcastState(instanceId)
+  res.json({ current_token_id: current?.id ?? null, preferred_token_id: token_id, username: current?.username ?? null, available })
+})
+
+function maskKey(key: string | null): string | null {
+  return key ? `${'•'.repeat(Math.max(0, key.length - 4))}${key.slice(-4)}` : null
+}
+
+function getIpqsState(instanceUrl: string) {
+  const key = getInstanceSetting(instanceUrl, 'ipqs_api_key')
+  return { has_key: key !== null, masked_key: maskKey(key) }
+}
+
+// GET /api/scanner/ipqs-key
+router.get('/ipqs-key', (req: Request, res: Response) => {
+  res.json(getIpqsState(req.session!.instance.instance_url))
+})
+
+// POST /api/scanner/ipqs-key — Mastodon admin/moderator only (per-instance).
+// Only manages the API key itself. The vendor toggle and the per-vendor
+// enabled flag are staged through the main /config Save settings flow.
+router.post('/ipqs-key', (req: Request, res: Response) => {
+  const instanceUrl = req.session!.instance.instance_url
+  const { api_key } = req.body as { api_key?: string | null }
+  if (api_key !== undefined) {
+    const value = typeof api_key === 'string' && api_key.trim().length > 0 ? api_key.trim() : null
+    setInstanceSetting(instanceUrl, 'ipqs_api_key', value)
+  }
+  res.json({ ok: true, ...getIpqsState(instanceUrl) })
+})
+
+function getAbuseIpdbState(instanceUrl: string) {
+  const key = getInstanceSetting(instanceUrl, 'abuseipdb_api_key')
+  return { has_key: key !== null, masked_key: maskKey(key) }
+}
+
+// GET /api/scanner/abuseipdb-key
+router.get('/abuseipdb-key', (req: Request, res: Response) => {
+  res.json(getAbuseIpdbState(req.session!.instance.instance_url))
+})
+
+// POST /api/scanner/abuseipdb-key — Mastodon admin/moderator only (per-instance).
+// Only manages the API key itself; see /ipqs-key note above.
+router.post('/abuseipdb-key', (req: Request, res: Response) => {
+  const instanceUrl = req.session!.instance.instance_url
+  const { api_key } = req.body as { api_key?: string | null }
+  if (api_key !== undefined) {
+    const value = typeof api_key === 'string' && api_key.trim().length > 0 ? api_key.trim() : null
+    // AbuseIPDB keys are 80-char lowercase hex; reject obvious paste errors but
+    // tolerate format drift by only enforcing a sane length range.
+    if (value !== null && (value.length < 40 || value.length > 200)) {
+      res.status(400).json({ error: 'AbuseIPDB API key looks malformed (expected ~80 characters)' }); return
+    }
+    setInstanceSetting(instanceUrl, 'abuseipdb_api_key', value)
+  }
+  res.json({ ok: true, ...getAbuseIpdbState(instanceUrl) })
+})
+
+// Webhook URL/secret configuration moved to webhook-routes.ts (mounted at
+// /api/webhook): it's a shared, instance-wide credential now, not scanner-owned.
+
+export default router

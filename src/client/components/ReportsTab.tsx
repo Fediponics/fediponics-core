@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
+import { formatDate, formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 
 interface MediaAttachment {
@@ -271,6 +273,16 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     return true
   })
 
+  const sanitizedExpandedPosts = useMemo(() => {
+    const result: Record<string, string[]> = {}
+    for (const [id, val] of Object.entries(expandedPosts)) {
+      if (Array.isArray(val)) {
+        result[id] = val.map(s => sanitizeHtml(s.content))
+      }
+    }
+    return result
+  }, [expandedPosts])
+
   const pageStart = cursorHistory.length * 20 + 1
   const pageEnd = cursorHistory.length * 20 + reports.length
   const paginationBar = !loading && (cursorHistory.length > 0 || nextMaxId) ? (
@@ -345,7 +357,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
           placeholder="Search by @user, @user@domain, or domain.com"
-          className="flex-1 text-sm border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+          className="flex-1 text-sm border border-gray-200 rounded-lg px-3 py-1.5 text-gray-700 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-300"
         />
         <button
           type="submit"
@@ -399,7 +411,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
                 <img
                   src={report.target_account.account.avatar}
                   alt=""
-                  className="w-10 h-10 rounded-full flex-shrink-0 bg-gray-100 transition-all"
+                  className="w-10 h-10 rounded-full shrink-0 bg-gray-100 transition-all"
                   onMouseEnter={() => setHoveredReportId(report.id)}
                   onMouseLeave={() => setHoveredReportId(null)}
                   style={{
@@ -432,7 +444,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
                   <p className="text-xs text-gray-500">
                     Reported by @{report.account.username}
                     {report.account.domain ? `@${report.account.domain}` : ''} ·{' '}
-                    {new Date(report.created_at).toLocaleDateString()}
+                    {formatDate(new Date(report.created_at))}
                     {((report.statuses && report.statuses.length > 0) || (report.status_ids && report.status_ids.length > 0)) &&
                       ` · ${(report.statuses?.length ?? 0) || (report.status_ids?.length ?? 0)} post(s)`}
                     {' · '}
@@ -451,7 +463,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
                     </p>
                   )}
                 </div>
-                <div className="flex flex-col gap-2 flex-shrink-0">
+                <div className="flex flex-col gap-2 shrink-0">
                   {report.status_ids && report.status_ids.length > 0 && (
                     <button
                       onClick={(e) => { e.preventDefault(); e.stopPropagation(); togglePosts(report) }}
@@ -483,20 +495,20 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
               )}
               {Array.isArray(expandedPosts[report.id]) && (
                 <div className="mt-3 space-y-2 border-t border-gray-100 pt-3">
-                  {(expandedPosts[report.id] as Status[]).map((status) => (
+                  {(expandedPosts[report.id] as Status[]).map((status, i) => (
                     <div key={status.id} className="bg-gray-50 rounded-lg p-3">
                       {status.spoiler_text && (
                         <p className="text-xs font-medium text-gray-600 mb-1">{status.spoiler_text}</p>
                       )}
                       <div
                         className="text-sm text-gray-800 [&_a]:text-indigo-600 [&_a]:underline [&_p]:mb-1 last:[&_p]:mb-0"
-                        dangerouslySetInnerHTML={{ __html: status.content }}
+                        dangerouslySetInnerHTML={{ __html: sanitizedExpandedPosts[report.id]?.[i] ?? '' }}
                       />
                       {status.media_attachments.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-2">
                           {status.media_attachments.map((m) => (
                             m.type === 'image' || m.type === 'gifv' ? (
-                              <a key={m.id} href={m.url} target="_blank" rel="noreferrer">
+                              <a key={m.id} href={safeHref(m.url)} target="_blank" rel="noreferrer">
                                 <img
                                   src={m.preview_url}
                                   alt={m.description ?? ''}
@@ -514,7 +526,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
                                 />
                               </div>
                             ) : (
-                              <a key={m.id} href={m.url} target="_blank" rel="noreferrer"
+                              <a key={m.id} href={safeHref(m.url)} target="_blank" rel="noreferrer"
                                 className="text-xs text-indigo-600 underline">
                                 [{m.type} attachment]
                               </a>
@@ -523,8 +535,8 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
                         </div>
                       )}
                       <p className="text-xs text-gray-400 mt-1">
-                        <a href={status.url} target="_blank" rel="noreferrer" className="hover:underline">
-                          {new Date(status.created_at).toLocaleString()}
+                        <a href={safeHref(status.url)} target="_blank" rel="noreferrer" className="hover:underline">
+                          {formatDateTime(new Date(status.created_at))}
                         </a>
                       </p>
                     </div>

@@ -45,10 +45,10 @@ export function isPrivateHost(hostname: string): boolean {
   return false
 }
 
-// Resolves the hostname and verifies that all returned addresses are public.
-// Rejects with SsrfBlockedError if any address is private. Best-effort pre-flight
-// only — for actual TCP-connect-time enforcement that closes the DNS-rebinding
-// TOCTOU window, route the request through `hardenedFetch` below.
+// Verifies all resolved addresses are public, throwing SsrfBlockedError
+// otherwise. Best-effort pre-flight only — for TCP-connect-time
+// enforcement closing the DNS-rebinding TOCTOU window, use `hardenedFetch`
+// below.
 export async function assertPublicHostname(hostname: string): Promise<void> {
   if (isPrivateHost(hostname)) throw new SsrfBlockedError(`Refusing private host: ${hostname}`)
   if (net.isIP(hostname)) return
@@ -63,13 +63,11 @@ export async function assertPublicHostname(hostname: string): Promise<void> {
   }
 }
 
-// undici Agent lookup hook: filters private IPs at TCP connect time, closing
-// the DNS-rebinding gap left by a pre-flight `assertPublicHostname` check.
-//
-// The lookup function must honour `opts.all`: undici passes `all: true` and
-// then expects an array of {address,family} entries. If we always reply with
-// the single-address shape, undici crashes with "Invalid IP address: undefined".
-// Exported so the all:true / all:false branches can be unit-tested directly.
+// undici Agent lookup hook: filters private IPs at TCP connect time,
+// closing the DNS-rebinding gap a pre-flight assertPublicHostname leaves.
+// Must honour `opts.all` — undici expects an array back when true;
+// replying with the single-address shape crashes it. Exported for direct
+// unit tests of both branches.
 export function hardenedLookup(
   hostname: string,
   opts: dnsCb.LookupOptions,
@@ -95,25 +93,22 @@ export function hardenedLookup(
   }
 }
 
-// Shared undici dispatcher that applies `hardenedLookup` to every connection.
-// We use undici's fetch + Agent rather than Node's global fetch: Node bundles
-// its own undici, and our installed undici Agent isn't necessarily recognised
-// as a compatible dispatcher by Node's bundled fetch — which silently falls
-// back to the default agent (no rebinding protection) OR rejects the request.
-// Importing both from the same module avoids that version-skew trap.
+// Shared undici dispatcher applying `hardenedLookup` to every connection.
+// Uses undici's fetch + Agent rather than Node's global fetch: Node's
+// bundled undici might not recognise our Agent as a compatible
+// dispatcher, silently falling back to no rebinding protection.
 export const hardenedAgent = new Agent({
   connect: { lookup: hardenedLookup },
 })
 
-// Drop-in fetch replacement that routes through `hardenedAgent`. Use this for
-// any outbound HTTP call whose hostname comes from user input or untrusted
-// storage (e.g. Mastodon instance URLs).
+// Drop-in fetch replacement routing through `hardenedAgent`. Use for any
+// call whose hostname comes from user input or untrusted storage.
 export const hardenedFetch: typeof undiciFetch = (input, init) =>
   undiciFetch(input, { ...init, dispatcher: hardenedAgent })
 
-// Undici wraps connector errors in a generic TypeError ("fetch failed") whose
-// `.cause` is the real error. Walk the chain so an SsrfBlockedError raised
-// from the lookup callback is recognised by callers.
+// Undici wraps connector errors in a generic TypeError whose `.cause` is
+// the real error — walk the chain so a lookup-raised SsrfBlockedError is
+// recognised.
 export function findSsrfInChain(err: unknown): SsrfBlockedError | null {
   let cur: unknown = err
   while (cur instanceof Error) {
@@ -123,26 +118,29 @@ export function findSsrfInChain(err: unknown): SsrfBlockedError | null {
   return null
 }
 
-// When set, this exact base URL is exempted from HTTPS and SSRF checks so
-// tests can point the app at a local mock Mastodon server. Never set in prod.
-export const ALLOW_TEST_INSTANCE = process.env.ALLOW_TEST_INSTANCE ?? null
-if (ALLOW_TEST_INSTANCE && process.env.NODE_ENV === 'production') {
+// When set, these base URLs are exempt from HTTPS/SSRF checks so tests can
+// point at one or more local mock servers (comma-separated, e.g. for
+// multi-tenant testing against two fake instances at once). Never set in prod.
+export const ALLOW_TEST_INSTANCES: string[] = (process.env.ALLOW_TEST_INSTANCE ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+if (ALLOW_TEST_INSTANCES.length > 0 && process.env.NODE_ENV === 'production') {
   throw new Error('ALLOW_TEST_INSTANCE must not be set in production — it disables all SSRF protections')
 }
 
-// Drop-in replacement for hardenedFetch that uses plain fetch for the
-// designated test instance URL (bypasses the hardened undici agent that blocks
-// private IPs). For all other URLs, delegates to hardenedFetch. Centralised
-// here so auth, scanner, and proxy all share a single bypass definition.
+// Drop-in for hardenedFetch: plain fetch for a designated test instance URL
+// (bypasses the private-IP block), hardenedFetch otherwise. Centralised so
+// auth, scanner, and proxy share one bypass definition.
 export function instanceFetch(input: string, init?: Parameters<typeof hardenedFetch>[1]): ReturnType<typeof hardenedFetch> {
-  if (ALLOW_TEST_INSTANCE && (input === ALLOW_TEST_INSTANCE || input.startsWith(`${ALLOW_TEST_INSTANCE}/`))) {
+  if (ALLOW_TEST_INSTANCES.some((base) => input === base || input.startsWith(`${base}/`))) {
     return fetch(input, init as RequestInit) as unknown as ReturnType<typeof hardenedFetch>
   }
   return hardenedFetch(input, init)
 }
 
-// Fetch wrapper that pre-validates the URL is HTTPS and resolves to a public
-// IP, AND uses the hardened dispatcher to re-check at connect time.
+// Pre-validates HTTPS + public IP, AND uses the hardened dispatcher to
+// re-check at connect time.
 export async function fetchPublicResource(url: string, init: Parameters<typeof undiciFetch>[1] = {}): ReturnType<typeof undiciFetch> {
   let parsed: URL
   try { parsed = new URL(url) } catch { throw new SsrfBlockedError(`Invalid URL: ${url}`) }

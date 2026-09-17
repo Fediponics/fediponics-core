@@ -1,24 +1,20 @@
 import crypto from 'crypto'
-import db from './client.js'
+import { dbClient } from './client.js'
 import { encrypt, decrypt } from '../encryption.js'
+import { newId } from './ids.js'
+import { nowUnix } from './time.js'
 import type { Instance } from './instances.js'
 
 export interface Token {
-  id: number
-  instance_id: number
+  id: string
+  instance_id: string
   access_token: string
   token_type: string
   scope: string
   username: string | null
-  app_user_id: number | null
-}
-
-export interface LinkedInstance {
-  token_id: number
-  instance_url: string
-  username: string | null
   display_name: string | null
   color: string | null
+  app_user_id: string | null
 }
 
 export interface ActiveSession {
@@ -37,40 +33,42 @@ declare global {
 
 export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60 // 30 days
 
-export function createSession(tokenId: number): string {
+export async function createSession(tokenId: string): Promise<string> {
   const id = crypto.randomUUID()
-  db.prepare('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, unixepoch())').run(id, tokenId)
+  await dbClient.run('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, ?)', [id, tokenId, nowUnix()])
   return id
 }
 
-export function getSessionById(sessionId: string): ActiveSession | null {
-  const row = db
-    .prepare(
-      `SELECT t.id as token_id, t.instance_id, t.access_token, t.token_type, t.scope, t.username, t.app_user_id,
-              i.instance_url, i.client_id, i.client_secret, i.oauth_state, i.registered_scope
-       FROM sessions s
-       JOIN tokens t ON s.token_id = t.id
-       JOIN instances i ON t.instance_id = i.id
-       WHERE s.id = ? AND s.last_used_at > unixepoch() - ?`
-    )
-    .get(sessionId, SESSION_MAX_AGE_SECONDS) as Record<string, unknown> | undefined
+export async function getSessionById(sessionId: string): Promise<ActiveSession | null> {
+  const now = nowUnix()
+  const row = await dbClient.get<Record<string, unknown>>(
+    `SELECT t.id as token_id, t.instance_id, t.access_token, t.token_type, t.scope, t.username, t.display_name, t.color, t.app_user_id,
+            i.instance_url, i.client_id, i.client_secret, i.oauth_state, i.registered_scope
+     FROM sessions s
+     JOIN tokens t ON s.token_id = t.id
+     JOIN instances i ON t.instance_id = i.id
+     WHERE s.id = ? AND s.last_used_at > ?`,
+    [sessionId, now - SESSION_MAX_AGE_SECONDS]
+  )
 
   if (!row) return null
 
-  db.prepare('UPDATE sessions SET last_used_at = unixepoch() WHERE id = ? AND last_used_at < unixepoch() - 3600').run(sessionId)
+  await dbClient.run('UPDATE sessions SET last_used_at = ? WHERE id = ? AND last_used_at < ?', [now, sessionId, now - 3600])
 
   return {
     token: {
-      id: row.token_id as number,
-      instance_id: row.instance_id as number,
+      id: row.token_id as string,
+      instance_id: row.instance_id as string,
       access_token: decrypt(row.access_token as string),
       token_type: row.token_type as string,
       scope: row.scope as string,
       username: row.username as string | null,
-      app_user_id: row.app_user_id as number | null,
+      display_name: row.display_name as string | null,
+      color: row.color as string | null,
+      app_user_id: row.app_user_id as string | null,
     },
     instance: {
-      id: row.instance_id as number,
+      id: row.instance_id as string,
       instance_url: row.instance_url as string,
       client_id: row.client_id as string,
       client_secret: decrypt(row.client_secret as string),
@@ -80,51 +78,45 @@ export function getSessionById(sessionId: string): ActiveSession | null {
   }
 }
 
-export function createAppUser(): number {
-  const result = db.prepare('INSERT INTO app_users DEFAULT VALUES').run()
-  return result.lastInsertRowid as number
+export async function createAppUser(): Promise<string> {
+  const id = newId()
+  await dbClient.run('INSERT INTO app_users (id) VALUES (?)', [id])
+  return id
 }
 
-export function getLinkedInstances(appUserId: number): LinkedInstance[] {
-  return db.prepare(
-    `SELECT t.id as token_id, i.instance_url, t.username, t.display_name, t.color
-     FROM tokens t
-     JOIN instances i ON t.instance_id = i.id
-     WHERE t.app_user_id = ?
-     ORDER BY i.instance_url`
-  ).all(appUserId) as LinkedInstance[]
-}
-
-export function setTokenColor(tokenId: number, appUserId: number, color: string | null): boolean {
-  const result = db.prepare(
-    'UPDATE tokens SET color = ? WHERE id = ? AND app_user_id = ?'
-  ).run(color, tokenId, appUserId)
+export async function setTokenColor(tokenId: string, appUserId: string, color: string | null): Promise<boolean> {
+  const result = await dbClient.run(
+    'UPDATE tokens SET color = ? WHERE id = ? AND app_user_id = ?', [color, tokenId, appUserId]
+  )
   return result.changes > 0
 }
 
-export function upsertToken(
-  instanceId: number,
+export async function upsertToken(
+  instanceId: string,
   username: string,
   accessToken: string,
   tokenType: string,
   scope: string,
   displayName: string | null,
   role: string | null,
-  appUserId: number
-): number {
+  appUserId: string
+): Promise<string> {
   const encryptedToken = encrypt(accessToken)
-  const existing = db
-    .prepare('SELECT id FROM tokens WHERE instance_id = ? AND username = ?')
-    .get(instanceId, username) as { id: number } | undefined
+  const existing = await dbClient.get<{ id: string }>(
+    'SELECT id FROM tokens WHERE instance_id = ? AND username = ?', [instanceId, username]
+  )
   if (existing) {
-    db.prepare(
-      'UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ? WHERE id = ?'
-    ).run(encryptedToken, tokenType, scope, displayName, role, appUserId, existing.id)
+    await dbClient.run(
+      'UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ? WHERE id = ?',
+      [encryptedToken, tokenType, scope, displayName, role, appUserId, existing.id]
+    )
     return existing.id
   }
-  const result = db.prepare(
-    'INSERT INTO tokens (instance_id, access_token, token_type, scope, username, display_name, role, app_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(instanceId, encryptedToken, tokenType, scope, username, displayName, role, appUserId)
-  return result.lastInsertRowid as number
+  const id = newId()
+  await dbClient.run(
+    'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, display_name, role, app_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [id, instanceId, encryptedToken, tokenType, scope, username, displayName, role, appUserId]
+  )
+  return id
 }
 

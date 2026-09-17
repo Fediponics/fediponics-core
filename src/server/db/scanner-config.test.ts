@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_MISC_SIGNALS } from '../../shared/scanner-signal-configs.js'
 
 process.env.DB_PATH = ':memory:'
 
@@ -9,15 +10,15 @@ async function getDb() {
 
 describe('scanner config', () => {
   let db: Awaited<ReturnType<typeof getDb>>
-  let instanceId: number
+  let instanceId: string
 
   beforeEach(async () => {
     db = await getDb()
     const rawDb = (await import('./index.js')).default
-    const result = rawDb.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://test.social', 'cid', 'csecret')
-    instanceId = result.lastInsertRowid as number
+    instanceId = globalThis.crypto.randomUUID()
+    rawDb.prepare(
+      'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
+    ).run(instanceId, 'https://test.social', 'cid', 'csecret')
   })
 
   describe('defaults', () => {
@@ -32,18 +33,18 @@ describe('scanner config', () => {
 
     it('defaults all scoring tests to enabled', () => {
       const config = db.getOrCreateScannerConfig(instanceId)
-      expect(config.suspicious_tlds_enabled).toBe(true)
-      expect(config.common_tlds_enabled).toBe(true)
-      expect(config.subdomain_enabled).toBe(true)
-      expect(config.night_signup_enabled).toBe(true)
+      expect(config.misc_signals.suspiciousTlds.enabled).toBe(true)
+      expect(config.misc_signals.commonTlds.enabled).toBe(true)
+      expect(config.misc_signals.subdomain.enabled).toBe(true)
+      expect(config.misc_signals.nightSignup.enabled).toBe(true)
     })
 
     it('defaults scoring test scores to their hardcoded values', () => {
       const config = db.getOrCreateScannerConfig(instanceId)
-      expect(config.suspicious_tlds_score).toBe(30)
-      expect(config.common_tlds_score).toBe(30)
-      expect(config.subdomain_score).toBe(25)
-      expect(config.night_signup_score).toBe(35)
+      expect(config.misc_signals.suspiciousTlds.score).toBe(30)
+      expect(config.misc_signals.commonTlds.score).toBe(30)
+      expect(config.misc_signals.subdomain.score).toBe(25)
+      expect(config.misc_signals.nightSignup.score).toBe(35)
     })
 
     it('defaults custom TLD lists to null (use built-in)', () => {
@@ -88,18 +89,22 @@ describe('scanner config', () => {
 
     it('updates scoring test enabled flags', () => {
       db.getOrCreateScannerConfig(instanceId)
-      db.updateScannerConfig(instanceId, { suspicious_tlds_enabled: false, night_signup_enabled: false })
+      db.updateScannerConfig(instanceId, {
+        misc_signals: { ...DEFAULT_MISC_SIGNALS, suspiciousTlds: { enabled: false, score: 30 }, nightSignup: { enabled: false, score: 35 } },
+      })
       const config = db.getOrCreateScannerConfig(instanceId)
-      expect(config.suspicious_tlds_enabled).toBe(false)
-      expect(config.night_signup_enabled).toBe(false)
+      expect(config.misc_signals.suspiciousTlds.enabled).toBe(false)
+      expect(config.misc_signals.nightSignup.enabled).toBe(false)
     })
 
     it('updates scoring test scores', () => {
       db.getOrCreateScannerConfig(instanceId)
-      db.updateScannerConfig(instanceId, { suspicious_tlds_score: 50, subdomain_score: 10 })
+      db.updateScannerConfig(instanceId, {
+        misc_signals: { ...DEFAULT_MISC_SIGNALS, suspiciousTlds: { enabled: true, score: 50 }, subdomain: { enabled: true, score: 10 } },
+      })
       const config = db.getOrCreateScannerConfig(instanceId)
-      expect(config.suspicious_tlds_score).toBe(50)
-      expect(config.subdomain_score).toBe(10)
+      expect(config.misc_signals.suspiciousTlds.score).toBe(50)
+      expect(config.misc_signals.subdomain.score).toBe(10)
     })
   })
 
@@ -168,6 +173,7 @@ describe('scanner config', () => {
       'commercial_domains_custom',
       'not_common_provider_custom',
       'last_run_service_errors',
+      'last_run_warnings',
     ] as const
 
     for (const column of stringArrayColumns) {
@@ -236,6 +242,131 @@ describe('scanner config', () => {
         expect(Array.isArray(config[column])).toBe(false)
       })
     }
+
+    // unconfirmedEmail.bands falls back to DEFAULT_UNCONFIRMED_EMAIL_BANDS,
+    // not null like the plain custom-list columns — easy to assume the
+    // more common null-fallback shape. isValidMiscSignalsConfig rejects
+    // the whole blob when bands is malformed, so the fallback is full defaults.
+    describe('misc_signals.unconfirmedEmail.bands', () => {
+      const corruptBandsValues = [
+        ['JSON string', 'false'],
+        ['JSON number', 42],
+        ['JSON boolean true', true],
+        ['JSON null literal', null],
+        ['JSON object', { a: 1 }],
+      ] as const
+
+      for (const [desc, bad] of corruptBandsValues) {
+        it(`falls back to the default bands when bands holds ${desc}`, async () => {
+          await writeRaw('misc_signals', JSON.stringify({ unconfirmedEmail: { bands: bad } }))
+          const config = db.getOrCreateScannerConfig(instanceId)
+          expect(config.misc_signals.unconfirmedEmail.bands).toEqual([{ hours: 48, score: 15 }])
+        })
+      }
+
+      it('falls back to the default bands when the whole misc_signals column is malformed JSON', async () => {
+        await writeRaw('misc_signals', '{not json')
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.unconfirmedEmail.bands).toEqual([{ hours: 48, score: 15 }])
+      })
+
+      it('falls back to the default bands when hours is out of range', async () => {
+        await writeRaw('misc_signals', JSON.stringify({ unconfirmedEmail: { bands: [{ hours: 0, score: 10 }] } }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.unconfirmedEmail.bands).toEqual([{ hours: 48, score: 15 }])
+      })
+
+      it('falls back to the default bands when the array holds more than the max tier count', async () => {
+        const tooMany = Array.from({ length: 11 }, (_, i) => ({ hours: i + 1, score: 10 }))
+        await writeRaw('misc_signals', JSON.stringify({ unconfirmedEmail: { bands: tooMany } }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.unconfirmedEmail.bands).toEqual([{ hours: 48, score: 15 }])
+      })
+
+      it('accepts a valid multi-tier bands array', async () => {
+        const bands = [{ hours: 6, score: 5 }, { hours: 168, score: 30 }]
+        await writeRaw('misc_signals', JSON.stringify({ unconfirmedEmail: { enabled: false, bands } }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.unconfirmedEmail.bands).toEqual(bands)
+      })
+    })
+
+    // Regression: a stored sub-object (fraudScore/country/unconfirmedEmail)
+    // that's present but shape-incomplete (e.g. `enabled` toggled without
+    // its array field) used to read back with that field undefined;
+    // buildScoringOptions then calls .sort()/.find() on it unconditionally
+    // and crashes. The read merge is now two levels deep specifically so
+    // this can't happen, regardless of how the incomplete shape got into
+    // the DB (partial API write, migration edge case, etc.).
+    describe('partial nested sub-objects fill in missing array fields from defaults', () => {
+      it('misc_signals.unconfirmedEmail.bands defaults when only enabled is stored', async () => {
+        await writeRaw('misc_signals', JSON.stringify({ unconfirmedEmail: { enabled: true } }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.unconfirmedEmail.enabled).toBe(true)
+        expect(config.misc_signals.unconfirmedEmail.bands).toEqual([{ hours: 48, score: 15 }])
+      })
+
+      it('ipqs_ip_signals.country.entries defaults to [] when only enabled is stored', async () => {
+        await writeRaw('ipqs_ip_signals', JSON.stringify({ country: { enabled: true } }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.ipqs_ip_signals.country.enabled).toBe(true)
+        expect(config.ipqs_ip_signals.country.entries).toEqual([])
+      })
+
+      it('ipqs_email_signals.fraudScore.bands defaults when only enabled is stored', async () => {
+        await writeRaw('ipqs_email_signals', JSON.stringify({ fraudScore: { enabled: false } }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.ipqs_email_signals.fraudScore.enabled).toBe(false)
+        expect(config.ipqs_email_signals.fraudScore.bands.length).toBeGreaterThan(0)
+      })
+
+      it('a sibling key (honeypot) untouched by a partial write keeps its own default', async () => {
+        await writeRaw('ipqs_email_signals', JSON.stringify({ disposable: { enabled: true, score: 40 } }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.ipqs_email_signals.disposable).toEqual({ enabled: true, score: 40 })
+        expect(config.ipqs_email_signals.honeypot).toEqual({ enabled: false, score: 50 })
+      })
+    })
+
+    // Regression: sanitizeMiscSignals/etc used to be whole-blob validators, so
+    // one shape-invalid sub-field (out-of-range score, corrupt legacy data, a
+    // future write-path bug) caused ALL sibling customizations in the same
+    // stored blob to revert to defaults on read, not just the invalid field.
+    describe('a shape-invalid field does not wipe out valid sibling fields on read', () => {
+      it('an out-of-range score on one field leaves a valid sibling field intact', async () => {
+        await writeRaw('misc_signals', JSON.stringify({
+          suspiciousTlds: { enabled: true, score: 999 }, // invalid: out of range
+          nightSignup: { enabled: false, score: 60 },    // valid
+        }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.nightSignup).toEqual({ enabled: false, score: 60 })
+        expect(config.misc_signals.suspiciousTlds).toEqual({ enabled: true, score: 30 }) // reverted alone
+      })
+
+      it('an over-max-tier-count bands array on one field leaves a valid sibling field intact', async () => {
+        const tooMany = Array.from({ length: 11 }, (_, i) => ({ hours: i + 1, score: 10 }))
+        await writeRaw('misc_signals', JSON.stringify({
+          unconfirmedEmail: { enabled: true, bands: tooMany }, // invalid: over MAX_UNCONFIRMED_EMAIL_BANDS
+          nightSignup: { enabled: false, score: 60 },          // valid
+        }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.nightSignup).toEqual({ enabled: false, score: 60 })
+        expect(config.misc_signals.unconfirmedEmail.bands).toEqual([{ hours: 48, score: 15 }])
+      })
+
+      // Regression: `enabled` and `score` on the SAME check used to be
+      // validated as one atomic unit, so an out-of-range score dragged a
+      // valid, non-default `enabled` customization down with it. Uses
+      // enabled:false specifically (non-default) so the assertion can't
+      // coincidentally pass just because the default happens to match.
+      it('an out-of-range score does not discard a valid enabled customization on the same check', async () => {
+        await writeRaw('misc_signals', JSON.stringify({
+          nightSignup: { enabled: false, score: 999 }, // enabled is a real customization; score is corrupt
+        }))
+        const config = db.getOrCreateScannerConfig(instanceId)
+        expect(config.misc_signals.nightSignup).toEqual({ enabled: false, score: 35 }) // enabled kept, score reverted alone
+      })
+    })
   })
 
   describe('sweepCorruptScannerJson', () => {
@@ -560,12 +691,13 @@ describe('scanner config', () => {
       expect(typeof config.suspend_threshold).toBe('number')
     })
 
-    it('falls back to default when a score column holds a non-integer', async () => {
+    it('falls back to default when a misc_signals score is not a number', async () => {
       const rawDb = (await import('./index.js')).default
       db.getOrCreateScannerConfig(instanceId)
-      rawDb.prepare('UPDATE bot_scanner_config SET suspicious_tlds_score = ? WHERE instance_id = ?').run('oops', instanceId)
+      rawDb.prepare('UPDATE bot_scanner_config SET misc_signals = ? WHERE instance_id = ?')
+        .run(JSON.stringify({ suspiciousTlds: { enabled: true, score: 'oops' } }), instanceId)
       const config = db.getOrCreateScannerConfig(instanceId)
-      expect(config.suspicious_tlds_score).toBe(30)
+      expect(config.misc_signals.suspiciousTlds.score).toBe(30)
     })
 
     it('does not block-repair when a disabled freeze sits above an enabled suspend', async () => {
@@ -578,6 +710,51 @@ describe('scanner config', () => {
       expect(config.suspend_threshold).toBe(80)
       expect(config.freeze_enabled).toBe(false)
       expect(config.freeze_threshold).toBe(79)
+    })
+  })
+
+  describe('getScannerScheduleSnapshot', () => {
+    it('excludes an instance whose scanner is disabled', () => {
+      db.updateScannerConfig(instanceId, { enabled: false })
+      expect(db.getScannerScheduleSnapshot()).toEqual([])
+    })
+
+    it('excludes an instance in webhook-only mode (interval_enabled false)', () => {
+      db.updateScannerConfig(instanceId, { enabled: true, interval_enabled: false })
+      expect(db.getScannerScheduleSnapshot()).toEqual([])
+    })
+
+    it('includes an enabled, interval-enabled instance with its last_run_at and interval', () => {
+      db.updateScannerConfig(instanceId, { enabled: true, interval_minutes: 15 })
+      db.touchScannerLastRunAt(instanceId)
+      const [entry] = db.getScannerScheduleSnapshot()
+      expect(entry).toEqual({
+        instance_id: instanceId,
+        last_run_at: expect.any(Number),
+        interval_minutes: 15,
+      })
+    })
+
+    it('defaults interval_minutes to 5 when unset', () => {
+      db.updateScannerConfig(instanceId, { enabled: true })
+      const [entry] = db.getScannerScheduleSnapshot()
+      expect(entry.interval_minutes).toBe(5)
+    })
+
+    it('reports last_run_at as null for a never-run instance', () => {
+      db.updateScannerConfig(instanceId, { enabled: true })
+      const [entry] = db.getScannerScheduleSnapshot()
+      expect(entry.last_run_at).toBeNull()
+    })
+
+    it("clamps interval_minutes to the instance's plan floor, like startScanner and buildScannerStatePayload do", async () => {
+      const { setEntitlementsHook } = await import('../entitlements-hooks.js')
+      db.updateScannerConfig(instanceId, { enabled: true, interval_minutes: 5 })
+      setEntitlementsHook(() => ({
+        scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
+      }))
+      const [entry] = db.getScannerScheduleSnapshot()
+      expect(entry.interval_minutes).toBe(60)
     })
   })
 })

@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { AccountDetail, ImageSettings } from './types.ts'
 import { getScaledBlur } from './MediaItems.tsx'
+import { formatDate, formatDateTime } from '../../lib/formatDate.ts'
+import { sanitizeHtml, hasRenderableContent } from '../../lib/sanitize.ts'
 
 export default function AccountInfoSection({
   label,
@@ -18,6 +20,7 @@ export default function AccountInfoSection({
   const avatarId = `avatar-${account.id}`
   const settings = imageSettings[avatarId] ?? { grayscale: true }
   const [blurHovered, setBlurHovered] = useState(false)
+  const sanitizedNote = useMemo(() => sanitizeHtml(account.account.note ?? ''), [account.account.note])
 
   return (
     <div className="bg-gray-50 rounded-lg p-4 border border-gray-200">
@@ -64,8 +67,11 @@ export default function AccountInfoSection({
           <p className="text-xs text-gray-500">
             @{account.username}{account.domain ? `@${account.domain}` : ''}
           </p>
-          {account.account.note && (
-            <p className="text-xs text-gray-600 mt-1">{account.account.note}</p>
+          {sanitizedNote && hasRenderableContent(sanitizedNote) && (
+            <div
+              className="text-xs text-gray-600 mt-1 [&_a]:text-indigo-600 [&_a]:underline [&_p]:mb-1"
+              dangerouslySetInnerHTML={{ __html: sanitizedNote }}
+            />
           )}
         </div>
       </div>
@@ -85,7 +91,7 @@ export default function AccountInfoSection({
         </div>
         <div className="bg-white rounded p-2 border border-gray-200">
           <p className="text-gray-500 font-medium">Joined</p>
-          <p className="text-lg font-bold text-gray-900">{new Date(account.created_at).toLocaleDateString()}</p>
+          <p className="text-lg font-bold text-gray-900">{formatDate(new Date(account.created_at))}</p>
         </div>
       </div>
 
@@ -122,7 +128,7 @@ export default function AccountInfoSection({
         )}
         {account.account.last_status_at && (
           <p className="text-gray-600">
-            Last active: {new Date(account.account.last_status_at).toLocaleString()}
+            Last active: {formatDateTime(new Date(account.account.last_status_at))}
           </p>
         )}
       </div>

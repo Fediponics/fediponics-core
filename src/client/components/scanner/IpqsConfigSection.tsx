@@ -6,11 +6,11 @@ export function IpqsConfigSection({
   ipVendor, setIpVendor,
   ipqsHasKey, ipqsMaskedKey, ipqsEnabled, setIpqsEnabled,
   ipqsKeyInput, setIpqsKeyInput,
-  ipqsSaving,
+  ipqsSaving, ipqsError,
   saveIpqsKey, removeIpqsKey,
   abuseipdbHasKey, abuseipdbMaskedKey, abuseipdbEnabled, setAbuseipdbEnabled,
   abuseipdbKeyInput, setAbuseipdbKeyInput,
-  abuseipdbSaving,
+  abuseipdbSaving, abuseipdbError,
   saveAbuseipdbKey, removeAbuseipdbKey,
   ipqsEmail, setIpqsEmail,
   ipqsIp, setIpqsIp,
@@ -19,12 +19,12 @@ export function IpqsConfigSection({
   ipqsHasKey: boolean; ipqsMaskedKey: string | null
   ipqsEnabled: boolean; setIpqsEnabled: (v: boolean) => void
   ipqsKeyInput: string; setIpqsKeyInput: (v: string) => void
-  ipqsSaving: boolean
+  ipqsSaving: boolean; ipqsError: string | null
   saveIpqsKey: () => void; removeIpqsKey: () => void
   abuseipdbHasKey: boolean; abuseipdbMaskedKey: string | null
   abuseipdbEnabled: boolean; setAbuseipdbEnabled: (v: boolean) => void
   abuseipdbKeyInput: string; setAbuseipdbKeyInput: (v: string) => void
-  abuseipdbSaving: boolean
+  abuseipdbSaving: boolean; abuseipdbError: string | null
   saveAbuseipdbKey: () => void; removeAbuseipdbKey: () => void
   ipqsEmail: IpqsEmailState; setIpqsEmail: React.Dispatch<React.SetStateAction<IpqsEmailState>>
   ipqsIp: IpqsIpState; setIpqsIp: React.Dispatch<React.SetStateAction<IpqsIpState>>
@@ -103,11 +103,14 @@ export function IpqsConfigSection({
                 </button>
               )}
             </div>
+            {ipqsError && (
+              <p role="alert" className="text-xs text-red-600">{ipqsError}</p>
+            )}
             {ipqsHasKey && (
               <div className="flex items-center gap-2.5">
                 <button
                   onClick={() => setIpqsEnabled(!ipqsEnabled)}
-                  className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors flex-shrink-0 ${ipqsEnabled ? 'bg-indigo-500' : 'bg-gray-200'}`}
+                  className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${ipqsEnabled ? 'bg-indigo-500' : 'bg-gray-200'}`}
                 >
                   <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${ipqsEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
                 </button>
@@ -128,7 +131,7 @@ export function IpqsConfigSection({
               </a>{' '}
               API key to enable IP reputation checks. Free accounts include 1,000 requests/day.
               {' '}( <a
-                href="https://www.abuseipdb.com/account/api"
+                href="https://www.abuseipdb.com/account/api/keys"
                 target="_blank" rel="noopener noreferrer"
                 className="text-indigo-500 hover:text-indigo-700 underline"
               >
@@ -160,11 +163,14 @@ export function IpqsConfigSection({
                 </button>
               )}
             </div>
+            {abuseipdbError && (
+              <p role="alert" className="text-xs text-red-600">{abuseipdbError}</p>
+            )}
             {abuseipdbHasKey && (
               <div className="flex items-center gap-2.5">
                 <button
                   onClick={() => setAbuseipdbEnabled(!abuseipdbEnabled)}
-                  className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors flex-shrink-0 ${abuseipdbEnabled ? 'bg-indigo-500' : 'bg-gray-200'}`}
+                  className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${abuseipdbEnabled ? 'bg-indigo-500' : 'bg-gray-200'}`}
                 >
                   <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${abuseipdbEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
                 </button>
@@ -275,7 +281,7 @@ export function IpqsConfigSection({
                     />
                     <IpqsRow
                       label="VPN"
-                      desc="IP is a known VPN (skipped for Tor)"
+                      desc="IP is a known VPN (skipped for Tor); VPNs IPQS reports as currently inactive score less"
                       enabled={ipqsIp.vpnEnabled}
                       onToggle={() => setIp('vpnEnabled', !ipqsIp.vpnEnabled)}
                       score={ipqsIp.vpnScore}
@@ -285,7 +291,7 @@ export function IpqsConfigSection({
                 )}
                 <IpqsRow
                   label="Recent abuse"
-                  desc={isIpqs ? 'IP has recent abuse history' : 'IP has at least one abuse report on AbuseIPDB'}
+                  desc={isIpqs ? 'IP has recent abuse history; score scales with abuse velocity (high/medium/low)' : 'IP has abuse reports on AbuseIPDB; score scales with report volume and how many distinct users reported it'}
                   enabled={ipqsIp.recentAbuseEnabled}
                   onToggle={() => setIp('recentAbuseEnabled', !ipqsIp.recentAbuseEnabled)}
                   score={ipqsIp.recentAbuseScore}
@@ -293,11 +299,13 @@ export function IpqsConfigSection({
                 />
                 <CountryTable
                   label="Signup country"
-                  desc={isIpqs ? 'Score accounts based on the country IPQS associates with the signup IP' : 'Score accounts based on the country AbuseIPDB associates with the signup IP'}
+                  desc={isIpqs ? 'Score accounts based on the country IPQS associates with the signup IP (negative scores lower risk)' : 'Score accounts based on the country AbuseIPDB associates with the signup IP (negative scores lower risk)'}
                   enabled={ipqsIp.countryEnabled}
                   onToggle={() => setIp('countryEnabled', !ipqsIp.countryEnabled)}
                   entries={ipqsIp.countryEntries}
                   onChange={(v) => setIp('countryEntries', v)}
+                  defaultScore={ipqsIp.countryDefaultScore}
+                  onDefaultScoreChange={(v) => setIp('countryDefaultScore', v)}
                 />
               </IpqsSection>
             </IpqsGroup>

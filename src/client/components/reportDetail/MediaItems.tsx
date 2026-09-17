@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MediaAttachment, ImageSettings } from './types.ts'
+import { safeHref } from '../../lib/sanitize.ts'
 
 export function getScaledBlur(baseBlur: number, sizeScale: number): number {
   return Math.round(baseBlur * sizeScale * 10) / 10
@@ -16,7 +17,7 @@ export function ImageMediaItem({ m, pageBlurLevel, imageSettings, toggleImageSet
 
   return (
     <div className="relative inline-block group">
-      <a href={m.url} target="_blank" rel="noreferrer">
+      <a href={safeHref(m.url)} target="_blank" rel="noreferrer">
         <img
           src={m.preview_url}
           alt={m.description ?? ''}

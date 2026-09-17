@@ -5,11 +5,9 @@ import { fetchPublicResource } from './ssrf.js'
 import { getDomainRdapCacheEntry, setDomainRdapCacheEntry } from './db/domain-rdap-cache.js'
 import type { DomainDnsResult, DomainRdapData } from './scanner-types.js'
 
-// RDAP only has records for the registered domain, not arbitrary subdomains.
-// We approximate the public suffix using COMMON_TLDS (which already contains
-// multi-label suffixes like co.uk). For a 2-label input we return as-is; for
-// more we keep the last 2 (or 3 when the last 2 labels look like a multi-label
-// suffix). Not perfect — full PSL would be — but covers the common cases.
+// RDAP only has records for the registered domain, not subdomains. We
+// approximate the public suffix using COMMON_TLDS (multi-label suffixes
+// like co.uk). Not perfect — full PSL would be — but covers common cases.
 export function registeredDomain(domain: string): string {
   const labels = domain.toLowerCase().replace(/^\.+|\.+$/g, '').split('.').filter(Boolean)
   if (labels.length <= 2) return labels.join('.')
@@ -59,14 +57,12 @@ export async function checkDomainMx(domain: string): Promise<DomainDnsResult> {
   }
 }
 
-// RDAP (RFC 7483). rdap.org redirects to the authoritative registry, so we don't
-// need to maintain the IANA bootstrap registry ourselves. Result cached in
-// domain_rdap_cache (30d hit / 1d miss). Lookups are skipped for top email
-// domains by the caller.
-//
-// Concurrency: in-flight requests are deduped (two accounts on the same domain
-// in one scan share one fetch) and bounded so a scan of ~80 mixed domains
-// can't fan out 80 simultaneous requests and trigger rdap.org rate-limiting.
+// RDAP (RFC 7483). rdap.org redirects to the authoritative registry, so
+// we don't maintain the IANA bootstrap registry ourselves. Cached in
+// domain_rdap_cache (30d hit / 1d miss); top email domains are skipped by
+// the caller. In-flight requests are deduped and bounded so a scan of
+// ~80 mixed domains can't fan out 80 simultaneous requests and trigger
+// rate-limiting.
 const RDAP_MAX_RESPONSE_BYTES = 1_000_000  // RDAP records max out at ~10 KB in practice
 const RDAP_MAX_CONCURRENT = 5
 const rdapInflight = new Map<string, Promise<DomainRdapData | null>>()
@@ -87,7 +83,7 @@ function releaseRdapSlot(): void {
 export async function checkDomainRdap(domain: string): Promise<DomainRdapData | null> {
   const queryDomain = registeredDomain(domain)
   if (!queryDomain) return null
-  const cached = getDomainRdapCacheEntry(queryDomain)
+  const cached = await getDomainRdapCacheEntry(queryDomain)
   if (cached) return cached.data
 
   const inflight = rdapInflight.get(queryDomain)
@@ -111,15 +107,14 @@ export async function checkDomainRdap(domain: string): Promise<DomainRdapData | 
 
 async function fetchAndParseRdap(queryDomain: string): Promise<DomainRdapData | null> {
   try {
-    // Routed through fetchPublicResource so a malicious registry RDAP server
-    // (followed via rdap.org redirect) can't coerce us into hitting RFC1918.
+    // fetchPublicResource so a malicious RDAP server can't redirect us into RFC1918.
     const res = await fetchPublicResource(`https://rdap.org/domain/${encodeURIComponent(queryDomain)}`, {
-      headers: { Accept: 'application/rdap+json', 'User-Agent': 'masto-admin/1.0 (RDAP lookup)' },
+      headers: { Accept: 'application/rdap+json', 'User-Agent': 'fediponics/1.0 (RDAP lookup)' },
       redirect: 'follow',
       signal: AbortSignal.timeout(8_000),
     })
     if (res.status === 404) {
-      setDomainRdapCacheEntry(queryDomain, null)
+      await setDomainRdapCacheEntry(queryDomain, null)
       return null
     }
     if (!res.ok) {
@@ -127,9 +122,8 @@ async function fetchAndParseRdap(queryDomain: string): Promise<DomainRdapData | 
       console.warn(`[scanner-dns] RDAP ${res.status} for ${queryDomain}`)
       return null
     }
-    // Hard cap on response size — a compromised registry could otherwise stream
-    // unbounded bytes into res.json(). 1 MB is ~100x larger than any real RDAP
-    // record but small enough to bound memory per request.
+    // Hard cap on response size — a compromised registry could stream
+    // unbounded bytes; 1 MB is ~100x any real RDAP record.
     const contentLength = Number(res.headers.get('content-length') ?? 0)
     if (contentLength > RDAP_MAX_RESPONSE_BYTES) {
       console.warn(`[scanner-dns] RDAP response too large (${contentLength}b) for ${queryDomain}`)
@@ -142,7 +136,7 @@ async function fetchAndParseRdap(queryDomain: string): Promise<DomainRdapData | 
     }
     const json = JSON.parse(text) as Record<string, unknown>
     const parsed = parseRdapResponse(json)
-    setDomainRdapCacheEntry(queryDomain, parsed)
+    await setDomainRdapCacheEntry(queryDomain, parsed)
     return parsed
   } catch (err) {
     console.warn(`[scanner-dns] RDAP fetch failed for ${queryDomain}:`, (err as Error).message)
@@ -205,29 +199,38 @@ export function parseRdapResponse(json: Record<string, unknown>): DomainRdapData
   }
 }
 
-// Stop Forum Spam: free API, no key required. Returns true if email appears in their database.
-export async function checkStopForumSpam(email: string, onError?: (msg: string) => void): Promise<number> {
+// Stop Forum Spam: free API, no key required. Returns the listing frequency
+// (0 = not listed), or null on a transient failure (so callers don't cache
+// an error as a definitive "not listed" result).
+//
+// `region` picks which host resolves the query: 'global' uses api.stopforumspam.org
+// (routed to the nearest server), 'eu' forces europe.stopforumspam.org so the
+// registrant's email never leaves the EU — same API, same path, different host.
+// See https://www.stopforumspam.com/usage.
+export async function checkStopForumSpam(email: string, region: 'global' | 'eu' = 'global', onError?: (msg: string) => void): Promise<number | null> {
   try {
-    const res = await fetch(`https://api.stopforumspam.org/api?email=${encodeURIComponent(email)}&json`, {
+    const host = region === 'eu' ? 'europe.stopforumspam.org' : 'api.stopforumspam.org'
+    const res = await fetch(`https://${host}/api?email=${encodeURIComponent(email)}&json`, {
       signal: AbortSignal.timeout(5_000),
     })
     if (!res.ok) {
       onError?.(`Stop Forum Spam returned HTTP ${res.status}`)
-      return 0
+      return null
     }
     const json = await res.json() as { success?: number; email?: { appears?: number; frequency?: number } }
-    if (json.success !== 1 || json.email?.appears !== 1) return 0
+    if (json.success !== 1) return null
+    if (json.email?.appears !== 1) return 0
     return json.email?.frequency ?? 1
   } catch (err) {
     onError?.(`Stop Forum Spam unavailable: ${(err as Error).message}`)
-    return 0
+    return null
   }
 }
 
 // Gravatar: if a real gravatar exists for this email, it's a real-person signal (reduce score).
 export async function checkGravatar(email: string, onError?: (msg: string) => void): Promise<boolean> {
   try {
-    const hash = createHash('md5').update(email.trim().toLowerCase()).digest('hex')
+    const hash = createHash('md5').update(email.trim().toLowerCase()).digest('hex')  // nosemgrep: ajinabraham.njsscan.crypto.crypto_node.node_md5
     const res = await fetch(`https://www.gravatar.com/avatar/${hash}?d=404`, {
       method: 'HEAD',
       signal: AbortSignal.timeout(5_000),
@@ -241,8 +244,8 @@ export async function checkGravatar(email: string, onError?: (msg: string) => vo
 
 export async function checkDomainHttps(domain: string): Promise<boolean> {
   try {
-    // Route via fetchPublicResource so a local account's email domain (e.g.
-    // `attacker@10.0.0.1`) can't coerce the server into probing a private host.
+    // fetchPublicResource so an email domain like `attacker@10.0.0.1`
+    // can't probe a private host.
     const res = await fetchPublicResource(`https://${domain}`, {
       method: 'HEAD',
       signal: AbortSignal.timeout(5_000),
@@ -312,6 +315,36 @@ export interface IpqsIpResult {
   bot_status: boolean
   recent_abuse: boolean
   country_code: string | null
+  isp: string | null
+  domain: string | null
+  // Usage classification: AbuseIPDB's usageType or IPQS's connection_type,
+  // normalized into one field. null when the vendor omits it.
+  usage_type: string | null
+  // AbuseIPDB report volume in the lookback window, so recentAbuse scales
+  // by credibility instead of a flat score on first report. null for IPQS.
+  total_reports: number | null
+  distinct_reporters: number | null
+  // IPQS abuse frequency bucket; lets recentAbuse scale by activity. null for AbuseIPDB.
+  abuse_velocity: string | null
+  // IPQS "currently active" anonymization flags — stronger than the
+  // passive proxy/vpn/tor booleans. null falls back to full weight.
+  active_vpn: boolean | null
+  active_tor: boolean | null
+  // AbuseIPDB whitelist membership (major vetted providers). Used as a
+  // false-positive guard to suppress reputation penalties. null for IPQS.
+  is_whitelisted: boolean | null
+  // Autonomous System Number of the network the IP belongs to; matched against
+  // the optional ASN blocklist. null when the vendor omits it.
+  asn: number | null
+  // IPQS mobile-carrier flag. Mobile networks CGNAT many users behind few IPs,
+  // so a shared-IP hit is weaker evidence; used to discount sharedIp. null for AbuseIPDB.
+  mobile: boolean | null
+  // AbuseIPDB reverse-DNS hostnames; extra haystacks for VPS/hosting matching. null for IPQS.
+  hostnames: string[] | null
+  // IPQS search-engine-crawler flag; captured for display/context. null for AbuseIPDB.
+  is_crawler: boolean | null
+  // AbuseIPDB ISO-8601 timestamp of the most recent abuse report; display/context. null for IPQS.
+  last_reported_at: string | null
 }
 
 export interface IpqsIpOptions {
@@ -347,6 +380,22 @@ export async function checkIpqsIp(apiKey: string, ip: string, opts?: IpqsIpOptio
       bot_status: Boolean(json.bot_status),
       recent_abuse: Boolean(json.recent_abuse),
       country_code: typeof json.country_code === 'string' && /^[A-Z]{2}$/.test(json.country_code) ? json.country_code : null,
+      isp: typeof json.ISP === 'string' && json.ISP ? json.ISP : (typeof json.isp === 'string' && json.isp ? json.isp : null),
+      domain: typeof json.host === 'string' && json.host ? json.host : null,
+      // IPQS connection_type ("Data Center", "Residential", "Mobile", ...) is the
+      // usageType analogue; store it so the datacenter/hosting path fires for IPQS too.
+      usage_type: typeof json.connection_type === 'string' && json.connection_type ? json.connection_type : null,
+      total_reports: null,
+      distinct_reporters: null,
+      abuse_velocity: typeof json.abuse_velocity === 'string' && json.abuse_velocity ? json.abuse_velocity : null,
+      active_vpn: typeof json.active_vpn === 'boolean' ? json.active_vpn : null,
+      active_tor: typeof json.active_tor === 'boolean' ? json.active_tor : null,
+      is_whitelisted: null,
+      asn: Number.isFinite(Number(json.ASN)) && Number(json.ASN) > 0 ? Number(json.ASN) : null,
+      mobile: typeof json.mobile === 'boolean' ? json.mobile : null,
+      hostnames: null,
+      is_crawler: typeof json.is_crawler === 'boolean' ? json.is_crawler : null,
+      last_reported_at: null,
     }
   } catch {
     return null
@@ -379,6 +428,20 @@ export async function checkAbuseIpdbIp(apiKey: string, ip: string, onError?: (ms
       bot_status: false,
       recent_abuse: Number(d.totalReports ?? 0) > 0,
       country_code: typeof d.countryCode === 'string' && /^[A-Z]{2}$/.test(d.countryCode) ? d.countryCode : null,
+      isp: typeof d.isp === 'string' && d.isp ? d.isp : null,
+      domain: typeof d.domain === 'string' && d.domain ? d.domain : null,
+      usage_type: typeof d.usageType === 'string' && d.usageType ? d.usageType : null,
+      total_reports: Number.isFinite(Number(d.totalReports)) ? Number(d.totalReports) : null,
+      distinct_reporters: Number.isFinite(Number(d.numDistinctUsers)) ? Number(d.numDistinctUsers) : null,
+      abuse_velocity: null,
+      active_vpn: null,
+      active_tor: null,
+      is_whitelisted: typeof d.isWhitelisted === 'boolean' ? d.isWhitelisted : null,
+      asn: Number.isFinite(Number(d.asn)) && Number(d.asn) > 0 ? Number(d.asn) : null,
+      mobile: null,
+      hostnames: Array.isArray(d.hostnames) ? d.hostnames.filter((h): h is string => typeof h === 'string' && h.length > 0) : null,
+      is_crawler: null,
+      last_reported_at: typeof d.lastReportedAt === 'string' && d.lastReportedAt ? d.lastReportedAt : null,
     }
   } catch (err) {
     onError?.(`AbuseIPDB: request failed: ${(err as Error).message}`)

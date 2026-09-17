@@ -3,7 +3,7 @@ import dns from 'dns'
 import crypto from 'crypto'
 
 process.env.DB_PATH = ':memory:'
-process.env.MASTO_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
 
 // All tests in this file stub the SSRF helper + undici fetch so dispatch never
 // hits the network or attempts DNS. The hardened dispatcher path is exercised
@@ -47,10 +47,10 @@ describe('renderEvent', () => {
     const { render } = await loadModules()
     const msg = render.renderEvent({
       kind: 'scanner_action',
-      instanceId: 1,
+      instanceId: '1',
       instanceUrl: 'https://example.social',
       action: 'suspended',
-      source: 'scanner',
+      source: 'scanner', trigger: null,
       accountId: 'a1',
       username: 'alice',
       score: 95,
@@ -74,10 +74,10 @@ describe('renderEvent', () => {
     const { render } = await loadModules()
     const msg = render.renderEvent({
       kind: 'scanner_action',
-      instanceId: 1,
+      instanceId: '1',
       instanceUrl: 'https://example.social',
       action: 'unsuspended',
-      source: 'admin',
+      source: 'admin', trigger: null,
       accountId: 'acct-99',
       username: null,
       score: null,
@@ -99,10 +99,10 @@ describe('renderEvent', () => {
     const { render } = await loadModules()
     const msg = render.renderEvent({
       kind: 'scanner_action',
-      instanceId: 1,
+      instanceId: '1',
       instanceUrl: 'https://example.social',
       action: 'silenced',
-      source: 'scanner',
+      source: 'scanner', trigger: null,
       accountId: 'a',
       username: 'a',
       score: 70,
@@ -120,10 +120,10 @@ describe('renderEvent', () => {
     const { render } = await loadModules()
     const msg = render.renderEvent({
       kind: 'scanner_action',
-      instanceId: 1,
+      instanceId: '1',
       instanceUrl: 'https://example.social',
       action: 'unsuspended',
-      source: 'admin',
+      source: 'admin', trigger: null,
       accountId: 'a',
       username: 'alice',
       score: null,
@@ -140,10 +140,10 @@ describe('renderEvent', () => {
     const { render } = await loadModules()
     const msg = render.renderEvent({
       kind: 'scanner_action',
-      instanceId: 1,
+      instanceId: '1',
       instanceUrl: 'https://example.social',
       action: 'unsuspended',
-      source: 'admin',
+      source: 'admin', trigger: null,
       accountId: 'a',
       username: 'alice',
       score: null,
@@ -222,13 +222,12 @@ describe('slack/discord payload escaping', () => {
 describe('notify()', () => {
   it('is a no-op when there are no enabled channels', async () => {
     const { db, notifications, undici } = await loadModules()
-    const r = db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
     notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
-      action: 'silenced', source: 'scanner', accountId: 'a', username: 'a',
+      action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
     })
     await new Promise(r => setImmediate(r))
@@ -237,18 +236,17 @@ describe('notify()', () => {
 
   it('skips disabled channels and dispatches to enabled ones only', async () => {
     const { db, notifications, undici } = await loadModules()
-    const r = db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
-    const enabled = db.addNotificationChannel(instanceId, 'slack', 'on', 'https://hooks.slack.com/services/ON')
-    const disabled = db.addNotificationChannel(instanceId, 'slack', 'off', 'https://hooks.slack.com/services/OFF')
-    db.updateNotificationChannel(disabled.id, instanceId, { enabled: false })
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const enabled = await db.addNotificationChannel(instanceId, 'slack', 'on', 'https://hooks.slack.com/services/ON')
+    const disabled = await db.addNotificationChannel(instanceId, 'slack', 'off', 'https://hooks.slack.com/services/OFF')
+    await db.updateNotificationChannel(disabled.id, instanceId, { enabled: false })
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
     notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
-      action: 'silenced', source: 'scanner', accountId: 'a', username: 'a',
+      action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
     })
     // Wait for the per-channel queue tail to drain.
@@ -257,9 +255,82 @@ describe('notify()', () => {
     expect(fetchMock(undici)).toHaveBeenCalledTimes(1)
     expect(fetchMock(undici).mock.calls[0][0]).toBe('https://hooks.slack.com/services/ON')
 
-    const after = db.listNotificationChannels(instanceId).find(c => c.id === enabled.id)!
+    const after = (await db.listNotificationChannels(instanceId)).find(c => c.id === enabled.id)!
     expect(after.last_sent_at).not.toBeNull()
     expect(after.last_error).toBeNull()
+  })
+})
+
+describe('matrix dispatch', () => {
+  it('PUTs an m.room.message to the homeserver send endpoint with a Bearer token', async () => {
+    const { db, notifications, undici } = await loadModules()
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    await db.addNotificationChannel(instanceId, 'matrix', 'mods', 'https://matrix.example.org', {
+      room: '!abc:example.org', token: 'syt_secret',
+    })
+
+    fetchMock(undici).mockResolvedValue(new Response('{}', { status: 200 }))
+    notifications.notify({
+      kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
+      action: 'suspended', source: 'scanner', trigger: null, accountId: 'a', username: 'alice',
+      score: 90, rawScore: 90, reasons: ['Disposable email'], beforeState: null, thresholds: null, actorUsername: null,
+    })
+    await new Promise(r => setTimeout(r, 10))
+
+    expect(fetchMock(undici)).toHaveBeenCalledTimes(1)
+    const [url, opts] = fetchMock(undici).mock.calls[0] as [string, { method: string; headers: Record<string, string>; body: string }]
+    expect(url).toMatch(/^https:\/\/matrix\.example\.org\/_matrix\/client\/v3\/rooms\/!abc%3Aexample\.org\/send\/m\.room\.message\//)
+    expect(opts.method).toBe('PUT')
+    expect(opts.headers.Authorization).toBe('Bearer syt_secret')
+    const sent = JSON.parse(opts.body) as { msgtype: string; formatted_body: string }
+    expect(sent.msgtype).toBe('m.notice')
+    expect(sent.formatted_body).toContain('<li>Disposable email</li>')
+  })
+
+  it('preserves a path prefix on the homeserver URL', async () => {
+    const { db, notifications, undici } = await loadModules()
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    // Homeserver mounted under a path — origin stripping would break this.
+    await db.addNotificationChannel(instanceId, 'matrix', 'mods', 'https://example.org/matrix/', {
+      room: '!abc:example.org', token: 'syt_secret',
+    })
+    fetchMock(undici).mockResolvedValue(new Response('{}', { status: 200 }))
+    notifications.notify({
+      kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
+      action: 'suspended', source: 'scanner', trigger: null, accountId: 'a', username: 'alice',
+      score: 90, rawScore: 90, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
+    })
+    await new Promise(r => setTimeout(r, 10))
+
+    const [url] = fetchMock(undici).mock.calls[0] as [string]
+    expect(url).toMatch(/^https:\/\/example\.org\/matrix\/_matrix\//)
+  })
+
+  it('generates a unique transaction id per send', async () => {
+    const { db, notifications, undici } = await loadModules()
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    await db.addNotificationChannel(instanceId, 'matrix', 'mods', 'https://matrix.example.org', {
+      room: '!abc:example.org', token: 'syt_secret',
+    })
+    fetchMock(undici).mockResolvedValue(new Response('{}', { status: 200 }))
+    const event = {
+      kind: 'scanner_action' as const, instanceId, instanceUrl: 'https://a.test',
+      action: 'suspended' as const, source: 'scanner' as const, trigger: null, accountId: 'a', username: 'alice',
+      score: 90, rawScore: 90, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
+    }
+    notifications.notify(event)
+    notifications.notify(event)
+    await new Promise(r => setTimeout(r, 20))
+    expect(fetchMock(undici)).toHaveBeenCalledTimes(2)
+    const url0 = fetchMock(undici).mock.calls[0][0] as string
+    const url1 = fetchMock(undici).mock.calls[1][0] as string
+    expect(url0).not.toBe(url1)
   })
 })
 
@@ -268,12 +339,11 @@ describe('sendTest()', () => {
   beforeEach(async () => { env = await loadModules() })
 
   it('returns ok:true on a 2xx response', async () => {
-    const r = env.db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
-    const ch = env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
-    const full = env.db.getNotificationChannel(ch.id, instanceId)!
+    const r = globalThis.crypto.randomUUID();
+    env.db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const ch = await env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
+    const full = (await env.db.getNotificationChannel(ch.id, instanceId))!
 
     fetchMock(env.undici).mockResolvedValueOnce(new Response('ok', { status: 200 }))
     const result = await env.notifications.sendTest(full, 'https://a.test')
@@ -281,12 +351,11 @@ describe('sendTest()', () => {
   })
 
   it('returns ok:false with the HTTP body on a non-2xx response', async () => {
-    const r = env.db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
-    const ch = env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
-    const full = env.db.getNotificationChannel(ch.id, instanceId)!
+    const r = globalThis.crypto.randomUUID();
+    env.db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const ch = await env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
+    const full = (await env.db.getNotificationChannel(ch.id, instanceId))!
 
     fetchMock(env.undici).mockResolvedValueOnce(new Response('no_service', { status: 404 }))
     const result = await env.notifications.sendTest(full, 'https://a.test')
@@ -295,12 +364,11 @@ describe('sendTest()', () => {
   })
 
   it('returns ok:false with an SSRF reason when the helper rejects', async () => {
-    const r = env.db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
-    const ch = env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
-    const full = env.db.getNotificationChannel(ch.id, instanceId)!
+    const r = globalThis.crypto.randomUUID();
+    env.db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const ch = await env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
+    const full = (await env.db.getNotificationChannel(ch.id, instanceId))!
 
     ;(env.ssrf.assertPublicHostname as Mock).mockRejectedValueOnce(new env.ssrf.SsrfBlockedError('Refusing private host'))
     const result = await env.notifications.sendTest(full, 'https://a.test')
@@ -313,12 +381,11 @@ describe('sendTest()', () => {
     // throws SsrfBlockedError → undici wraps it in a generic fetch-failed
     // TypeError whose .cause is the original. The dispatch helper must walk
     // the chain so the recorded reason is the real one, not "fetch failed".
-    const r = env.db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
-    const ch = env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
-    const full = env.db.getNotificationChannel(ch.id, instanceId)!
+    const r = globalThis.crypto.randomUUID();
+    env.db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const ch = await env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
+    const full = (await env.db.getNotificationChannel(ch.id, instanceId))!
 
     const inner = new env.ssrf.SsrfBlockedError('Refusing private IP after rebind: x.test → 10.0.0.1')
     const wrapped = new TypeError('fetch failed', { cause: inner })
@@ -326,6 +393,51 @@ describe('sendTest()', () => {
     const result = await env.notifications.sendTest(full, 'https://a.test')
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error).toContain('after rebind')
+  })
+
+  it('retries a 429 using the body retry_after and succeeds once the limit clears', async () => {
+    const r = globalThis.crypto.randomUUID();
+    env.db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const ch = await env.db.addNotificationChannel(instanceId, 'discord', 'x', 'https://discord.com/api/webhooks/A/B')
+    const full = (await env.db.getNotificationChannel(ch.id, instanceId))!
+
+    fetchMock(env.undici)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'rate limited', retry_after: 0, global: false, code: 40062 }), { status: 429 }))
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    const result = await env.notifications.sendTest(full, 'https://a.test')
+    expect(result).toEqual({ ok: true })
+    expect(fetchMock(env.undici)).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a 429 using the Retry-After header when the body has no retry_after', async () => {
+    const r = globalThis.crypto.randomUUID();
+    env.db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const ch = await env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/X')
+    const full = (await env.db.getNotificationChannel(ch.id, instanceId))!
+
+    fetchMock(env.undici)
+      .mockResolvedValueOnce(new Response('rate limited', { status: 429, headers: { 'retry-after': '0' } }))
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    const result = await env.notifications.sendTest(full, 'https://a.test')
+    expect(result).toEqual({ ok: true })
+    expect(fetchMock(env.undici)).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up after MAX_429_RETRIES and reports the 429 as a failure', async () => {
+    const r = globalThis.crypto.randomUUID();
+    env.db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    const ch = await env.db.addNotificationChannel(instanceId, 'discord', 'x', 'https://discord.com/api/webhooks/A/B')
+    const full = (await env.db.getNotificationChannel(ch.id, instanceId))!
+
+    fetchMock(env.undici).mockResolvedValue(new Response(JSON.stringify({ message: 'rate limited', retry_after: 0, global: false, code: 40062 }), { status: 429 }))
+    const result = await env.notifications.sendTest(full, 'https://a.test')
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error).toContain('HTTP 429')
+    // Initial attempt + 3 retries = 4 total calls before giving up.
+    expect(fetchMock(env.undici)).toHaveBeenCalledTimes(4)
   })
 })
 
@@ -368,10 +480,10 @@ describe('renderEvent — beforeStateLine', () => {
     const { render } = await loadModules()
     const msg = render.renderEvent({
       kind: 'scanner_action',
-      instanceId: 1,
+      instanceId: '1',
       instanceUrl: 'https://example.social',
       action: 'suspended',
-      source: 'scanner',
+      source: 'scanner', trigger: null,
       accountId: 'a1',
       username: 'alice',
       score: 95,
@@ -388,10 +500,10 @@ describe('renderEvent — beforeStateLine', () => {
     const { render } = await loadModules()
     const msg = render.renderEvent({
       kind: 'scanner_action',
-      instanceId: 1,
+      instanceId: '1',
       instanceUrl: 'https://example.social',
       action: 'suspended',
-      source: 'scanner',
+      source: 'scanner', trigger: null,
       accountId: 'a1',
       username: 'alice',
       score: 95,
@@ -426,17 +538,16 @@ describe('zulip payload', () => {
 describe('notify() — fan-out and guards', () => {
   it('dispatches to all enabled channels', async () => {
     const { db, notifications, undici } = await loadModules()
-    const r = db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
-    db.addNotificationChannel(instanceId, 'slack',   'ch1', 'https://hooks.slack.com/services/A')
-    db.addNotificationChannel(instanceId, 'discord', 'ch2', 'https://discord.com/api/webhooks/B/Y')
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    await db.addNotificationChannel(instanceId, 'slack',   'ch1', 'https://hooks.slack.com/services/A')
+    await db.addNotificationChannel(instanceId, 'discord', 'ch2', 'https://discord.com/api/webhooks/B/Y')
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
     notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
-      action: 'silenced', source: 'scanner', accountId: 'a', username: 'a',
+      action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
     })
     await new Promise(r => setTimeout(r, 20))
@@ -447,18 +558,62 @@ describe('notify() — fan-out and guards', () => {
     expect(urls).toContain('https://discord.com/api/webhooks/B/Y')
   })
 
+  it('dispatches account_registered only to channels subscribed to it', async () => {
+    const { db, notifications, undici } = await loadModules()
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    await db.addNotificationChannel(instanceId, 'slack', 'scanner-only', 'https://hooks.slack.com/services/A')
+    await db.addNotificationChannel(
+      instanceId, 'discord', 'signups', 'https://discord.com/api/webhooks/B/Y', null, ['account_registered'],
+    )
+
+    fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
+    notifications.notify({
+      kind: 'account_registered', instanceId, instanceUrl: 'https://a.test',
+      accountId: 'a1', username: 'newbie',
+    })
+    await new Promise(r => setTimeout(r, 20))
+
+    expect(fetchMock(undici)).toHaveBeenCalledTimes(1)
+    expect(fetchMock(undici).mock.calls[0][0]).toBe('https://discord.com/api/webhooks/B/Y')
+  })
+
+  it('applies an optional filterChannel on top of the event-kind subscription match', async () => {
+    const { db, notifications, undici } = await loadModules()
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    // Both channels subscribe to account_registered; only one also subscribes to scanner_action.
+    await db.addNotificationChannel(
+      instanceId, 'slack', 'signups-only', 'https://hooks.slack.com/services/A', null, ['account_registered'],
+    )
+    await db.addNotificationChannel(
+      instanceId, 'discord', 'both', 'https://discord.com/api/webhooks/B/Y', null, ['account_registered', 'scanner_action'],
+    )
+
+    fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
+    notifications.notify(
+      { kind: 'account_registered', instanceId, instanceUrl: 'https://a.test', accountId: 'a1', username: 'newbie' },
+      channel => !channel.events.includes('scanner_action'),
+    )
+    await new Promise(r => setTimeout(r, 20))
+
+    expect(fetchMock(undici)).toHaveBeenCalledTimes(1)
+    expect(fetchMock(undici).mock.calls[0][0]).toBe('https://hooks.slack.com/services/A')
+  })
+
   it('swallows errors when renderEvent throws and never calls fetch', async () => {
     const { db, notifications, undici, render } = await loadModules()
-    const r = db.default.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://a.test', 'cid', 'csec')
-    const instanceId = r.lastInsertRowid as number
-    db.addNotificationChannel(instanceId, 'slack', 'ch', 'https://hooks.slack.com/services/X')
+    const r = globalThis.crypto.randomUUID();
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
+    const instanceId = r
+    await db.addNotificationChannel(instanceId, 'slack', 'ch', 'https://hooks.slack.com/services/X')
 
     vi.spyOn(render, 'renderEvent').mockImplementation(() => { throw new Error('render exploded') })
     expect(() => notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
-      action: 'silenced', source: 'scanner', accountId: 'a', username: 'a',
+      action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
     })).not.toThrow()
     await new Promise(r => setImmediate(r))

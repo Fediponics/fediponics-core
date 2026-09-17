@@ -12,7 +12,7 @@ const baseStatus = {
 
 function makeRow(overrides: Partial<AccountScanResult> = {}): AccountScanResult {
   return {
-    instance_id: 1,
+    instance_id: '1',
     account_id: '100',
     scan_run_id: 1,
     username: 'alice',
@@ -24,7 +24,10 @@ function makeRow(overrides: Partial<AccountScanResult> = {}): AccountScanResult 
     account_status: { ...baseStatus },
     scanned_at: 0,
     scan_ip_country: null,
+    invite_request: null,
     dns: null,
+    ip_reputation: null,
+    email_reputation: null,
     ...overrides,
   }
 }

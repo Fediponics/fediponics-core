@@ -1,5 +1,6 @@
 import { useEffect, useState, FormEvent } from 'react'
 import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 
 interface IpBlock {
@@ -83,6 +84,18 @@ export default function IpBlocksTab() {
   }
 
   useEffect(() => { fetchBlocks() }, [])
+
+  // A bulk add can pause for minutes waiting out a Mastodon rate-limit reset;
+  // closing/reloading the tab mid-wait silently drops every IP still queued.
+  useEffect(() => {
+    if (!bulkSubmitting) return
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [bulkSubmitting])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -299,6 +312,11 @@ export default function IpBlocksTab() {
                     : `Blocking… ${bulkProgress?.done}/${bulkProgress?.total}`
                   : 'Block All'}
               </button>
+              {bulkSubmitting && (
+                <span className="text-xs text-amber-600 font-medium">
+                  Keep this tab open until it finishes
+                </span>
+              )}
               {bulkResults && (
                 <span className="text-xs text-gray-500">
                   {bulkResults.filter((r) => r.ok).length} succeeded,{' '}
@@ -404,7 +422,7 @@ export default function IpBlocksTab() {
                     <span className={`text-xs px-2 py-0.5 rounded-full ${sev.color}`}>{sev.label}</span>
                     {block.expires_at && (
                       <span className="text-xs text-gray-400">
-                        expires {new Date(block.expires_at).toLocaleDateString()}
+                        expires {formatDate(new Date(block.expires_at))}
                       </span>
                     )}
                   </div>
@@ -412,13 +430,13 @@ export default function IpBlocksTab() {
                     <p className="text-xs text-gray-400 mt-0.5">{block.comment}</p>
                   )}
                 </div>
-                <span className="text-xs text-gray-400 flex-shrink-0">
-                  {new Date(block.created_at).toLocaleDateString()}
+                <span className="text-xs text-gray-400 shrink-0">
+                  {formatDate(new Date(block.created_at))}
                 </span>
                 <button
                   onClick={() => deleteBlock(block.id, block.ip)}
                   disabled={deleteLoading === block.id}
-                  className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50 flex-shrink-0"
+                  className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50 shrink-0"
                 >
                   Remove
                 </button>

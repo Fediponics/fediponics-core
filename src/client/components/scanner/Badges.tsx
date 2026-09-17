@@ -1,5 +1,25 @@
 import type { AccountStatus } from './types.ts'
-import type { ScannerAction } from '../../../shared/scanner-action-types.ts'
+import { SCANNER_ACTION_TRIGGER_LABEL, type ScannerAction, type ScannerActionTrigger } from '../../../shared/scanner-action-types.ts'
+
+export function SourceBadge({ source, trigger, actorUsername }: {
+  source: 'scanner' | 'admin'
+  trigger?: ScannerActionTrigger | null
+  actorUsername?: string | null
+}) {
+  return (
+    <span className={`text-xs px-2 py-0.5 rounded-full ${
+      source === 'scanner' ? 'bg-indigo-50 text-indigo-500' : 'bg-gray-50 text-gray-500'
+    }`}>
+      {source === 'scanner'
+        ? trigger
+          ? `scanner (${SCANNER_ACTION_TRIGGER_LABEL[trigger]})`
+          : 'scanner'
+        : actorUsername
+          ? `@${actorUsername}`
+          : 'admin'}
+    </span>
+  )
+}
 
 export function ScoreBadge({ score }: { score: number }) {
   const color =

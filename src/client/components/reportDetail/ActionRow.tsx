@@ -16,7 +16,7 @@ export default function ActionRow({
   if (alreadyAppliedMessage) {
     return (
       <div className="flex gap-3">
-        <div className="w-48 flex-shrink-0" />
+        <div className="w-48 shrink-0" />
         <div className="flex-1 text-sm text-gray-400 py-2">{alreadyAppliedMessage}</div>
       </div>
     )
@@ -35,7 +35,7 @@ export default function ActionRow({
       <button
         onClick={onClick}
         disabled={disabled}
-        className={`w-48 flex-shrink-0 px-4 py-2 text-sm font-medium rounded-lg disabled:opacity-50 ${variantClasses}`}
+        className={`w-48 shrink-0 px-4 py-2 text-sm font-medium rounded-lg disabled:opacity-50 ${variantClasses}`}
       >
         {label}
       </button>

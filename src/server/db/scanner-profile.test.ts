@@ -1,0 +1,143 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+process.env.DB_PATH = ':memory:'
+
+async function getDb() {
+  vi.resetModules()
+  return import('./index.js')
+}
+
+describe('getPublicScannerProfile', () => {
+  let db: Awaited<ReturnType<typeof getDb>>
+  let instanceId: string
+  const instanceUrl = 'https://profile.social'
+
+  beforeEach(async () => {
+    db = await getDb()
+    const raw = db.default
+    instanceId = globalThis.crypto.randomUUID()
+    raw.prepare(
+      'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
+    ).run(instanceId, instanceUrl, 'cid', 'csec')
+  })
+
+  it('returns null when public_scanner_profile is false (the default)', () => {
+    expect(db.getPublicScannerProfile(instanceId, instanceUrl)).toBeNull()
+  })
+
+  it('returns a profile once public_scanner_profile is enabled', () => {
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true })
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)
+    expect(profile).not.toBeNull()
+    expect(profile!.instance_url).toBe(instanceUrl)
+  })
+
+  it('reflects the current scanner_enabled state', () => {
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, enabled: true })
+    expect(db.getPublicScannerProfile(instanceId, instanceUrl)!.scanner_enabled).toBe(true)
+
+    db.updateScannerConfig(instanceId, { enabled: false })
+    expect(db.getPublicScannerProfile(instanceId, instanceUrl)!.scanner_enabled).toBe(false)
+  })
+
+  it('returns no sections when every config value matches the defaults', () => {
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true })
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    expect(profile.sections).toEqual([])
+  })
+
+  it('surfaces a changed scalar in the correct section', () => {
+    // Default silence_threshold is 70. Changing it to 60 should appear in the Actions section.
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, silence_threshold: 60 })
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    const actions = profile.sections.find(s => s.label === 'Actions')
+    expect(actions).toBeDefined()
+    const item = actions!.items.find(i => i.key === 'silence_threshold')
+    expect(item).toBeDefined()
+    expect(item!.value).toBe(60)
+    expect(item!.default_value).toBe(70)
+  })
+
+  it('does not include a scalar whose value still matches the default', () => {
+    // silence_threshold defaults to 70 — setting it to 70 explicitly must not create a diff item.
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, silence_threshold: 70 })
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    const actions = profile.sections.find(s => s.label === 'Actions')
+    expect(actions?.items.some(i => i.key === 'silence_threshold')).toBeFalsy()
+  })
+
+  it('surfaces a changed signal config score in the correct section', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const signals = { ...config.username_signals, trailingDigits: { enabled: true, score: 99 } }
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, username_signals: signals as typeof config.username_signals })
+
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    const section = profile.sections.find(s => s.label === 'Username signals')
+    expect(section).toBeDefined()
+    const item = section!.items.find(i => i.key === 'username_signals.trailingDigits.score')
+    expect(item).toBeDefined()
+    expect(item!.value).toBe(99)
+  })
+
+  it('surfaces a changed IP signal with a human-readable label, not the raw signal key', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const signals = { ...config.ip_signals, knownVpsHost: { enabled: true, score: 77 } }
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, ip_signals: signals })
+
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    const section = profile.sections.find(s => s.label === 'IP signals')
+    expect(section).toBeDefined()
+    const item = section!.items.find(i => i.key === 'ip_signals.knownVpsHost.score')
+    expect(item).toBeDefined()
+    expect(item!.value).toBe(77)
+    // Regression guard: SIGNAL_GROUPS' ip_signals.labels map must stay in sync with
+    // IpSignalsConfig — an unlabeled key silently falls back to the raw camelCase name.
+    expect(item!.label).toBe('Known VPS/hosting provider score')
+  })
+
+  it('surfaces a custom TLD list as a words item in Email domain section', () => {
+    db.updateScannerConfig(instanceId, {
+      public_scanner_profile: true,
+      suspicious_tlds_custom: ['.xyz', '.top'],
+    })
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    const section = profile.sections.find(s => s.label === 'Email domain')
+    expect(section).toBeDefined()
+    const item = section!.items.find(i => i.key === 'suspicious_tlds_custom')
+    expect(item).toBeDefined()
+    expect(item!.words).toEqual(['.xyz', '.top'])
+  })
+
+  it('does not include a custom list entry when the list is null or empty', () => {
+    db.updateScannerConfig(instanceId, {
+      public_scanner_profile: true,
+      suspicious_tlds_custom: null,
+    })
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    expect(profile.sections.flatMap(s => s.items).some(i => i.key === 'suspicious_tlds_custom')).toBe(false)
+  })
+
+  it('surfaces a custom keyword group in the Custom keyword groups section', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const group = {
+      id: 'test-group',
+      label: 'Test Group',
+      enabled: true,
+      score: 25,
+      words: ['spam', 'promo'],
+      targets: { displayName: true, bio: true, posts: false },
+    }
+    db.updateScannerConfig(instanceId, {
+      public_scanner_profile: true,
+      custom_keyword_groups: [...(config.custom_keyword_groups ?? []), group],
+    })
+
+    const profile = db.getPublicScannerProfile(instanceId, instanceUrl)!
+    const section = profile.sections.find(s => s.label === 'Custom keyword groups')
+    expect(section).toBeDefined()
+    const enabledItem = section!.items.find(i => i.key === 'custom_keyword_groups.test-group.enabled')
+    expect(enabledItem!.words).toEqual(['spam', 'promo'])
+    const scoreItem = section!.items.find(i => i.key === 'custom_keyword_groups.test-group.score')
+    expect(scoreItem!.value).toBe(25)
+  })
+})

@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import crypto from 'crypto'
-import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
-import { DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS } from '../shared/scanner-defaults.js'
+import {
+  DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
+  DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
+} from '../shared/scanner-signal-configs.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 
 process.env.DB_PATH = ':memory:'
-process.env.MASTO_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
 
 function makeConfig(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
   return {
@@ -16,50 +18,28 @@ function makeConfig(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
     max_account_age_days: 30,
     last_run_at: null, last_run_checked: null, last_run_actioned: null,
     last_run_ipqs_api_calls: null, last_run_ipqs_cache_hits: null,
-    last_run_ipqs_error: null, last_run_service_errors: null,
+    last_run_ipqs_error: null, last_run_service_errors: null, last_run_warnings: null,
     timezone: null,
-    suspicious_tlds_enabled: true, suspicious_tlds_score: 30, suspicious_tlds_custom: null,
+    suspicious_tlds_custom: null,
+    disposable_custom: null,
     not_common_provider_custom: null,
-    common_tlds_enabled: true, common_tlds_score: 30, common_tlds_custom: null,
-    subdomain_enabled: true, subdomain_score: 25,
-    night_signup_enabled: true, night_signup_score: 35,
-    language_check_enabled: true, language_check_score: 30, homoglyph_matching_enabled: false,
-    no_avatar_enabled: false, no_avatar_score: 10,
-    empty_bio_enabled: false, empty_bio_score: 8,
-    no_header_enabled: false, no_header_score: 5,
-    no_posts_enabled: false, no_posts_score: 5,
-    payment_domains_enabled: true, payment_domains_score: 20, payment_domains_custom: null,
-    commercial_domains_enabled: true, commercial_domains_score: 8, commercial_domains_custom: null,
+    known_vps_host_keywords_custom: null,
+    asn_blocklist_custom: null,
+    common_tlds_custom: null,
+    payment_domains_custom: null,
+    commercial_domains_custom: null,
     commercial_keyword_lists: null, custom_keyword_groups: null,
-    webhook_secret: null,
-    ipqs_email_honeypot_enabled: true, ipqs_email_honeypot_score: 50,
-    ipqs_email_spam_trap_enabled: true, ipqs_email_spam_trap_score: 40,
-    ipqs_email_disposable_enabled: true, ipqs_email_disposable_score: 35,
-    ipqs_email_fraud_enabled: true, ipqs_email_fraud_bands: DEFAULT_EMAIL_FRAUD_BANDS,
-    ipqs_email_recent_abuse_enabled: true, ipqs_email_recent_abuse_score: 20,
-    ipqs_email_leaked_enabled: true, ipqs_email_leaked_score: 2,
-    ipqs_ip_bot_enabled: true, ipqs_ip_bot_score: 35,
-    ipqs_ip_fraud_enabled: true, ipqs_ip_fraud_bands: DEFAULT_IP_FRAUD_BANDS,
-    ipqs_ip_proxy_enabled: true, ipqs_ip_proxy_score: 15,
-    ipqs_ip_vpn_enabled: true, ipqs_ip_vpn_score: 10,
-    ipqs_ip_recent_abuse_enabled: true, ipqs_ip_recent_abuse_score: 15,
-    ipqs_ip_country_enabled: false, ipqs_ip_country_entries: null,
+    misc_signals: { ...DEFAULT_MISC_SIGNALS, homoglyphMatching: { enabled: false } },
+    ipqs_email_signals: DEFAULT_IPQS_EMAIL_SIGNALS,
+    ipqs_ip_signals: DEFAULT_IPQS_IP_SIGNALS,
     username_signals: DEFAULT_USERNAME_SIGNALS,
     email_signals: DEFAULT_EMAIL_SIGNALS,
     account_signals: DEFAULT_ACCOUNT_SIGNALS,
     activity_signals: DEFAULT_ACTIVITY_SIGNALS,
     post_signals: DEFAULT_POST_SIGNALS,
     ip_signals: DEFAULT_IP_SIGNALS,
-    welcome_post_enabled: false, welcome_post_template: null,
-    welcome_post_visibility: 'public',
-    welcome_post_min_interaction_seconds: 60,
-    welcome_post_too_fast_reply_enabled: false, welcome_post_too_fast_reply_score: 15,
-    welcome_post_too_fast_fav_enabled: false, welcome_post_too_fast_fav_score: 10,
-    welcome_post_too_fast_boost_enabled: false, welcome_post_too_fast_boost_score: 10,
-    notification_watermark: null,
     public_scanner_profile: false, ephemeral_token_mode: false,
     silence_action_message: null, freeze_action_message: null, suspend_action_message: null,
-    invite_chain_enabled: true, invite_chain_score: 20,
     ...overrides,
   }
 }
@@ -130,6 +110,11 @@ describe('buildScoringOptions', () => {
     expect(result.ipVendor).toBe('abuseipdb')
   })
 
+  it('passes sfsRegion straight through', () => {
+    const result = opts.buildScoringOptions(makeConfig(), undefined, undefined, 'eu')
+    expect(result.sfsRegion).toBe('eu')
+  })
+
   it('leaves tlds undefined when suspicious_tlds_custom is null', () => {
     const result = opts.buildScoringOptions(makeConfig({ suspicious_tlds_custom: null }))
     expect(result.suspiciousTlds?.tlds).toBeUndefined()
@@ -140,13 +125,22 @@ describe('buildScoringOptions', () => {
     expect(result.suspiciousTlds?.tlds).toEqual(new Set(['xyz', 'tk']))
   })
 
+  it('leaves asnBlocklist undefined when asn_blocklist_custom is null', () => {
+    expect(opts.buildScoringOptions(makeConfig({ asn_blocklist_custom: null })).asnBlocklist).toBeUndefined()
+  })
+
+  it('parses asn_blocklist_custom strings into positive integers, dropping junk and AS prefixes', () => {
+    const result = opts.buildScoringOptions(makeConfig({ asn_blocklist_custom: ['14061', 'AS63949', 'notanumber', '0', '-5'] }))
+    expect(result.asnBlocklist).toEqual([14061, 63949])
+  })
+
   it('sorts IPQS email fraud bands descending by threshold', () => {
     const bands = [
       { threshold: 60, score: 10 },
       { threshold: 85, score: 40 },
       { threshold: 75, score: 25 },
     ]
-    const result = opts.buildScoringOptions(makeConfig({ ipqs_email_fraud_bands: bands }))
+    const result = opts.buildScoringOptions(makeConfig({ ipqs_email_signals: { ...DEFAULT_IPQS_EMAIL_SIGNALS, fraudScore: { enabled: true, bands } } }))
     const thresholds = result.ipqsEmail?.fraudScore?.bands?.map(b => b.threshold) ?? []
     expect(thresholds).toEqual([85, 75, 60])
   })
@@ -157,14 +151,43 @@ describe('buildScoringOptions', () => {
       { threshold: 90, score: 45 },
       { threshold: 70, score: 20 },
     ]
-    const result = opts.buildScoringOptions(makeConfig({ ipqs_ip_fraud_bands: bands }))
+    const result = opts.buildScoringOptions(makeConfig({ ipqs_ip_signals: { ...DEFAULT_IPQS_IP_SIGNALS, fraudScore: { enabled: true, bands } } }))
     const thresholds = result.ipqsIp?.fraudScore?.bands?.map(b => b.threshold) ?? []
     expect(thresholds).toEqual([90, 70, 50])
+  })
+
+  it('sorts unconfirmed-email bands descending by hours', () => {
+    const bands = [
+      { hours: 6, score: 5 },
+      { hours: 168, score: 30 },
+      { hours: 72, score: 15 },
+    ]
+    const result = opts.buildScoringOptions(makeConfig({ misc_signals: { ...DEFAULT_MISC_SIGNALS, unconfirmedEmail: { enabled: false, bands } } }))
+    const hours = result.unconfirmedEmail?.bands?.map(b => b.hours) ?? []
+    expect(hours).toEqual([168, 72, 6])
   })
 
   it('passes username_signals through unchanged', () => {
     const result = opts.buildScoringOptions(makeConfig())
     expect(result.usernameSignals).toEqual(DEFAULT_USERNAME_SIGNALS)
+  })
+
+  it('wraps a custom keyword group pattern in \\b by default (wordBoundary omitted)', () => {
+    const result = opts.buildScoringOptions(makeConfig({
+      custom_keyword_groups: [{ id: 'g', label: 'Promo', enabled: true, score: 10, words: ['deals'], targets: { displayName: true, bio: true, posts: true } }],
+    }))
+    const pattern = result.compiledRegexes?.customGroupPatterns[0]?.pattern
+    expect(pattern?.kind).toBe('native')
+    expect(pattern?.kind === 'native' && pattern.value.source).toBe('\\b(deals)\\b')
+  })
+
+  it('omits \\b from a custom keyword group pattern when wordBoundary is false', () => {
+    const result = opts.buildScoringOptions(makeConfig({
+      custom_keyword_groups: [{ id: 'g', label: 'Promo', enabled: true, score: 10, words: ['deals'], targets: { displayName: true, bio: true, posts: true }, wordBoundary: false }],
+    }))
+    const pattern = result.compiledRegexes?.customGroupPatterns[0]?.pattern
+    expect(pattern?.kind).toBe('native')
+    expect(pattern?.kind === 'native' && pattern.value.source).toBe('deals')
   })
 })
 
@@ -200,8 +223,8 @@ describe('getActiveIpReputationConfig', () => {
   // Regression guard: both branches must gate `vendor` on the resolved
   // apiKey, so the returned vendor name always reflects what's actually
   // active. Earlier versions returned a vendor name even when the key was
-  // missing or disabled, which would mislead any downstream code that
-  // routes on `vendor`.
+  // missing or disabled, misleading any downstream code that routes on
+  // `vendor`.
   it('returns vendor=undefined when abuseipdb is selected but key is missing', () => {
     env.db.setInstanceSetting(INSTANCE, 'ip_reputation_vendor', 'abuseipdb')
     const r = env.opts.getActiveIpReputationConfig(INSTANCE)
@@ -230,5 +253,24 @@ describe('getActiveIpReputationConfig', () => {
     env.db.setInstanceSetting(OTHER, 'ipqs_api_key', 'two')
     expect(env.opts.getActiveIpReputationConfig(INSTANCE).apiKey).toBe('one')
     expect(env.opts.getActiveIpReputationConfig(OTHER).apiKey).toBe('two')
+  })
+})
+
+describe('getSfsRegion', () => {
+  let env: Awaited<ReturnType<typeof load>>
+  beforeEach(async () => { env = await load() })
+
+  it('defaults to global when unset', () => {
+    expect(env.opts.getSfsRegion(INSTANCE)).toBe('global')
+  })
+
+  it('returns eu when explicitly set', () => {
+    env.db.setInstanceSetting(INSTANCE, 'sfs_region', 'eu')
+    expect(env.opts.getSfsRegion(INSTANCE)).toBe('eu')
+  })
+
+  it('falls back to global for any other stored value', () => {
+    env.db.setInstanceSetting(INSTANCE, 'sfs_region', 'garbage')
+    expect(env.opts.getSfsRegion(INSTANCE)).toBe('global')
   })
 })

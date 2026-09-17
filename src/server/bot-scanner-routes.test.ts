@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { normalizeInstanceUrl, verifyToken, __testing } from './bot-scanner-routes.js'
+import type { instanceFetch } from './ssrf.js'
 
 beforeEach(() => __testing.reset())
 
@@ -39,13 +40,13 @@ function mockResponse(status: number, body: unknown = {}): globalThis.Response {
 // Returns a fetch-like function whose responses are dictated by `routes`.
 // Each entry matches against a substring of the requested URL — first match
 // wins, which lets tests script the two-call verify+probe sequence.
-function scriptedFetch(routes: Array<{ match: string; response: globalThis.Response }>): typeof fetch {
+function scriptedFetch(routes: Array<{ match: string; response: globalThis.Response }>): typeof instanceFetch {
   return vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
     const hit = routes.find(r => url.includes(r.match))
     if (!hit) throw new Error(`unexpected fetch: ${url}`)
     return hit.response
-  }) as unknown as typeof fetch
+  }) as unknown as typeof instanceFetch
 }
 
 describe('verifyToken', () => {
@@ -84,7 +85,7 @@ describe('verifyToken', () => {
   })
 
   it('returns 502 when verify_credentials network throws', async () => {
-    const fetchImpl = (() => Promise.reject(new Error('network down'))) as unknown as typeof fetch
+    const fetchImpl = (() => Promise.reject(new Error('network down'))) as unknown as typeof instanceFetch
     const result = await verifyToken(INSTANCE, TOKEN, fetchImpl)
     expect(result).toEqual({ ok: false, status: 502, error: 'Failed to reach Mastodon instance' })
   })
@@ -128,35 +129,35 @@ describe('per-instance rate limit', () => {
   afterEach(() => vi.useRealTimers())
 
   it('lets the first call through (no prior timestamp)', () => {
-    expect(__testing.check(42)).toBeNull()
+    expect(__testing.check('42')).toBeNull()
   })
 
   it('blocks the second call within the window and reports retry_after', () => {
-    __testing.note(42)
-    const retry = __testing.check(42)
+    __testing.note('42')
+    const retry = __testing.check('42')
     expect(retry).not.toBeNull()
     expect(retry).toBeGreaterThan(0)
     expect(retry).toBeLessThanOrEqual(60)
   })
 
   it('lets the call through once the 60s window has elapsed', () => {
-    __testing.note(42)
+    __testing.note('42')
     vi.advanceTimersByTime(60_000)
-    expect(__testing.check(42)).toBeNull()
+    expect(__testing.check('42')).toBeNull()
   })
 
   it('reports a smaller retry_after as time passes within the window', () => {
-    __testing.note(42)
+    __testing.note('42')
     vi.advanceTimersByTime(30_000)
-    const retry = __testing.check(42)
+    const retry = __testing.check('42')
     expect(retry).not.toBeNull()
     expect(retry).toBeLessThanOrEqual(30)
     expect(retry).toBeGreaterThan(0)
   })
 
   it('tracks instances independently', () => {
-    __testing.note(42)
-    expect(__testing.check(42)).not.toBeNull()
-    expect(__testing.check(99)).toBeNull()
+    __testing.note('42')
+    expect(__testing.check('42')).not.toBeNull()
+    expect(__testing.check('99')).toBeNull()
   })
 })

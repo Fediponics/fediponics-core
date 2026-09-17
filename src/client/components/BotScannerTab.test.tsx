@@ -1,0 +1,421 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { render, screen, waitFor, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import BotScannerTab from './BotScannerTab.tsx'
+import type { ScannerConfig, ScanRunResult } from './scanner/types.ts'
+import {
+  DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
+  DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
+} from '../../shared/scanner-signal-configs.ts'
+
+class MockEventSource {
+  static instances: MockEventSource[] = []
+  onmessage: ((e: MessageEvent<string>) => void) | null = null
+  url: string
+  constructor(url: string) {
+    this.url = url
+    MockEventSource.instances.push(this)
+  }
+  close() {}
+}
+
+beforeEach(() => {
+  MockEventSource.instances = []
+  vi.stubGlobal('EventSource', MockEventSource)
+  localStorage.clear()
+  Element.prototype.scrollIntoView = vi.fn()
+})
+afterEach(() => vi.unstubAllGlobals())
+
+function defaultConfig(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
+  return {
+    enabled: false,
+    interval_minutes: 5,
+    silence_threshold: 70,
+    silence_enabled: true,
+    freeze_threshold: 80,
+    freeze_enabled: true,
+    suspend_threshold: 90,
+    suspend_enabled: false,
+    max_account_age_days: 7,
+    last_run_at: null,
+    last_run_accounts_checked: 0,
+    last_run_error: null,
+    rate_limited_until: null,
+    last_run_checked: null,
+    last_run_actioned: null,
+    last_run_ipqs_api_calls: null,
+    last_run_ipqs_cache_hits: null,
+    last_run_ipqs_error: null,
+    last_run_service_errors: null,
+    last_run_warnings: null,
+    is_scanning: false,
+    is_dry_running: false,
+    timezone: null,
+    suspicious_tlds_custom: null,
+    not_common_provider_custom: null,
+    disposable_custom: null,
+    known_vps_host_keywords_custom: null,
+    asn_blocklist_custom: null,
+    common_tlds_custom: null,
+    payment_domains_custom: null,
+    commercial_domains_custom: null,
+    commercial_keyword_lists: null,
+    custom_keyword_groups: null,
+    interval_enabled: true,
+    misc_signals: DEFAULT_MISC_SIGNALS,
+    ipqs_email_signals: DEFAULT_IPQS_EMAIL_SIGNALS,
+    ipqs_ip_signals: DEFAULT_IPQS_IP_SIGNALS,
+    username_signals: DEFAULT_USERNAME_SIGNALS,
+    email_signals: DEFAULT_EMAIL_SIGNALS,
+    account_signals: DEFAULT_ACCOUNT_SIGNALS,
+    activity_signals: DEFAULT_ACTIVITY_SIGNALS,
+    post_signals: DEFAULT_POST_SIGNALS,
+    ip_signals: DEFAULT_IP_SIGNALS,
+    public_scanner_profile: false,
+    ephemeral_token_mode: false,
+    silence_action_message: null,
+    freeze_action_message: null,
+    suspend_action_message: null,
+    ip_reputation_vendor: 'ipqs',
+    ipqs_enabled: true,
+    abuseipdb_enabled: true,
+    sfs_region: 'global',
+    orphan_token_count: 0,
+    ...overrides,
+  }
+}
+
+function jsonResponse(body: unknown, ok = true) {
+  return { ok, json: async () => body, text: async () => JSON.stringify(body), headers: new Headers() }
+}
+
+// Everything besides /api/scanner/run* and /api/scanner/config fails silently
+// (mirrors production behavior when these optional endpoints 404/error).
+function defaultFetch(handlers: Record<string, () => unknown> = {}) {
+  return vi.fn(async (url: string, init?: RequestInit) => {
+    const key = `${(init?.method ?? 'GET').toUpperCase()} ${url}`
+    if (handlers[key]) return handlers[key]()
+    if (handlers[url]) return handlers[url]()
+    return jsonResponse({}, false)
+  })
+}
+
+async function renderTab(config: ScannerConfig, opts: { appRole?: 'owner' | 'admin' | 'user'; handlers?: Record<string, () => unknown> } = {}) {
+  vi.stubGlobal('fetch', defaultFetch(opts.handlers))
+  const utils = render(
+    <MemoryRouter>
+      <BotScannerTab instanceUrl="https://mastodon.example" appRole={opts.appRole ?? 'owner'} />
+    </MemoryRouter>
+  )
+  const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+  act(() => {
+    es.onmessage!({ data: JSON.stringify(config) } as MessageEvent<string>)
+  })
+  await screen.findByText('Bot Scanner')
+  return utils
+}
+
+describe('BotScannerTab — loading & status', () => {
+  it('shows a loading state before the SSE config arrives', () => {
+    vi.stubGlobal('fetch', defaultFetch())
+    render(
+      <MemoryRouter>
+        <BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" />
+      </MemoryRouter>
+    )
+    expect(screen.getByText('Loading...')).toBeInTheDocument()
+  })
+
+  it('shows Stopped when disabled and Running when enabled', async () => {
+    await renderTab(defaultConfig({ enabled: false }))
+    expect(screen.getByText('Stopped')).toBeInTheDocument()
+
+    MockEventSource.instances[MockEventSource.instances.length - 1].onmessage!({
+      data: JSON.stringify(defaultConfig({ enabled: true })),
+    } as MessageEvent<string>)
+    expect(await screen.findByText('Running')).toBeInTheDocument()
+  })
+
+  it('shows the quick start guide by default and dismisses it to localStorage', async () => {
+    await renderTab(defaultConfig())
+    expect(screen.getByText('Quick start')).toBeInTheDocument()
+    await userEvent.click(screen.getByText('Dismiss'))
+    expect(screen.queryByText('Quick start')).not.toBeInTheDocument()
+    expect(localStorage.getItem('botScanner.guideSeen')).toBe('1')
+  })
+
+  it('keeps the guide dismissed on remount once seen', async () => {
+    localStorage.setItem('botScanner.guideSeen', '1')
+    await renderTab(defaultConfig())
+    expect(screen.queryByText('Quick start')).not.toBeInTheDocument()
+    expect(screen.getByText('? Quick start guide')).toBeInTheDocument()
+  })
+})
+
+describe('BotScannerTab — enable toggle', () => {
+  it('toggles automatic scanning via the enable switch', async () => {
+    const fetchMock = defaultFetch({ 'POST /api/scanner/config': () => jsonResponse({}) })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig({ enabled: false })) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.click(screen.getByText('Automatic scanning').closest('div.flex')!.querySelector('button')!)
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => url === '/api/scanner/config')
+      expect(call).toBeDefined()
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ enabled: true })
+    })
+  })
+})
+
+describe('BotScannerTab — threshold toggles', () => {
+  it('toggles the silence/limit switch', async () => {
+    await renderTab(defaultConfig())
+    const label = screen.getByText('Silence/limit')
+    expect(label).toHaveClass('text-orange-600')
+    await userEvent.click(label.previousElementSibling as HTMLElement)
+    expect(label).toHaveClass('text-gray-400')
+  })
+
+  it('shows a warning modal before enabling suspend', async () => {
+    await renderTab(defaultConfig())
+    const label = screen.getByText('Suspend', { selector: 'label' })
+    await userEvent.click(label.previousElementSibling as HTMLElement)
+    expect(screen.getByText('Enable account suspension?')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Enable suspend' }))
+    expect(screen.queryByText('Enable account suspension?')).not.toBeInTheDocument()
+    expect(screen.getByText('Suspend', { selector: 'label' })).toHaveClass('text-red-600')
+  })
+
+  it('cancels the suspend warning without enabling it', async () => {
+    await renderTab(defaultConfig())
+    const label = screen.getByText('Suspend', { selector: 'label' })
+    await userEvent.click(label.previousElementSibling as HTMLElement)
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByText('Enable account suspension?')).not.toBeInTheDocument()
+    expect(screen.getByText('Suspend', { selector: 'label' })).toHaveClass('text-gray-400')
+  })
+})
+
+describe('BotScannerTab — save settings', () => {
+  it('disables Save settings when there are no unsaved changes', async () => {
+    await renderTab(defaultConfig())
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+    expect(screen.getByText('Nothing to save - no changes made')).toBeInTheDocument()
+  })
+
+  it('enables Save settings after a change and saves via the API', async () => {
+    const fetchMock = defaultFetch({ 'POST /api/scanner/config': () => jsonResponse({}) })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    const label = screen.getByText('Freeze', { selector: 'label' })
+    await userEvent.click(label.previousElementSibling as HTMLElement)
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/scanner/config' && (init as RequestInit)?.method === 'POST')
+      expect(call).toBeDefined()
+    })
+  })
+})
+
+describe('BotScannerTab — run now / dry run', () => {
+  it('runs a scan and disables Run now while scanning', async () => {
+    let resolveRun!: (v: unknown) => void
+    const fetchMock = defaultFetch({
+      'POST /api/scanner/run': () => new Promise((resolve) => { resolveRun = resolve }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.click(screen.getByRole('button', { name: '▶ Run now' }))
+    expect(screen.getByRole('button', { name: '⏳ Scanning…' })).toBeDisabled()
+
+    resolveRun(jsonResponse({ checked: 5, actioned: 1, dry_run: false, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0 } satisfies ScanRunResult))
+    await waitFor(() => expect(screen.getByRole('button', { name: '▶ Run now' })).toBeEnabled())
+  })
+
+  it('shows a run error banner and clears it', async () => {
+    const fetchMock = defaultFetch({ 'POST /api/scanner/run': () => jsonResponse({ error: 'rate limited' }, false) })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.click(screen.getByRole('button', { name: '▶ Run now' }))
+    expect(await screen.findByText('rate limited')).toBeInTheDocument()
+    await userEvent.click(screen.getByText('✕'))
+    expect(screen.queryByText('rate limited')).not.toBeInTheDocument()
+  })
+
+  it('runs a dry run and shows the result panel', async () => {
+    const fetchMock = defaultFetch({
+      'POST /api/scanner/run?dry_run=true': () => jsonResponse({
+        checked: 3, actioned: 0, dry_run: true, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0,
+      } satisfies ScanRunResult),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run all' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/scanner/run?dry_run=true', expect.objectContaining({ method: 'POST' })))
+  })
+
+  it('disables the handles dry run button until handles are entered', async () => {
+    await renderTab(defaultConfig())
+    expect(screen.getByRole('button', { name: '🧪 Dry run handles' })).toBeDisabled()
+    await userEvent.type(screen.getByPlaceholderText(/alice, bob/), 'alice')
+    expect(screen.getByRole('button', { name: '🧪 Dry run handles' })).toBeEnabled()
+  })
+})
+
+describe('BotScannerTab — action messages', () => {
+  it('expands the action messages section', async () => {
+    await renderTab(defaultConfig())
+    expect(screen.queryByText(/Edit the text to customize/)).not.toBeInTheDocument()
+    await userEvent.click(screen.getByText('Action messages'))
+    expect(screen.getByText(/Edit the text to customize/)).toBeInTheDocument()
+  })
+})
+
+describe('BotScannerTab — scan alerts', () => {
+  it('shows and clears the last run error banner', async () => {
+    const fetchMock = defaultFetch({ 'POST /api/scanner/clear-alerts': () => jsonResponse({}) })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig({ last_run_error: 'boom' })) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+    expect(screen.getByText('boom')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByText('✕ Clear'))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/scanner/clear-alerts', expect.objectContaining({ method: 'POST' })))
+  })
+})
+
+describe('BotScannerTab — share settings', () => {
+  it('shows a view link once the public profile toggle is on', async () => {
+    await renderTab(defaultConfig({ public_scanner_profile: true }))
+    const link = screen.getByRole('link', { name: 'view →' })
+    expect(link).toHaveAttribute('href', '/scanner/mastodon.example')
+  })
+
+  it('hides the view link when the public profile toggle is off', async () => {
+    await renderTab(defaultConfig({ public_scanner_profile: false }))
+    expect(screen.queryByRole('link', { name: 'view →' })).not.toBeInTheDocument()
+  })
+})
+
+describe('BotScannerTab — rate limit banner', () => {
+  it('shows the paused banner while rate_limited_until is in the future', async () => {
+    await renderTab(defaultConfig({ rate_limited_until: new Date(Date.now() + 60 * 60 * 1000).toISOString() }))
+    expect(screen.getByText('Scanner paused — rate limit')).toBeInTheDocument()
+  })
+
+  it('does not show the paused banner once rate_limited_until is in the past', async () => {
+    await renderTab(defaultConfig({ rate_limited_until: new Date(Date.now() - 60 * 1000).toISOString() }))
+    expect(screen.queryByText('Scanner paused — rate limit')).not.toBeInTheDocument()
+  })
+
+  it('suppresses the scanner-error alert while rate limited (the rate-limit banner speaks for it)', async () => {
+    await renderTab(defaultConfig({ last_run_error: 'boom', rate_limited_until: new Date(Date.now() + 60 * 60 * 1000).toISOString() }))
+    expect(screen.queryByText(/Scanner error:/)).not.toBeInTheDocument()
+  })
+})
+
+describe('BotScannerTab — scan alerts (service errors & warnings)', () => {
+  it('lists service errors and warnings from the last run', async () => {
+    await renderTab(defaultConfig({
+      last_run_service_errors: ['IPQS unreachable'],
+      last_run_warnings: ['Scan truncated at 500 accounts'],
+    }))
+    expect(screen.getByText('IPQS unreachable')).toBeInTheDocument()
+    expect(screen.getByText('Scan truncated at 500 accounts')).toBeInTheDocument()
+  })
+
+  it('does not render the alerts panel when there are no errors or warnings', async () => {
+    await renderTab(defaultConfig())
+    expect(screen.queryByText('✕ Clear')).not.toBeInTheDocument()
+  })
+})
+
+describe('BotScannerTab — orphan token banner', () => {
+  it('shows the orphan token banner when stale tokens exist and clears them via the API', async () => {
+    const fetchMock = defaultFetch({ 'POST /api/scanner/clear-orphan-tokens': () => jsonResponse({}) })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({
+        data: JSON.stringify(defaultConfig({ orphan_token_count: 2, ephemeral_token_mode: true })),
+      } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    expect(screen.getByText('2 stored tokens from prior sessions detected')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/scanner/clear-orphan-tokens', expect.objectContaining({ method: 'POST' })))
+  })
+
+  it('renders no banner when orphan_token_count is 0', async () => {
+    await renderTab(defaultConfig({ orphan_token_count: 0 }))
+    expect(screen.queryByText(/stored token.* from prior sessions detected/)).not.toBeInTheDocument()
+  })
+})
+
+describe('BotScannerTab — ephemeral token mode', () => {
+  it('disables the automatic-scanning toggle with an explanatory title', async () => {
+    await renderTab(defaultConfig({ ephemeral_token_mode: true }))
+    const toggle = screen.getByText('Automatic scanning').closest('div.flex')!.querySelector('button')!
+    expect(toggle).toBeDisabled()
+    expect(toggle).toHaveAttribute('title', 'Disabled in ephemeral mode — see below')
+  })
+})
+
+describe('BotScannerTab — dry run handles', () => {
+  it('submits the entered handles to /api/scanner/run-handles and shows the result', async () => {
+    const fetchMock = defaultFetch({
+      'POST /api/scanner/run-handles': () => jsonResponse({
+        checked: 1, actioned: 0, dry_run: true, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0,
+      } satisfies ScanRunResult),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.type(screen.getByPlaceholderText(/alice, bob/), 'alice, bob')
+    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run handles' }))
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => url === '/api/scanner/run-handles')
+      expect(call).toBeDefined()
+      expect(JSON.parse((call![1] as RequestInit).body as string).handles).toEqual(['alice', 'bob'])
+    })
+  })
+})

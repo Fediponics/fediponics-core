@@ -8,11 +8,10 @@ const COLOR_INT: Record<RenderedMessage['color'], number> = {
   gray:   0x6b7280,
 }
 
-// Discord renders markdown in embed titles and field values: `[text](url)` →
-// link, `**x**` → bold, `` `x` `` → code, etc. Escape the formatting sentinels
-// so a hostile username can't synthesise links or inject style. `allowed_mentions`
-// further neutralises `@everyone` / `@here` / `<@id>` mentions at the payload
-// level. https://discord.com/developers/docs/resources/channel#allowed-mentions-object
+// Discord renders markdown in embed fields, so escape the sentinels
+// (`[text](url)`, `**x**`, `` `x` ``) or a hostile username could
+// synthesise links or inject style. `allowed_mentions` further
+// neutralises @everyone/@here/<@id> at the payload level.
 function discordEscape(s: string): string {
   return s.replace(/([\\*_`~|>[\]()])/g, '\\$1')
 }

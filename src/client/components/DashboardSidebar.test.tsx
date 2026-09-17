@@ -1,0 +1,183 @@
+// @vitest-environment jsdom
+import type { ComponentProps } from 'react'
+import { describe, it, expect, vi } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import DashboardSidebar from './DashboardSidebar.tsx'
+import type { AuthStatus } from '../auth-types.ts'
+import type { DashboardTabDef } from '../lib/appTabs.tsx'
+
+function auth(overrides: Partial<AuthStatus> = {}): AuthStatus {
+  return { authenticated: true, instance_url: 'https://mastodon.example', username: 'alice', scope: 'read', app_role: 'user', ...overrides }
+}
+
+function tab(id: string, label = id, icon = '🔧', parentId?: string): DashboardTabDef {
+  return { id, label, icon, ...(parentId ? { parentId } : {}) }
+}
+
+const settingsTab = tab('settings', 'Settings', '⚙️')
+
+function renderSidebar(props: Partial<ComponentProps<typeof DashboardSidebar>> = {}) {
+  return render(
+    <MemoryRouter>
+      <DashboardSidebar
+        auth={auth()}
+        activeTab="bot_scanner"
+        scannerStatus={null}
+        rateLimits={null}
+        iftasPendingCount={0}
+        instanceTabs={[tab('bot_scanner', 'Bot Scanner', '🤖')]}
+        settingsTab={settingsTab}
+        footerTabs={[]}
+        appTabs={[]}
+        showAdmin={false}
+        onLogout={vi.fn()}
+        onSelectTab={vi.fn()}
+        isCurrentAuthedHost={true}
+        navOpen={false}
+        onCloseNav={vi.fn()}
+        {...props}
+      />
+    </MemoryRouter>
+  )
+}
+
+describe('DashboardSidebar — instance tabs', () => {
+  it('renders instance tabs and highlights the active one', () => {
+    renderSidebar({ instanceTabs: [tab('bot_scanner', 'Bot Scanner', '🤖'), tab('reports', 'Reports', '🚩')] })
+    expect(screen.getByText('Bot Scanner').closest('button')).toHaveClass('bg-indigo-50/90')
+    expect(screen.getByText('Reports').closest('button')).not.toHaveClass('bg-indigo-50/90')
+  })
+
+  it('calls onSelectTab when a tab is clicked', async () => {
+    const onSelectTab = vi.fn()
+    renderSidebar({ instanceTabs: [tab('reports', 'Reports', '🚩')], onSelectTab })
+    await userEvent.click(screen.getByText('Reports'))
+    expect(onSelectTab).toHaveBeenCalledWith('reports')
+  })
+
+  it('shows the scanner status dot on the bot_scanner tab', () => {
+    renderSidebar({
+      instanceTabs: [tab('bot_scanner', 'Bot Scanner', '🤖')],
+      scannerStatus: { enabled: true, is_scanning: false },
+    })
+    const dot = screen.getByText('Bot Scanner').closest('button')!.querySelector('.bg-green-500')
+    expect(dot).toBeInTheDocument()
+  })
+
+  it('shows a red dot on the federation tab when IFTAS has pending review items', () => {
+    renderSidebar({
+      instanceTabs: [tab('federation', 'Federation', '🔗')],
+      iftasPendingCount: 3,
+    })
+    const dot = screen.getByText('Federation').closest('button')!.querySelector('.bg-red-500')
+    expect(dot).toBeInTheDocument()
+  })
+
+  it('hides the federation red dot when there is nothing pending', () => {
+    renderSidebar({
+      instanceTabs: [tab('federation', 'Federation', '🔗')],
+      iftasPendingCount: 0,
+    })
+    const dot = screen.getByText('Federation').closest('button')!.querySelector('.bg-red-500')
+    expect(dot).not.toBeInTheDocument()
+  })
+
+  it('hides a tab with a parentId when neither it nor its parent is active', () => {
+    renderSidebar({
+      activeTab: 'reports',
+      instanceTabs: [
+        tab('onboarding', 'Onboarding', '👋'),
+        tab('onboarding_activity', 'Onboarding Activity', '📬', 'onboarding'),
+        tab('reports', 'Reports', '🚩'),
+      ],
+    })
+    expect(screen.queryByText('Onboarding Activity')).not.toBeInTheDocument()
+    expect(screen.getByText('Onboarding')).toBeInTheDocument()
+  })
+
+  it('shows a tab with a parentId when its parent is the active tab', () => {
+    renderSidebar({
+      activeTab: 'onboarding',
+      instanceTabs: [
+        tab('onboarding', 'Onboarding', '👋'),
+        tab('onboarding_activity', 'Onboarding Activity', '📬', 'onboarding'),
+      ],
+    })
+    expect(screen.getByText('Onboarding Activity')).toBeInTheDocument()
+  })
+
+  it('shows a tab with a parentId when it is itself the active tab (doesn\'t vanish once selected)', () => {
+    renderSidebar({
+      activeTab: 'onboarding_activity',
+      instanceTabs: [
+        tab('onboarding', 'Onboarding', '👋'),
+        tab('onboarding_activity', 'Onboarding Activity', '📬', 'onboarding'),
+      ],
+    })
+    expect(screen.getByText('Onboarding Activity').closest('button')).toHaveClass('bg-indigo-50/90')
+  })
+})
+
+describe('DashboardSidebar — appeals link', () => {
+  it('links to the instance appeals page', () => {
+    renderSidebar()
+    expect(screen.getByText(/Appeals/)).toHaveAttribute('href', 'https://mastodon.example/admin/disputes/appeals')
+  })
+})
+
+describe('DashboardSidebar — admin flyout', () => {
+  it('hides the Admin button when showAdmin is false', () => {
+    renderSidebar({ showAdmin: false })
+    expect(screen.queryByText('Admin')).not.toBeInTheDocument()
+  })
+
+  it('shows the Admin button and opens the flyout with app tabs', async () => {
+    renderSidebar({ showAdmin: true, appTabs: [tab('app_settings', 'App Settings', '🛠️')] })
+    await userEvent.click(screen.getByText('Admin'))
+    expect(await screen.findByText('App Settings')).toBeInTheDocument()
+  })
+
+  it('selects an app tab from the flyout', async () => {
+    const onSelectTab = vi.fn()
+    renderSidebar({ showAdmin: true, appTabs: [tab('app_settings', 'App Settings', '🛠️')], onSelectTab })
+    await userEvent.click(screen.getByText('Admin'))
+    await userEvent.click(await screen.findByText('App Settings'))
+    expect(onSelectTab).toHaveBeenCalledWith('app_settings')
+  })
+})
+
+describe('DashboardSidebar — footer & rate limits', () => {
+  it('renders footer tabs and the settings tab', () => {
+    renderSidebar({ footerTabs: [tab('help', 'Help', '❓')] })
+    expect(screen.getByText('Help')).toBeInTheDocument()
+    expect(screen.getByText('Settings')).toBeInTheDocument()
+  })
+
+  it('shows a rate limit meter when rateLimits is provided', () => {
+    renderSidebar({ rateLimits: { limit: 300, remaining: 250, reset: new Date(Date.now() + 60_000).toISOString() } })
+    expect(screen.getByText(/50\/300/)).toBeInTheDocument()
+  })
+
+  it('hides the rate limit meter when rateLimits is null', () => {
+    renderSidebar({ rateLimits: null })
+    expect(screen.queryByText(/\/300/)).not.toBeInTheDocument()
+  })
+})
+
+describe('DashboardSidebar — mobile nav overlay', () => {
+  it('shows the overlay and closes on click when navOpen is true', async () => {
+    const onCloseNav = vi.fn()
+    const { container } = renderSidebar({ navOpen: true, onCloseNav })
+    const overlay = container.querySelector('.bg-black\\/20')
+    expect(overlay).toBeInTheDocument()
+    await userEvent.click(overlay!)
+    expect(onCloseNav).toHaveBeenCalled()
+  })
+
+  it('hides the overlay when the host is not currently authed', () => {
+    const { container } = renderSidebar({ navOpen: true, isCurrentAuthedHost: false })
+    expect(container.querySelector('.bg-black\\/20')).not.toBeInTheDocument()
+  })
+})

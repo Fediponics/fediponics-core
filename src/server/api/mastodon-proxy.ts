@@ -17,12 +17,12 @@ class ElevationRequiredError extends Error {
 
 // Pick the most specific scope a given Mastodon API path requires. Covers
 // exactly the write paths mastodon-guards.ts allowlists:
-//   /api/v1/statuses[/...]         → write:statuses
-//   /api/v1/admin/...              → admin:write
+//   /api/v1/statuses[/...]  → write:statuses
+//   /api/v1/admin/...       → admin:write
 // Returns null for anything else — assertAllowedMastodonMutation already
-// rejects unlisted paths before this is called, but if a future allowlist
-// addition lands without a corresponding entry here, the caller throws
-// ForbiddenMastodonActionError to fail closed rather than guess a scope.
+// rejects unlisted paths, but if a future allowlist addition lands without
+// an entry here, the caller throws ForbiddenMastodonActionError to fail
+// closed rather than guess a scope.
 function neededScopeForPath(path: string): string | null {
   if (path === '/api/v1/statuses' || path.startsWith('/api/v1/statuses/')) return 'write:statuses'
   if (path.startsWith('/api/v1/admin/')) return 'admin:write'
@@ -40,9 +40,9 @@ interface RateLimitInfo {
 }
 
 const RATE_LIMIT_STORE_MAX = 1000
-export const rateLimitStore = new Map<number, RateLimitInfo>()
+export const rateLimitStore = new Map<string, RateLimitInfo>()
 
-function setRateLimit(tokenId: number, info: RateLimitInfo): void {
+function setRateLimit(tokenId: string, info: RateLimitInfo): void {
   if (rateLimitStore.size >= RATE_LIMIT_STORE_MAX && !rateLimitStore.has(tokenId)) {
     const oldest = rateLimitStore.keys().next().value
     if (oldest !== undefined) rateLimitStore.delete(oldest)
@@ -58,7 +58,21 @@ class MastodonRateLimitError extends Error {
   }
 }
 
-function captureRateLimits(fetchRes: { headers: { get(name: string): string | null } }, tokenId: number): void {
+// Carries Mastodon's own response status through to our client response.
+// Without this, every non-ok Mastodon reply — including a plain 403 from a
+// moderator-scoped token hitting an admin-only endpoint — collapsed into our
+// generic 502 in handle() below. That 502 then got rewritten into a Cloudflare
+// edge error page (raw HTML) rather than our JSON body, so instead of a clean
+// "you don't have permission" message the UI showed a dumped error page.
+class MastodonApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+function captureRateLimits(fetchRes: { headers: { get(name: string): string | null } }, tokenId: string): void {
   const limit = fetchRes.headers.get('x-ratelimit-limit')
   const remaining = fetchRes.headers.get('x-ratelimit-remaining')
   const reset = fetchRes.headers.get('x-ratelimit-reset')
@@ -69,6 +83,18 @@ function captureRateLimits(fetchRes: { headers: { get(name: string): string | nu
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
 type FetchResponse = Awaited<ReturnType<typeof instanceFetch>>
+
+// Mastodon error bodies are typically `{ "error": "Validation failed: Ip has
+// already been taken" }`. Pull that out so callers see the real reason
+// (e.g. a duplicate IP block) instead of just a bare status code.
+function extractMastodonErrorDetail(text: string): string | null {
+  try {
+    const parsed = JSON.parse(text)
+    return typeof parsed?.error === 'string' ? parsed.error : null
+  } catch {
+    return null
+  }
+}
 
 async function mastodonRequest(
   session: ActiveSession,
@@ -119,7 +145,8 @@ async function mastodonRequest(
   if (!res.ok) {
     const text = await res.text()
     console.error(`Mastodon API error ${res.status} at ${method} ${path}: ${text}`)
-    throw new Error(`Mastodon API error ${res.status}`)
+    const detail = extractMastodonErrorDetail(text)
+    throw new MastodonApiError(res.status, detail ? `Mastodon API error ${res.status}: ${detail}` : `Mastodon API error ${res.status}`)
   }
 
   return res
@@ -203,6 +230,10 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
         res.status(429).json({ error: 'Rate limited by Mastodon — try again later', reset: err.reset })
         return
       }
+      if (err instanceof MastodonApiError) {
+        res.status(err.status).json({ error: err.message })
+        return
+      }
       const msg = err instanceof Error ? err.message : 'Unknown error'
       res.status(502).json({ error: msg })
     }
@@ -256,7 +287,7 @@ router.post(
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/action`, { type, ...rest })
     const dbAction = ACCOUNT_ACTION_MAP[type]
     if (dbAction) {
-      recordScannerAction({
+      await recordScannerAction({
         instanceId: session.instance.id,
         accountId,
         action: dbAction,
@@ -276,7 +307,7 @@ router.post(
     const session = req.session!
     const accountId = safeId(req.params.id)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/approve`, {})
-    recordScannerAction({
+    await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'approved',
@@ -295,7 +326,7 @@ router.post(
     const session = req.session!
     const accountId = safeId(req.params.id)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/reject`, {})
-    recordScannerAction({
+    await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'rejected',
@@ -316,7 +347,7 @@ router.post(
     const session = req.session!
     const accountId = safeId(req.params.id)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsuspend`, {})
-    recordScannerAction({
+    await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'unsuspended',
@@ -335,7 +366,7 @@ router.post(
     const session = req.session!
     const accountId = safeId(req.params.id)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsilence`, {})
-    recordScannerAction({
+    await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'unsilenced',

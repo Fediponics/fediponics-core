@@ -1,26 +1,22 @@
-// ─── Audience for this router ────────────────────────────────────────────────
-// External, stateless callers (cron jobs, CI, third-party bots) that supply
-// a Mastodon admin token per request via the Authorization header. This is
-// NOT mounted under /api and does NOT go through the session/CSRF layer —
-// the Mastodon admin token itself is the auth. Configuration still lives in
+// ─── Audience: external, stateless callers (cron, CI, bots) supplying a
+// Mastodon admin token per request via Authorization. Not mounted under
+// /api, no session/CSRF — the token is the auth. Config still lives in
 // the session-bound /api/scanner UI; this endpoint only triggers scans.
-// ────────────────────────────────────────────────────────────────────────────
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
 import { getInstanceIdByHostname, getOrCreateScannerConfig, countOrphanTokensForInstance } from './db/index.js'
 import { runScan, getScannerState, type RunScanOptions } from './scanner.js'
 import { MASTODON_TIMEOUT_MS } from './scanner-constants.js'
 import { recordRateLimitFromResponse } from './scanner-mastodon.js'
-import { assertPublicHostname, isPrivateHost, SsrfBlockedError } from './ssrf.js'
+import { assertPublicHostname, instanceFetch, isPrivateHost, SsrfBlockedError } from './ssrf.js'
 
-// Per-instance rate limit: 1 request per minute. Keyed by instance_id resolved
-// AFTER token verification — the global IP limiter in index.ts absorbs noise
-// from callers without a valid token.
+// Per-instance rate limit: 1/minute, keyed by instance_id resolved AFTER
+// token verification — the global IP limiter absorbs unverified noise.
 const RATE_LIMIT_WINDOW_MS = 60_000
 const RATE_LIMIT_MAP_MAX = 10_000
-const lastCallByInstance = new Map<number, number>()
+const lastCallByInstance = new Map<string, number>()
 
-function checkInstanceRateLimit(instanceId: number): number | null {
+function checkInstanceRateLimit(instanceId: string): number | null {
   const last = lastCallByInstance.get(instanceId)
   if (last && Date.now() - last < RATE_LIMIT_WINDOW_MS) {
     return Math.ceil((RATE_LIMIT_WINDOW_MS - (Date.now() - last)) / 1000)
@@ -28,12 +24,9 @@ function checkInstanceRateLimit(instanceId: number): number | null {
   return null
 }
 
-function noteInstanceCall(instanceId: number): void {
-  // Bound memory growth at RATE_LIMIT_MAP_MAX entries. First try a lazy sweep
-  // of entries older than 2× the window (their cooldowns long since expired).
-  // If that frees nothing — every entry is fresh, which would only happen
-  // under pathological traffic across thousands of instances — fall back to
-  // dropping the least-recently-touched entry so the cap stays hard.
+function noteInstanceCall(instanceId: string): void {
+  // Bound memory: lazy-sweep entries older than 2x the window first; if
+  // that frees nothing, drop the least-recently-touched entry.
   if (lastCallByInstance.size >= RATE_LIMIT_MAP_MAX && !lastCallByInstance.has(instanceId)) {
     const cutoff = Date.now() - RATE_LIMIT_WINDOW_MS * 2
     for (const [k, v] of lastCallByInstance) if (v < cutoff) lastCallByInstance.delete(k)
@@ -42,27 +35,22 @@ function noteInstanceCall(instanceId: number): void {
       if (oldest !== undefined) lastCallByInstance.delete(oldest)
     }
   }
-  // delete-then-set so updates move the entry to the end of insertion order —
-  // Map.keys() iterates in insertion order, so this turns the eviction above
-  // into proper LRU (least-recently-touched), not least-recently-INSERTED.
-  // Without this, a high-traffic instance inserted first would stay "oldest"
-  // forever and be the first to get evicted while colder entries survive.
+  // delete-then-set moves the entry to the end of insertion order,
+  // turning the eviction above into proper LRU instead of FIFO.
   lastCallByInstance.delete(instanceId)
   lastCallByInstance.set(instanceId, Date.now())
 }
 
-// Test-only exports — vitest clears the map between cases and exercises the
-// check/note pair directly. Keeping these out of the default-export router
-// surface so they don't leak into production callers.
+// Test-only: vitest clears the map between cases and exercises check/note
+// directly, kept off the default-export router surface.
 export const __testing = {
   reset(): void { lastCallByInstance.clear() },
   check: checkInstanceRateLimit,
   note: noteInstanceCall,
 }
 
-// Normalises the X-Mastodon-Instance header into the canonical `https://host`
-// form we use as a DB key. Rejects http:// and malformed URLs. Returns null
-// on invalid input so the caller can emit a 400.
+// Normalises X-Mastodon-Instance into the canonical `https://host` DB
+// key. Rejects http:// and malformed URLs, returning null for a 400.
 export function normalizeInstanceUrl(raw: string | undefined | null): string | null {
   if (!raw || typeof raw !== 'string') return null
   let url: URL
@@ -76,25 +64,17 @@ export type VerifyResult =
   | { ok: true; username: string; scope: string }
   | { ok: false; status: number; error: string }
 
-// Verifies the supplied token against the supplied instance and confirms the
-// holder has admin/moderator permissions AND the token grants admin:read.
-//   - verify_credentials → 401 means the token itself is invalid
-//   - role.permissions === 0 means the user has no admin role on the instance
-//   - admin/accounts probe → 403 means the token's OAuth grant lacks admin:read
-// All three failures are distinct: a token can be valid (verify ok) yet the
-// user lost admin (perms 0), or the user is admin but their token was issued
-// without admin:read.
-//
-// `scope` in the return value is left blank for now — verify_credentials does
-// not include the granted scopes in its response, and we don't need the exact
-// list until step 3 (welcome-post write:statuses skip), at which point we'll
-// either probe /api/v1/statuses or hit /oauth/token/info.
+// Verifies the token and confirms admin/moderator role AND admin:read:
+//   - verify_credentials → 401: token itself invalid
+//   - role.permissions === 0 → no admin role on the instance
+//   - admin/accounts probe → 403: grant lacks admin:read
+// `scope` is left blank — not needed until a future write:statuses skip.
 export async function verifyToken(
   instanceUrl: string,
   token: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof instanceFetch = instanceFetch,
 ): Promise<VerifyResult> {
-  let verifyRes: globalThis.Response
+  let verifyRes: Awaited<ReturnType<typeof instanceFetch>>
   try {
     verifyRes = await fetchImpl(`${instanceUrl}/api/v1/accounts/verify_credentials`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -111,7 +91,7 @@ export async function verifyToken(
   try { perms = BigInt(account.role?.permissions ?? '0') } catch { perms = 0n }
   if (perms === 0n) return { ok: false, status: 403, error: 'Token holder is not an admin or moderator on this instance' }
 
-  let probeRes: globalThis.Response
+  let probeRes: Awaited<ReturnType<typeof instanceFetch>>
   try {
     probeRes = await fetchImpl(`${instanceUrl}/api/v1/admin/accounts?limit=1`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -202,13 +182,12 @@ router.post('/run', async (req: Request, res: Response) => {
   const dryRun = (req.body as { dry_run?: unknown })?.dry_run === true
   const options: RunScanOptions = {
     tokenOverride: { access_token: accessToken, scope: verify.scope },
+    trigger: 'api',
   }
 
-  // Orphan-token check is informational only — never block the scan on it.
-  // When ephemeral mode is on, the user expects no stored credentials to
-  // linger. Sessions that expire without an explicit logout leave the token
-  // row behind; we surface that here so the caller (and their cron) can see
-  // the leak the next time they hit the API.
+  // Orphan-token check is informational only — never blocks the scan. In
+  // ephemeral mode, a session expiring without logout leaves the token
+  // row behind; surfaced here so the caller sees the leak.
   const orphanWarnings: string[] = []
   const scannerConfig = getOrCreateScannerConfig(instance.id)
   if (scannerConfig.ephemeral_token_mode) {
@@ -232,13 +211,10 @@ router.post('/run', async (req: Request, res: Response) => {
       warnings: [...(result.warnings ?? []), ...orphanWarnings],
     })
   } catch (err) {
-    // runScan catches its own errors and returns `empty` — anything reaching
-    // here is unexpected. Don't echo the error message in case it contains
-    // anything sensitive; capture to Sentry explicitly because we handle the
-    // response in-place, so the global error handler in index.ts never sees it.
-    // Scrub the caller's bearer token from the local log in the unlikely case
-    // a downstream error message echoed it — Sentry's beforeSend already
-    // handles event request bodies/headers, but plain console output is on us.
+    // runScan catches its own errors — anything reaching here is
+    // unexpected. Don't echo the message (may be sensitive); capture to
+    // Sentry explicitly since the global handler never sees it. Scrub the
+    // bearer token from the log too, in case it got echoed.
     const rawMsg = err instanceof Error ? err.message : String(err)
     const safeMsg = rawMsg.split(accessToken).join('[Filtered]')
     console.error(`[bot-scanner] runScan threw unexpectedly: ${safeMsg}`)

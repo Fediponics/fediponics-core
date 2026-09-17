@@ -1,0 +1,68 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import SignalBreakdownPanel from './SignalBreakdownPanel.tsx'
+
+afterEach(() => vi.unstubAllGlobals())
+
+function jsonResponse(body: unknown, ok = true) {
+  return { ok, json: async () => body }
+}
+
+function counts(overrides: Partial<{ counts: { reason: string; count: number }[]; debug: { total_actioned: number; has_signals: number } }> = {}) {
+  return {
+    counts: [{ reason: 'Known bot pattern', count: 8 }, { reason: 'Suspicious bio', count: 2 }],
+    debug: { total_actioned: 10, has_signals: 10 },
+    ...overrides,
+  }
+}
+
+describe('SignalBreakdownPanel', () => {
+  it('shows a loading state before data resolves', () => {
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(new Promise(() => {})))
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    expect(screen.getByText('Loading…')).toBeInTheDocument()
+  })
+
+  it('renders reasons with their percentage of actioned accounts', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(counts())))
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    expect(await screen.findByText('Known bot pattern')).toBeInTheDocument()
+    expect(screen.getByText('80.00%')).toBeInTheDocument()
+    expect(screen.getByText('Suspicious bio')).toBeInTheDocument()
+    expect(screen.getByText('20.00%')).toBeInTheDocument()
+    expect(screen.getByText('% of 10 actioned accounts')).toBeInTheDocument()
+  })
+
+  it('shows a debug line when there is no data yet', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(counts({ counts: [], debug: { total_actioned: 0, has_signals: 0 } }))))
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    expect(await screen.findByText('No data yet.')).toBeInTheDocument()
+    expect(screen.getByText('debug: 0 actioned, 0 with signals')).toBeInTheDocument()
+  })
+
+  it('includes instance_id in the query string when provided', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(counts()))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" instanceId={'42'} />)
+    await screen.findByText('Known bot pattern')
+    const [url] = fetchMock.mock.calls[0]
+    expect(url).toContain('instance_id=42')
+  })
+
+  it('refetches with year-only params when switching to the Year view', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(counts()))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    await screen.findByText('Known bot pattern')
+
+    await userEvent.click(screen.getByText('year'))
+    await waitFor(() => {
+      const calls = fetchMock.mock.calls
+      const lastCall = calls[calls.length - 1][0] as string
+      expect(lastCall).toContain('year=')
+      expect(lastCall).not.toContain('month=')
+    })
+  })
+})

@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { sanitizeHtml, hasRenderableContent } from '../lib/sanitize.ts'
+import { countryFlag } from '../lib/countryFlag.ts'
+import { formatDate, formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import type { ScannerActionEntry } from '../../shared/scanner-action-types.ts'
-import type { AccountScanResult } from './scanner/types.ts'
-import { ScoreBadge } from './scanner/Badges.tsx'
+import type { AccountScanResult, ScanRunResult } from './scanner/types.ts'
+import { ActionBadge, AccountStatusBadges, ScoreBadge, SourceBadge } from './scanner/Badges.tsx'
+import { DnsDetailsPanel } from './scanner/DnsDetailsPanel.tsx'
+import { IpReputationPanel, EmailReputationPanel } from './scanner/VendorReputationPanel.tsx'
+import { ScanResultPanel } from './scanner/ScanResultPanel.tsx'
 
 interface AdminAccountDetail {
   id: string
@@ -43,13 +49,13 @@ interface AdminAccountDetail {
 function DetailRow({ label, value, blurred }: { label: string; value: string; blurred?: boolean }) {
   return (
     <div className="flex items-center gap-4 px-4 py-2.5">
-      <span className="text-xs font-medium text-gray-500 w-32 flex-shrink-0">{label}</span>
+      <span className="text-xs font-medium text-gray-500 w-32 shrink-0">{label}</span>
       <span className={`text-xs text-gray-900 flex-1 font-mono ${blurred ? 'blur-sm select-none' : ''}`}>{value}</span>
     </div>
   )
 }
 
-export default function AccountDetailTab({ accountId, instanceUrl }: { accountId: string; instanceUrl: string }) {
+export default function AccountDetailTab({ accountId, instanceUrl, appRole }: { accountId: string; instanceUrl: string; appRole: 'owner' | 'admin' | 'user' }) {
   const navigate = useNavigate()
   const demoMode = (() => { try { return localStorage.getItem('demoMode') === '1' } catch { return false } })()
   const [account, setAccount] = useState<AdminAccountDetail | null>(null)
@@ -58,6 +64,27 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
   const [actions, setActions] = useState<ScannerActionEntry[]>([])
   const [scanResult, setScanResult] = useState<AccountScanResult | null>(null)
   const [actionLoading, setActionLoading] = useState(false)
+  const [expandedActionIds, setExpandedActionIds] = useState<Set<number>>(new Set())
+  const [dryRunResult, setDryRunResult] = useState<ScanRunResult | null>(null)
+  const [dryRunScanning, setDryRunScanning] = useState(false)
+
+  function toggleActionExpanded(id: number) {
+    setExpandedActionIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const sanitizedNote = useMemo(
+    () => sanitizeHtml(account?.account.note ?? ''),
+    [account?.account.note]
+  )
+  const sanitizedFields = useMemo(
+    () => account?.account.fields.map(f => ({ ...f, sanitizedValue: sanitizeHtml(f.value) })) ?? [],
+    [account?.account.fields]
+  )
 
   const fetchAccount = useCallback(async () => {
     setLoading(true)
@@ -154,6 +181,19 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     }
   }
 
+  const runDryRun = async () => {
+    setDryRunScanning(true)
+    try {
+      const res = await apiFetch(`/api/scanner/run-account/${encodeURIComponent(accountId)}`, { method: 'POST' })
+      if (!res.ok) throw new Error(await parseApiError(res))
+      setDryRunResult(await res.json())
+    } catch (err) {
+      alert(friendlyApiError(err instanceof Error ? err.message : 'Scan failed'))
+    } finally {
+      setDryRunScanning(false)
+    }
+  }
+
   if (loading) return <div className="text-center py-12 text-gray-400">Loading account...</div>
   if (error) return <ApiErrorMessage error={error} />
   if (!account) return null
@@ -190,7 +230,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
             <img
               src={account.account.avatar}
               alt=""
-              className="w-16 h-16 rounded-full border-4 border-white bg-gray-100 flex-shrink-0"
+              className="w-16 h-16 rounded-full border-4 border-white bg-gray-100 shrink-0"
             />
             <div className="flex-1 min-w-0 pb-1">
               <div className="flex items-center gap-2 flex-wrap">
@@ -215,7 +255,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
               </div>
               <p className="text-gray-500 text-sm">{handle}</p>
             </div>
-            <div className="flex items-center gap-1 flex-shrink-0 pb-1">
+            <div className="flex items-center gap-1 shrink-0 pb-1">
               {!account.domain && !account.approved && (
                 <>
                   <button
@@ -250,21 +290,21 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
           </div>
 
           {/* Bio */}
-          {account.account.note && account.account.note.replace(/<[^>]*>/g, '').trim() && (
+          {sanitizedNote && hasRenderableContent(sanitizedNote) && (
             <div
               className="text-sm text-gray-600 mb-4 [&_a]:text-indigo-600 [&_a]:underline [&_p]:mb-1"
-              dangerouslySetInnerHTML={{ __html: account.account.note }}
+              dangerouslySetInnerHTML={{ __html: sanitizedNote }}
             />
           )}
 
           {/* Fields */}
-          {account.account.fields.length > 0 && (
+          {sanitizedFields.length > 0 && (
             <div className="divide-y divide-gray-100 border border-gray-100 rounded-lg overflow-hidden">
-              {account.account.fields.map((field, i) => (
+              {sanitizedFields.map((field, i) => (
                 <div key={i} className="flex items-start gap-4 px-3 py-2 bg-gray-50">
-                  <span className="text-xs font-medium text-gray-500 w-24 flex-shrink-0 pt-0.5">{field.name}</span>
+                  <span className="text-xs font-medium text-gray-500 w-24 shrink-0 pt-0.5">{field.name}</span>
                   <span className={`text-xs flex-1 ${field.verified_at ? 'text-green-700' : 'text-gray-900'}`}>
-                    <span dangerouslySetInnerHTML={{ __html: field.value }} />
+                    <span dangerouslySetInnerHTML={{ __html: field.sanitizedValue }} />
                     {field.verified_at && <span className="ml-1">✓</span>}
                   </span>
                 </div>
@@ -296,10 +336,10 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
         <div className="bg-white border border-gray-200 rounded-xl overflow-hidden divide-y divide-gray-100">
           <DetailRow label="Email" value={account.email} blurred={demoMode} />
           <DetailRow label="Confirmed" value={account.confirmed ? 'Yes' : 'No'} />
-          <DetailRow label="Joined" value={new Date(account.created_at).toLocaleString()} />
+          <DetailRow label="Joined" value={formatDateTime(new Date(account.created_at))} />
           <DetailRow
             label="Last post"
-            value={account.account.last_status_at ? new Date(account.account.last_status_at).toLocaleDateString() : 'Never'}
+            value={account.account.last_status_at ? formatDate(new Date(account.account.last_status_at)) : 'Never'}
           />
           {account.ip && <DetailRow label="Last IP" value={account.ip} blurred={demoMode} />}
           <DetailRow label="Account ID" value={account.id} />
@@ -316,7 +356,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
                 <span className={`text-xs font-mono text-gray-900 flex-1 ${demoMode ? 'blur-sm select-none' : ''}`}>
                   {ipEntry.ip}
                 </span>
-                <span className="text-xs text-gray-400">{new Date(ipEntry.used_at).toLocaleString()}</span>
+                <span className="text-xs text-gray-400">{formatDateTime(new Date(ipEntry.used_at))}</span>
               </div>
             ))}
           </div>
@@ -333,6 +373,30 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
         </div>
       )}
 
+      {/* Bot scanner — on-demand dry run for this account */}
+      <div className="mb-6">
+        <div className="flex items-center gap-2 mb-2">
+          <h3 className="text-sm font-semibold text-gray-700">Bot Scanner Dry Run</h3>
+          <button
+            onClick={runDryRun}
+            disabled={dryRunScanning}
+            className="px-4 py-1.5 bg-amber-50 border border-amber-200 text-amber-700 text-sm rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+          >
+            {dryRunScanning ? '⏳ Running…' : '🧪 Dry Run'}
+          </button>
+        </div>
+        {dryRunResult && (
+          <ScanResultPanel
+            lastResult={dryRunResult}
+            instanceUrl={instanceUrl}
+            appRole={appRole}
+            onDismiss={() => setDryRunResult(null)}
+            onActionTaken={() => fetchAccount()}
+            onAccountRejected={() => navigate(`/${new URL(instanceUrl).hostname}/accounts`)}
+          />
+        )}
+      </div>
+
       {/* Bot scanner reasons — from the latest scan snapshot. Only shown when
           the scanner actually fired rules on this account. */}
       {scanResult && scanResult.reasons.length > 0 && (
@@ -341,7 +405,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
             Bot Scanner Reasons
             <ScoreBadge score={scanResult.score} />
             <span className="text-xs font-normal text-gray-400">
-              scanned {new Date(scanResult.scanned_at * 1000).toLocaleString()}
+              scanned {formatDateTime(new Date(scanResult.scanned_at * 1000))}
             </span>
           </h3>
           <div className="bg-white border border-gray-200 rounded-xl p-4">
@@ -355,39 +419,89 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
       )}
 
       {/* Scanner actions */}
-      {actions.length > 0 && (
-        <div className="mb-6">
-          <h3 className="text-sm font-semibold text-gray-700 mb-2">Action Log</h3>
-          <div className="bg-white border border-gray-200 rounded-xl overflow-hidden divide-y divide-gray-100">
-            {actions.map((entry) => (
-              <div key={entry.id} className="flex items-center gap-3 px-4 py-2.5">
-                <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-                  entry.action === 'suspended' ? 'bg-red-100 text-red-700' :
-                  entry.action === 'silenced' ? 'bg-orange-100 text-orange-700' :
-                  'bg-gray-100 text-gray-600'
-                }`}>
-                  {entry.action}
-                </span>
-                <span className={`text-xs px-2 py-0.5 rounded-full ${
-                  entry.source === 'scanner' ? 'bg-indigo-50 text-indigo-500' : 'bg-gray-50 text-gray-500'
-                }`}>
-                  {entry.source === 'scanner'
-                    ? 'scanner'
-                    : entry.actor_username
-                      ? `@${entry.actor_username}`
-                      : 'admin'}
-                </span>
-                {entry.score != null && (
-                  <span className="text-xs text-gray-400">score {entry.score}</span>
-                )}
-                <span className="text-xs text-gray-400 ml-auto">
-                  {new Date(entry.actioned_at * 1000).toLocaleString()}
-                </span>
-              </div>
-            ))}
+      <div className="mb-6">
+        <h3 className="text-sm font-semibold text-gray-700 mb-2">Action Log</h3>
+        {actions.length === 0 ? (
+          <div className="bg-white border border-gray-200 rounded-xl px-4 py-6 text-center text-xs text-gray-400">
+            No actions recorded for this account yet.
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="bg-white border border-gray-200 rounded-xl overflow-hidden divide-y divide-gray-100">
+            {actions.map((entry) => {
+              const hasDetails = (entry.scan_reasons && entry.scan_reasons.length > 0)
+                || entry.scan_ip_country
+                || (entry.raw_score !== null && entry.raw_score !== entry.score)
+                || entry.action_thresholds !== null
+                || entry.dns_data !== null
+                || entry.ip_reputation_data !== null
+                || entry.email_reputation_data !== null
+                || entry.before_state !== null
+              const expanded = expandedActionIds.has(entry.id)
+              return (
+                <Fragment key={entry.id}>
+                  <div
+                    className={`flex items-center gap-3 px-4 py-2.5 transition-colors ${hasDetails ? 'cursor-pointer hover:bg-gray-50' : ''}`}
+                    onClick={() => hasDetails && toggleActionExpanded(entry.id)}
+                  >
+                    <ActionBadge action={entry.action} />
+                    <SourceBadge source={entry.source} trigger={entry.trigger} actorUsername={entry.actor_username} />
+                    {entry.score != null && <ScoreBadge score={entry.score} />}
+                    <span className="text-xs text-gray-400 ml-auto">
+                      {formatDateTime(new Date(entry.actioned_at * 1000))}
+                    </span>
+                    {hasDetails && (
+                      <span className="text-gray-400 text-xs select-none">{expanded ? '▾' : '▸'}</span>
+                    )}
+                  </div>
+                  {hasDetails && expanded && (
+                    <div className="bg-gray-50 px-4 pb-3 pt-1">
+                      <div className="flex flex-col gap-2">
+                        {(entry.scan_ip_country || (entry.raw_score !== null && entry.raw_score !== entry.score)) && (
+                          <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                            {entry.scan_ip_country && (
+                              <span className="text-xs text-gray-500">
+                                <span className="text-gray-400">ip country</span> {countryFlag(entry.scan_ip_country)} {entry.scan_ip_country}
+                              </span>
+                            )}
+                            {entry.raw_score !== null && entry.raw_score !== entry.score && (
+                              <span className="text-xs text-gray-500"><span className="text-gray-400">raw score</span> {entry.raw_score}</span>
+                            )}
+                          </div>
+                        )}
+                        {entry.before_state && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs text-gray-400">before action</span>
+                            <AccountStatusBadges status={entry.before_state} hideActive />
+                          </div>
+                        )}
+                        {entry.action_thresholds && (
+                          <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                            <span className="text-xs text-gray-500"><span className="text-gray-400">silence threshold</span> {entry.action_thresholds.silence}</span>
+                            <span className="text-xs text-gray-500"><span className="text-gray-400">freeze threshold</span> {entry.action_thresholds.freeze}</span>
+                            <span className="text-xs text-gray-500"><span className="text-gray-400">suspend threshold</span> {entry.action_thresholds.suspend}</span>
+                          </div>
+                        )}
+                        {entry.scan_reasons && entry.scan_reasons.length > 0 && (
+                          <ul className="flex flex-col gap-0.5">
+                            {entry.scan_reasons.map((reason, i) => (
+                              <li key={i} className="text-xs text-gray-500">{reason}</li>
+                            ))}
+                          </ul>
+                        )}
+                        <IpReputationPanel reputation={entry.ip_reputation_data} ip={account.ip} ips={account.ips.map((e) => e.ip)} compact />
+                        <EmailReputationPanel reputation={entry.email_reputation_data} compact />
+                        {entry.dns_data && (
+                          <DnsDetailsPanel dns={entry.dns_data} compact />
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </Fragment>
+              )
+            })}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

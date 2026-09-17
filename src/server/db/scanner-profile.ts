@@ -1,5 +1,8 @@
 import { SCANNER_CONFIG_DEFAULTS as D } from './scanner-config-defaults.js'
-import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../../shared/scanner-signal-configs.js'
+import {
+  DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
+  DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
+} from '../../shared/scanner-signal-configs.js'
 import { getOrCreateScannerConfig, type ScannerConfig } from './scanner-config.js'
 
 interface PublicDiffItem {
@@ -32,56 +35,44 @@ const PUBLIC_PROFILE_FIELDS: Array<{ key: keyof typeof D; section: string; label
   { key: 'max_account_age_days',               section: 'Actions',        label: 'Account age window (days)' },
   { key: 'interval_enabled',                   section: 'Scheduling',     label: 'Interval scanning' },
   { key: 'interval_minutes',                   section: 'Scheduling',     label: 'Scan interval (minutes)' },
-  { key: 'suspicious_tlds_enabled',            section: 'Email domain',   label: 'Suspicious email TLD' },
-  { key: 'suspicious_tlds_score',              section: 'Email domain',   label: 'Suspicious TLD score' },
-  { key: 'common_tlds_enabled',                section: 'Email domain',   label: 'Common email TLD' },
-  { key: 'common_tlds_score',                  section: 'Email domain',   label: 'Common TLD score' },
-  { key: 'subdomain_enabled',                  section: 'Email domain',   label: 'Email subdomain' },
-  { key: 'subdomain_score',                    section: 'Email domain',   label: 'Email subdomain score' },
-  { key: 'payment_domains_enabled',            section: 'Email domain',   label: 'Payment domain email' },
-  { key: 'payment_domains_score',              section: 'Email domain',   label: 'Payment domain score' },
-  { key: 'commercial_domains_enabled',         section: 'Email domain',   label: 'Commercial domain email' },
-  { key: 'commercial_domains_score',           section: 'Email domain',   label: 'Commercial domain score' },
-  { key: 'no_avatar_enabled',                  section: 'Profile flags',  label: 'No avatar' },
-  { key: 'no_avatar_score',                    section: 'Profile flags',  label: 'No avatar score' },
-  { key: 'empty_bio_enabled',                  section: 'Profile flags',  label: 'Empty bio' },
-  { key: 'empty_bio_score',                    section: 'Profile flags',  label: 'Empty bio score' },
-  { key: 'no_header_enabled',                  section: 'Profile flags',  label: 'No header image' },
-  { key: 'no_header_score',                    section: 'Profile flags',  label: 'No header image score' },
-  { key: 'no_posts_enabled',                   section: 'Profile flags',  label: 'No posts' },
-  { key: 'no_posts_score',                     section: 'Profile flags',  label: 'No posts score' },
-  { key: 'night_signup_enabled',               section: 'Profile flags',  label: 'Late night signup' },
-  { key: 'night_signup_score',                 section: 'Profile flags',  label: 'Late night signup score' },
-  { key: 'language_check_enabled',             section: 'Profile flags',  label: 'Language mismatch check' },
-  { key: 'homoglyph_matching_enabled',         section: 'Profile flags',  label: 'Homoglyph matching' },
-  { key: 'ipqs_email_honeypot_enabled',        section: 'IPQS',           label: 'Email honeypot' },
-  { key: 'ipqs_email_honeypot_score',          section: 'IPQS',           label: 'Email honeypot score' },
-  { key: 'ipqs_email_spam_trap_enabled',       section: 'IPQS',           label: 'Email spam trap' },
-  { key: 'ipqs_email_spam_trap_score',         section: 'IPQS',           label: 'Email spam trap score' },
-  { key: 'ipqs_email_disposable_enabled',      section: 'IPQS',           label: 'Disposable email' },
-  { key: 'ipqs_email_disposable_score',        section: 'IPQS',           label: 'Disposable email score' },
-  { key: 'ipqs_email_fraud_enabled',           section: 'IPQS',           label: 'Email fraud score' },
-  { key: 'ipqs_email_recent_abuse_enabled',    section: 'IPQS',           label: 'Email recent abuse' },
-  { key: 'ipqs_email_recent_abuse_score',      section: 'IPQS',           label: 'Email recent abuse score' },
-  { key: 'ipqs_email_leaked_enabled',          section: 'IPQS',           label: 'Leaked email' },
-  { key: 'ipqs_email_leaked_score',            section: 'IPQS',           label: 'Leaked email score' },
-  { key: 'ipqs_ip_bot_enabled',                section: 'IPQS',           label: 'IP bot detection' },
-  { key: 'ipqs_ip_bot_score',                  section: 'IPQS',           label: 'IP bot score' },
-  { key: 'ipqs_ip_fraud_enabled',              section: 'IPQS',           label: 'IP fraud score' },
-  { key: 'ipqs_ip_proxy_enabled',              section: 'IPQS',           label: 'IP proxy detection' },
-  { key: 'ipqs_ip_proxy_score',                section: 'IPQS',           label: 'IP proxy score' },
-  { key: 'ipqs_ip_vpn_enabled',                section: 'IPQS',           label: 'IP VPN detection' },
-  { key: 'ipqs_ip_vpn_score',                  section: 'IPQS',           label: 'IP VPN score' },
-  { key: 'ipqs_ip_recent_abuse_enabled',       section: 'IPQS',           label: 'IP recent abuse' },
-  { key: 'ipqs_ip_recent_abuse_score',         section: 'IPQS',           label: 'IP recent abuse score' },
-  { key: 'welcome_post_enabled',               section: 'Welcome post',   label: 'Welcome post' },
-  { key: 'welcome_post_min_interaction_seconds', section: 'Welcome post', label: 'Min interaction window (seconds)' },
-  { key: 'welcome_post_too_fast_reply_enabled', section: 'Welcome post',  label: 'Too-fast reply' },
-  { key: 'welcome_post_too_fast_reply_score',  section: 'Welcome post',   label: 'Too-fast reply score' },
-  { key: 'welcome_post_too_fast_fav_enabled',  section: 'Welcome post',   label: 'Too-fast favourite' },
-  { key: 'welcome_post_too_fast_fav_score',    section: 'Welcome post',   label: 'Too-fast favourite score' },
-  { key: 'welcome_post_too_fast_boost_enabled', section: 'Welcome post',  label: 'Too-fast boost' },
-  { key: 'welcome_post_too_fast_boost_score',  section: 'Welcome post',   label: 'Too-fast boost score' },
+]
+
+// The signal JSON blobs hold a mix of {enabled, score} and {enabled}-only
+// checks. `hasScore: false` entries (homoglyphMatching, fraudScore, whose
+// real payload is a `bands` array) only ever diff on `enabled`.
+type MiscConfigKey = 'ipqs_email_signals' | 'ipqs_ip_signals' | 'misc_signals'
+interface MiscFieldMeta { configKey: MiscConfigKey; signalKey: string; section: string; label: string; hasScore: boolean }
+
+const MISC_DEFAULTS: Record<MiscConfigKey, Record<string, { enabled: boolean; score?: number }>> = {
+  misc_signals: DEFAULT_MISC_SIGNALS as unknown as Record<string, { enabled: boolean; score?: number }>,
+  ipqs_email_signals: DEFAULT_IPQS_EMAIL_SIGNALS as unknown as Record<string, { enabled: boolean; score?: number }>,
+  ipqs_ip_signals: DEFAULT_IPQS_IP_SIGNALS as unknown as Record<string, { enabled: boolean; score?: number }>,
+}
+
+const MISC_FIELDS: MiscFieldMeta[] = [
+  { configKey: 'misc_signals', signalKey: 'suspiciousTlds', section: 'Email domain', label: 'Suspicious email TLD', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'commonTlds', section: 'Email domain', label: 'Common email TLD', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'subdomain', section: 'Email domain', label: 'Email subdomain', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'paymentDomains', section: 'Email domain', label: 'Payment domain email', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'commercialDomains', section: 'Email domain', label: 'Commercial domain email', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'noAvatar', section: 'Profile flags', label: 'No avatar', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'emptyBio', section: 'Profile flags', label: 'Empty bio', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'noHeader', section: 'Profile flags', label: 'No header image', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'noPosts', section: 'Profile flags', label: 'No posts', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'nightSignup', section: 'Profile flags', label: 'Late night signup', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'languageCheck', section: 'Profile flags', label: 'Language mismatch check', hasScore: true },
+  { configKey: 'misc_signals', signalKey: 'homoglyphMatching', section: 'Profile flags', label: 'Homoglyph matching', hasScore: false },
+  { configKey: 'ipqs_email_signals', signalKey: 'honeypot', section: 'IPQS', label: 'Email honeypot', hasScore: true },
+  { configKey: 'ipqs_email_signals', signalKey: 'spamTrap', section: 'IPQS', label: 'Email spam trap', hasScore: true },
+  { configKey: 'ipqs_email_signals', signalKey: 'disposable', section: 'IPQS', label: 'Disposable email', hasScore: true },
+  { configKey: 'ipqs_email_signals', signalKey: 'fraudScore', section: 'IPQS', label: 'Email fraud score', hasScore: false },
+  { configKey: 'ipqs_email_signals', signalKey: 'recentAbuse', section: 'IPQS', label: 'Email recent abuse', hasScore: true },
+  { configKey: 'ipqs_email_signals', signalKey: 'leaked', section: 'IPQS', label: 'Leaked email', hasScore: true },
+  { configKey: 'ipqs_ip_signals', signalKey: 'bot', section: 'IPQS', label: 'IP bot detection', hasScore: true },
+  { configKey: 'ipqs_ip_signals', signalKey: 'fraudScore', section: 'IPQS', label: 'IP fraud score', hasScore: false },
+  { configKey: 'ipqs_ip_signals', signalKey: 'proxy', section: 'IPQS', label: 'IP proxy detection', hasScore: true },
+  { configKey: 'ipqs_ip_signals', signalKey: 'vpn', section: 'IPQS', label: 'IP VPN detection', hasScore: true },
+  { configKey: 'ipqs_ip_signals', signalKey: 'recentAbuse', section: 'IPQS', label: 'IP recent abuse', hasScore: true },
 ]
 
 type SignalRecord = Record<string, { enabled: boolean; score: number }>
@@ -138,16 +129,17 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; defaul
     labels: {
       duplicatePosts: 'Duplicate posts', hashtagSpam: 'Hashtag spam', mentionSpam: 'Mention spam',
       paymentLink: 'Payment links in posts', urlOnly: 'URL-only posts', burstPosting: 'Burst posting',
+      strangerReplies: 'Reply-only activity, zero follows',
     },
   },
   {
     configKey: 'ip_signals', section: 'IP signals',
     defaults: DEFAULT_IP_SIGNALS as unknown as SignalRecord,
-    labels: { torExit: 'Tor exit node', sharedIp: 'Shared IP address' },
+    labels: { torExit: 'Tor exit node', sharedIp: 'Shared IP address', knownVpsHost: 'Known VPS/hosting provider' },
   },
 ]
 
-export function getPublicScannerProfile(instanceId: number, instanceUrl: string): PublicScannerProfile | null {
+export function getPublicScannerProfile(instanceId: string, instanceUrl: string): PublicScannerProfile | null {
   const config = getOrCreateScannerConfig(instanceId)
   if (!config.public_scanner_profile) return null
 
@@ -164,6 +156,19 @@ export function getPublicScannerProfile(instanceId: number, instanceUrl: string)
     const defaultVal = D[field.key] as boolean | number
     const currentVal = config[field.key] as boolean | number
     if (currentVal !== defaultVal) push(field.section, { key: field.key, label: field.label, value: currentVal, default_value: defaultVal })
+  }
+
+  // ipqs_email_signals / ipqs_ip_signals / misc_signals: mixed-shape checks
+  for (const f of MISC_FIELDS) {
+    const def = MISC_DEFAULTS[f.configKey][f.signalKey]
+    const cur = (config[f.configKey] as unknown as Record<string, { enabled: boolean; score?: number }>)[f.signalKey]
+    if (!cur) continue
+    if (cur.enabled !== def.enabled) {
+      push(f.section, { key: `${f.configKey}.${f.signalKey}.enabled`, label: f.label, value: cur.enabled, default_value: def.enabled })
+    }
+    if (f.hasScore && cur.score !== def.score) {
+      push(f.section, { key: `${f.configKey}.${f.signalKey}.score`, label: `${f.label} score`, value: cur.score as number, default_value: def.score as number })
+    }
   }
 
   // Signal config objects (username, email, account, activity, post, ip)
@@ -188,6 +193,7 @@ export function getPublicScannerProfile(instanceId: number, instanceUrl: string)
     { key: 'common_tlds_custom',        section: 'Email domain', label: 'Common TLD custom list',        value: config.common_tlds_custom },
     { key: 'payment_domains_custom',    section: 'Email domain', label: 'Payment domain custom list',    value: config.payment_domains_custom },
     { key: 'commercial_domains_custom', section: 'Email domain', label: 'Commercial domain custom list', value: config.commercial_domains_custom },
+    { key: 'disposable_custom',         section: 'Email domain', label: 'Custom disposable domain list', value: config.disposable_custom },
   ]
   for (const list of customLists) {
     if (list.value && list.value.length > 0) {

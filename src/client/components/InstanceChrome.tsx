@@ -12,7 +12,7 @@ export default function InstanceChrome({ active, color, host, children }: Instan
   const chrome = active && color && host ? { bg: color, fg: contrastTextColor(color), host } : null
   return (
     <div
-      className={`relative bg-white rounded-xl shadow-sm ${chrome ? 'border-4' : ''}`}
+      className={`relative bg-white rounded-xl shadow-xs ${chrome ? 'border-4' : ''}`}
       style={chrome ? { borderColor: chrome.bg } : undefined}
     >
       {chrome && (
@@ -25,7 +25,7 @@ export default function InstanceChrome({ active, color, host, children }: Instan
           </span>
         </div>
       )}
-      <div className={`p-6 ${chrome ? 'pt-0' : ''}`}>
+      <div className={`p-3 sm:p-6 ${chrome ? 'pt-0' : ''}`}>
         {children}
       </div>
     </div>

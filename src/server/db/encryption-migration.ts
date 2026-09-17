@@ -21,14 +21,9 @@ export function migrateEncryptAtRest(): void {
     }
   }
 
-  const webhooks = db.prepare('SELECT instance_id, webhook_secret FROM bot_scanner_config WHERE webhook_secret IS NOT NULL').all() as { instance_id: number; webhook_secret: string }[]
-  for (const w of webhooks) {
-    if (!isEncrypted(w.webhook_secret)) {
-      db.prepare('UPDATE bot_scanner_config SET webhook_secret = ? WHERE instance_id = ?').run(encrypt(w.webhook_secret), w.instance_id)
-      count++
-    }
-  }
-
+  // webhook_secret used to live here too (bot_scanner_config), until it moved
+  // to instance_settings (migration 022); now covered by the generic sweep
+  // below via SENSITIVE_INSTANCE_KEYS, same as ipqs_api_key/abuseipdb_api_key.
   for (const key of SENSITIVE_INSTANCE_KEYS) {
     const rows = db.prepare('SELECT instance_url, value FROM instance_settings WHERE key = ?').all(key) as { instance_url: string; value: string }[]
     for (const row of rows) {

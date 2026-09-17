@@ -1,10 +1,30 @@
 import db from './client.js'
 import { encrypt, decrypt } from '../encryption.js'
+import { newId } from './ids.js'
+import { nowUnix } from './time.js'
+import { escapeLikePattern } from './like-utils.js'
 
-export const SENSITIVE_INSTANCE_KEYS = new Set(['ipqs_api_key'])
+// All known per-instance setting keys. Adding a new key here makes it visible
+// to TypeScript at every call site. If the key holds a secret, also add it to
+// SENSITIVE_INSTANCE_KEYS below so it is encrypted at rest.
+export type InstanceSettingKey =
+  | 'ipqs_api_key'
+  | 'abuseipdb_api_key'
+  | 'ipqs_enabled'
+  | 'abuseipdb_enabled'
+  | 'ip_reputation_vendor'
+  | 'sfs_region'
+  | 'signup_mode'
+  // Shared by the bot scanner and onboarding features: both react
+  // independently to the same Mastodon admin webhook subscription, so the
+  // secret itself is modeled as an instance-wide credential, not owned by
+  // either feature (see create-app.ts's /webhooks/:instanceId handler).
+  | 'webhook_secret'
+
+export const SENSITIVE_INSTANCE_KEYS: ReadonlySet<InstanceSettingKey> = new Set<InstanceSettingKey>(['ipqs_api_key', 'abuseipdb_api_key', 'webhook_secret'])
 
 export interface Instance {
-  id: number
+  id: string
   instance_url: string
   client_id: string | null
   client_secret: string | null
@@ -13,7 +33,7 @@ export interface Instance {
 }
 
 export interface InstanceListItem {
-  instance_id: number
+  instance_id: string
   instance_url: string
   created_at: number
   user_count: number
@@ -22,7 +42,7 @@ export interface InstanceListItem {
 }
 
 export interface InstanceDetail {
-  instance_id: number
+  instance_id: string
   instance_url: string
   created_at: number
   notes: string | null
@@ -30,11 +50,11 @@ export interface InstanceDetail {
   active_users_updated_at: number | null
   has_credentials: boolean
   users: {
-    token_id: number
+    token_id: string
     username: string | null
     display_name: string | null
     mastodon_role: string | null
-    app_user_id: number | null
+    app_user_id: string | null
     app_role: string | null
     created_at: number | null
   }[]
@@ -61,8 +81,14 @@ export function getInstanceStats(): InstanceStats {
 
 export function listInstances(opts: { search?: string; limit?: number; offset?: number; sort?: 'active_users' | 'scanner' } = {}): { instances: InstanceListItem[]; total: number } {
   const { search, limit = 50, offset = 0, sort } = opts
-  const where = search ? 'WHERE i.instance_url LIKE ?' : ''
-  const searchParam = search ? [`%${search}%`] : []
+  // LOWER() on both sides rather than relying on SQLite's default
+  // case-insensitive LIKE — that default doesn't hold on Postgres, whose
+  // LIKE is case-sensitive (see DATABASE_PORTABILITY_PLAN.md). LOWER(?)
+  // rather than pre-lowering in JS: SQLite's LOWER() is ASCII-only while
+  // JS's toLowerCase() is Unicode-aware, so applying the same LOWER() to
+  // both sides keeps them consistent (see like-utils.ts).
+  const where = search ? "WHERE LOWER(i.instance_url) LIKE LOWER(?) ESCAPE '\\'" : ''
+  const searchParam = search ? [`%${escapeLikePattern(search)}%`] : []
   const orderBy = sort === 'active_users'
     ? 'ORDER BY (i.active_users IS NULL), i.active_users DESC, i.created_at DESC'
     : sort === 'scanner'
@@ -86,10 +112,10 @@ export function listInstances(opts: { search?: string; limit?: number; offset?: 
   return { instances, total }
 }
 
-export function getInstanceDetail(instanceId: number): InstanceDetail | null {
+export function getInstanceDetail(instanceId: string): InstanceDetail | null {
   const inst = db.prepare('SELECT id, instance_url, created_at, notes, active_users, active_users_updated_at, client_id FROM instances WHERE id = ?')
     .get(instanceId) as {
-      id: number; instance_url: string; created_at: number; notes: string | null
+      id: string; instance_url: string; created_at: number; notes: string | null
       active_users: number | null; active_users_updated_at: number | null; client_id: string | null
     } | undefined
   if (!inst) return null
@@ -108,16 +134,17 @@ export function getInstanceDetail(instanceId: number): InstanceDetail | null {
   }
 }
 
-export function getInstanceById(instanceId: number): Instance | null {
+export function getInstanceById(instanceId: string): Instance | null {
   const row = db
     .prepare('SELECT * FROM instances WHERE id = ?')
     .get(instanceId) as Record<string, unknown> | undefined
   if (!row) return null
+  const rawSecret = row.client_secret as string | null
   return {
-    id: row.id as number,
+    id: row.id as string,
     instance_url: row.instance_url as string,
     client_id: row.client_id as string,
-    client_secret: decrypt(row.client_secret as string),
+    client_secret: rawSecret != null ? decrypt(rawSecret) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
   }
@@ -130,7 +157,7 @@ export function getInstanceByUrl(instanceUrl: string): Instance | null {
   if (!row) return null
   const rawSecret = row.client_secret as string | null
   return {
-    id: row.id as number,
+    id: row.id as string,
     instance_url: row.instance_url as string,
     client_id: row.client_id as string | null,
     client_secret: rawSecret != null ? decrypt(rawSecret) : null,
@@ -139,39 +166,77 @@ export function getInstanceByUrl(instanceUrl: string): Instance | null {
   }
 }
 
-export function getInstanceIdByHostname(hostname: string): { id: number; instance_url: string } | null {
+// Resolves the instance for a /webhooks/:instanceId request. New
+// registrations use the UUID, but servers that registered before the id
+// swap still POST the OLD numeric id, translated through
+// instance_legacy_ids. Returns null for an unknown id in either form.
+//
+// A numeric param ALWAYS runs the same translation and then exactly one
+// getInstanceById, whether or not it maps to a real instance, so response
+// timing can't be used to probe which legacy ids are real.
+export function getInstanceByWebhookParam(param: string): Instance | null {
+  let id = param
+  if (/^\d+$/.test(param)) {
+    const hasLegacy = db
+      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'instance_legacy_ids'`)
+      .get()
+    if (hasLegacy) {
+      const row = db
+        .prepare('SELECT new_id FROM instance_legacy_ids WHERE old_id = ?')
+        .get(Number(param)) as { new_id: string } | undefined
+      if (row) id = row.new_id
+    }
+  }
+  return getInstanceById(id)
+}
+
+export function getInstanceIdByHostname(hostname: string): { id: string; instance_url: string } | null {
   return db
     .prepare('SELECT id, instance_url FROM instances WHERE instance_url = ?')
-    .get(`https://${hostname.toLowerCase()}`) as { id: number; instance_url: string } | undefined ?? null
+    .get(`https://${hostname.toLowerCase()}`) as { id: string; instance_url: string } | undefined ?? null
+}
+
+export function getAllInstanceUrls(): string[] {
+  return (db.prepare('SELECT instance_url FROM instances').all() as { instance_url: string }[])
+    .map(r => r.instance_url)
 }
 
 export function insertInstance(instanceUrl: string, clientId: string, clientSecret: string, scope: string): Instance {
-  db.prepare('INSERT INTO instances (instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?)')
-    .run(instanceUrl, clientId, encrypt(clientSecret), scope)
+  db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
+    .run(newId(), instanceUrl, clientId, encrypt(clientSecret), scope)
   return getInstanceByUrl(instanceUrl)!
 }
 
-export function updateInstanceCredentials(instanceId: number, clientId: string, clientSecret: string, scope: string): void {
+export function updateInstanceCredentials(instanceId: string, clientId: string, clientSecret: string, scope: string): void {
   db.prepare('UPDATE instances SET client_id = ?, client_secret = ?, registered_scope = ? WHERE id = ?')
     .run(clientId, encrypt(clientSecret), scope, instanceId)
 }
 
-export function clearInstanceCredentials(instanceId: number): boolean {
+export function clearInstanceCredentials(instanceId: string): boolean {
   const result = db.prepare("UPDATE instances SET client_id = '', client_secret = '' WHERE id = ?").run(instanceId)
   return result.changes > 0
 }
 
-export function setInstanceNotes(instanceId: number, notes: string): boolean {
+export function setInstanceNotes(instanceId: string, notes: string): boolean {
   const result = db.prepare('UPDATE instances SET notes = ? WHERE id = ?').run(notes, instanceId)
   return result.changes > 0
 }
 
-export function setInstanceActiveUsers(instanceId: number, count: number): boolean {
-  const result = db.prepare('UPDATE instances SET active_users = ?, active_users_updated_at = unixepoch() WHERE id = ?').run(count, instanceId)
+export function setInstanceActiveUsers(instanceId: string, count: number): boolean {
+  const result = db.prepare('UPDATE instances SET active_users = ?, active_users_updated_at = ? WHERE id = ?').run(count, nowUnix(), instanceId)
   return result.changes > 0
 }
 
-export function getInstanceSetting(instanceUrl: string, key: string): string | null {
+// Seconds since the active_users figure was last refreshed, or null if it has
+// never been fetched (or the instance doesn't exist). Callers use this to skip
+// re-fetching a value that's still fresh.
+export function getInstanceActiveUsersUpdatedAt(instanceId: string): number | null {
+  const row = db.prepare('SELECT active_users_updated_at FROM instances WHERE id = ?')
+    .get(instanceId) as { active_users_updated_at: number | null } | undefined
+  return row?.active_users_updated_at ?? null
+}
+
+export function getInstanceSetting(instanceUrl: string, key: InstanceSettingKey): string | null {
   const row = db
     .prepare('SELECT value FROM instance_settings WHERE instance_url = ? AND key = ?')
     .get(instanceUrl, key) as { value: string } | undefined
@@ -179,12 +244,14 @@ export function getInstanceSetting(instanceUrl: string, key: string): string | n
   return SENSITIVE_INSTANCE_KEYS.has(key) ? decrypt(row.value) : row.value
 }
 
-export function setInstanceSetting(instanceUrl: string, key: string, value: string | null): void {
+export function setInstanceSetting(instanceUrl: string, key: InstanceSettingKey, value: string | null): void {
   if (value === null) {
     db.prepare('DELETE FROM instance_settings WHERE instance_url = ? AND key = ?').run(instanceUrl, key)
   } else {
     const stored = SENSITIVE_INSTANCE_KEYS.has(key) ? encrypt(value) : value
-    db.prepare('INSERT OR REPLACE INTO instance_settings (instance_url, key, value) VALUES (?, ?, ?)')
-      .run(instanceUrl, key, stored)
+    db.prepare(`
+      INSERT INTO instance_settings (instance_url, key, value) VALUES (?, ?, ?)
+      ON CONFLICT (instance_url, key) DO UPDATE SET value = excluded.value
+    `).run(instanceUrl, key, stored)
   }
 }

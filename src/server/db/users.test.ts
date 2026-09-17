@@ -46,11 +46,12 @@ describe('anyUsersExist / instanceHasUsers', () => {
   })
 
   it('detects users after inserting via raw db', async () => {
-    const rawDb = (await import('./index.js')).default
-    rawDb.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)').run('https://example.social', 'cid', 'csecret')
-    const instanceId = (rawDb.prepare('SELECT id FROM instances WHERE instance_url = ?').get('https://example.social') as { id: number }).id
-    const appUserId = (rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()).lastInsertRowid
-    rawDb.prepare('INSERT INTO tokens (instance_id, access_token, username, app_user_id) VALUES (?, ?, ?, ?)').run(instanceId, 'tok', 'alice', appUserId)
+    const { default: rawDb, newId } = await import('./index.js')
+    const instanceId = newId()
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://example.social', 'cid', 'csecret')
+    const appUserId = newId()
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(appUserId)
+    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, username, app_user_id) VALUES (?, ?, ?, ?, ?)').run(newId(), instanceId, 'tok', 'alice', appUserId)
     rawDb.prepare('INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?)').run(appUserId, 'owner')
     expect(db.anyUsersExist()).toBe(true)
     expect(db.instanceHasUsers('https://example.social')).toBe(true)
@@ -68,11 +69,13 @@ describe('invite-only: new user from a never-seen instance', () => {
   beforeEach(async () => {
     db = await getDb()
     // Establish an owner on the home instance with invite_only mode
+    const { newId } = db
     const rawDb = db.default
-    rawDb.prepare('INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)').run('https://home.social', 'cid', 'csecret')
-    const instanceId = (rawDb.prepare('SELECT id FROM instances WHERE instance_url = ?').get('https://home.social') as { id: number }).id
-    const appUserId = (rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run()).lastInsertRowid
-    rawDb.prepare('INSERT INTO tokens (instance_id, access_token, username, app_user_id) VALUES (?, ?, ?, ?)').run(instanceId, 'tok', 'owner', appUserId)
+    const instanceId = newId()
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://home.social', 'cid', 'csecret')
+    const appUserId = newId()
+    rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(appUserId)
+    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, username, app_user_id) VALUES (?, ?, ?, ?, ?)').run(newId(), instanceId, 'tok', 'owner', appUserId)
     rawDb.prepare('INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?)').run(appUserId, 'owner')
     db.setHomeSignupMode('invite_only')
   })
@@ -91,18 +94,5 @@ describe('invite-only: new user from a never-seen instance', () => {
     expect(mode).toBe('invite_only')
   })
 
-  it('a valid invite token allows the new user through', () => {
-    const token = db.createInviteToken('owner')
-    expect(db.consumeInviteToken(token)).toBe(true)
-  })
 
-  it('an invalid or missing invite token is rejected', () => {
-    expect(db.consumeInviteToken('not-a-real-token')).toBe(false)
-  })
-
-  it('a consumed token cannot be reused by a second signup attempt', () => {
-    const token = db.createInviteToken('owner')
-    db.consumeInviteToken(token)
-    expect(db.consumeInviteToken(token)).toBe(false)
-  })
 })

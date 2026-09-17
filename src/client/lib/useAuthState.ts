@@ -19,15 +19,9 @@ export function useAuthState(onAuthChange?: (data: AuthStatus) => void) {
     onAuthChangeRef.current?.(data)
   }, [])
 
-  const handleInstanceColorChange = (tokenId: number, color: string | null) => {
-    setAuth(prev => prev && prev.linked_instances
-      ? { ...prev, linked_instances: prev.linked_instances.map(i => i.token_id === tokenId ? { ...i, color } : i) }
-      : prev)
-  }
-
   useEffect(() => {
     checkAuth()
   }, [checkAuth])
 
-  return { auth, checkAuth, handleInstanceColorChange }
+  return { auth, checkAuth }
 }

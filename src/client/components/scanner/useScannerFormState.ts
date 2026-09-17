@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { DEFAULT_COMMON_TLDS, DEFAULT_SUSPICIOUS_TLDS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS, DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_COMMON_PROVIDERS, DEFAULT_ACTION_MESSAGES } from '../../../shared/scanner-defaults.ts'
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry } from '../../../shared/scanner-defaults.ts'
+import { DEFAULT_COMMON_TLDS, DEFAULT_SUSPICIOUS_TLDS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS, DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_UNCONFIRMED_EMAIL_BANDS, DEFAULT_DECORATIVE_BANDS, DEFAULT_COMMON_PROVIDERS, DEFAULT_VPS_HOST_KEYWORDS, DEFAULT_ACTION_MESSAGES, COUNTRY_SCORE_MIN, COUNTRY_SCORE_MAX } from '../../../shared/scanner-defaults.ts'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, UnconfirmedEmailBand, DecorativeBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../../../shared/scanner-signal-configs.ts'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import type { ScannerConfig, IpqsEmailState, IpqsIpState } from './types.ts'
@@ -10,8 +10,15 @@ export type { IpqsEmailState, IpqsIpState }
 const normalizeCountryEntries = (entries: CountryEntry[]) =>
   [...new Map(
     entries
-      .filter(e => /^[A-Z]{2}$/.test(e.code) && e.score >= 1 && e.score <= 100)
+      .filter(e => /^[A-Z]{2}$/.test(e.code) && e.score >= COUNTRY_SCORE_MIN && e.score <= COUNTRY_SCORE_MAX)
       .map(e => [e.code, e]),
+  ).values()]
+
+const normalizeMxProviderEntries = (entries: MxProviderEntry[]) =>
+  [...new Map(
+    entries
+      .filter(e => e.host.trim().length > 0 && e.score >= 1 && e.score <= 100)
+      .map(e => [e.host.toLowerCase().trim(), { ...e, host: e.host.toLowerCase().trim() }]),
   ).values()]
 
 export function useScannerFormState() {
@@ -32,6 +39,11 @@ export function useScannerFormState() {
   const [tldListText, setTldListText] = useState(DEFAULT_SUSPICIOUS_TLDS.join(' '))
   const [useCustomCommonProviders, setUseCustomCommonProviders] = useState(false)
   const [commonProviderListText, setCommonProviderListText] = useState(DEFAULT_COMMON_PROVIDERS.join(' '))
+  const [customDisposableListText, setCustomDisposableListText] = useState('')
+  const [useCustomVpsHostKeywords, setUseCustomVpsHostKeywords] = useState(false)
+  const [vpsHostKeywordListText, setVpsHostKeywordListText] = useState(DEFAULT_VPS_HOST_KEYWORDS.join(', '))
+  // ASN blocklist has no built-in default (opt-in); empty text means "no ASNs blocked".
+  const [asnBlocklistText, setAsnBlocklistText] = useState('')
   const [commonTldsEnabled, setCommonTldsEnabled] = useState(true)
   const [commonTldsScore, setCommonTldsScore] = useState(30)
   const [subdomainEnabled, setSubdomainEnabled] = useState(true)
@@ -51,6 +63,12 @@ export function useScannerFormState() {
   const [noPostsScore, setNoPostsScore] = useState(5)
   const [inviteChainEnabled, setInviteChainEnabled] = useState(true)
   const [inviteChainScore, setInviteChainScore] = useState(20)
+  const [unconfirmedEmailEnabled, setUnconfirmedEmailEnabled] = useState(false)
+  const [unconfirmedEmailBands, setUnconfirmedEmailBands] = useState<UnconfirmedEmailBand[]>(DEFAULT_UNCONFIRMED_EMAIL_BANDS)
+  const [decorativeScriptEnabled, setDecorativeScriptEnabled] = useState(true)
+  const [decorativeScriptBands, setDecorativeScriptBands] = useState<DecorativeBand[]>(DEFAULT_DECORATIVE_BANDS)
+  const [mxCustomProvidersEnabled, setMxCustomProvidersEnabled] = useState(false)
+  const [mxCustomProviderEntries, setMxCustomProviderEntries] = useState<MxProviderEntry[]>([])
   const [paymentDomainsEnabled, setPaymentDomainsEnabled] = useState(true)
   const [paymentDomainsScore, setPaymentDomainsScore] = useState(20)
   const [useCustomPaymentDomains, setUseCustomPaymentDomains] = useState(false)
@@ -79,7 +97,7 @@ export function useScannerFormState() {
     proxyEnabled: false, proxyScore: 15,
     vpnEnabled: false, vpnScore: 10,
     recentAbuseEnabled: false, recentAbuseScore: 15,
-    countryEnabled: false, countryEntries: [],
+    countryEnabled: false, countryEntries: [], countryDefaultScore: null,
   })
   const [usernameSignals, setUsernameSignals] = useState<UsernameSignalsConfig>(DEFAULT_USERNAME_SIGNALS)
   const [emailSignals, setEmailSignals] = useState<EmailSignalsConfig>(DEFAULT_EMAIL_SIGNALS)
@@ -87,21 +105,12 @@ export function useScannerFormState() {
   const [activitySignals, setActivitySignals] = useState<ActivitySignalsConfig>(DEFAULT_ACTIVITY_SIGNALS)
   const [postSignals, setPostSignals] = useState<PostSignalsConfig>(DEFAULT_POST_SIGNALS)
   const [ipSignals, setIpSignals] = useState<IpSignalsConfig>(DEFAULT_IP_SIGNALS)
-  const [welcomePostEnabled, setWelcomePostEnabled] = useState(false)
-  const [welcomePostTemplate, setWelcomePostTemplate] = useState('')
-  const [welcomePostVisibility, setWelcomePostVisibility] = useState<'public' | 'unlisted' | 'private' | 'direct'>('unlisted')
-  const [welcomePostMinSeconds, setWelcomePostMinSeconds] = useState(10)
-  const [welcomePostTooFastReplyEnabled, setWelcomePostTooFastReplyEnabled] = useState(false)
-  const [welcomePostTooFastReplyScore, setWelcomePostTooFastReplyScore] = useState(20)
-  const [welcomePostTooFastFavEnabled, setWelcomePostTooFastFavEnabled] = useState(false)
-  const [welcomePostTooFastFavScore, setWelcomePostTooFastFavScore] = useState(15)
-  const [welcomePostTooFastBoostEnabled, setWelcomePostTooFastBoostEnabled] = useState(false)
-  const [welcomePostTooFastBoostScore, setWelcomePostTooFastBoostScore] = useState(15)
-  const [welcomePostScopeError, setWelcomePostScopeError] = useState<string | null>(null)
+  const [scopeError, setScopeError] = useState<string | null>(null)
   const [ephemeralTokenMode, setEphemeralTokenMode] = useState(false)
   const [ipVendor, setIpVendor] = useState<'ipqs' | 'abuseipdb'>('ipqs')
   const [ipqsEnabled, setIpqsEnabled] = useState(true)
   const [abuseipdbEnabled, setAbuseipdbEnabled] = useState(true)
+  const [sfsRegion, setSfsRegion] = useState<'global' | 'eu'>('global')
   const [silenceActionMessage, setSilenceActionMessage] = useState<string>(DEFAULT_ACTION_MESSAGES.silenced)
   const [freezeActionMessage, setFreezeActionMessage] = useState<string>(DEFAULT_ACTION_MESSAGES.frozen)
   const [suspendActionMessage, setSuspendActionMessage] = useState<string>(DEFAULT_ACTION_MESSAGES.suspended)
@@ -126,39 +135,49 @@ export function useScannerFormState() {
     setSuspendEnabled(data.suspend_enabled)
     setMaxAccountAgeDays(data.max_account_age_days)
     setTimezone(data.timezone ?? '')
-    setSuspiciousTldsEnabled(data.suspicious_tlds_enabled)
-    setSuspiciousTldsScore(data.suspicious_tlds_score)
+    setSuspiciousTldsEnabled(data.misc_signals.suspiciousTlds.enabled)
+    setSuspiciousTldsScore(data.misc_signals.suspiciousTlds.score)
     setUseCustomTlds(data.suspicious_tlds_custom !== null)
     setTldListText((data.suspicious_tlds_custom ?? DEFAULT_SUSPICIOUS_TLDS).join(' '))
     setUseCustomCommonProviders(data.not_common_provider_custom !== null)
     setCommonProviderListText((data.not_common_provider_custom ?? DEFAULT_COMMON_PROVIDERS).join(' '))
-    setCommonTldsEnabled(data.common_tlds_enabled)
-    setCommonTldsScore(data.common_tlds_score)
+    setCustomDisposableListText((data.disposable_custom ?? []).join(' '))
+    setUseCustomVpsHostKeywords(data.known_vps_host_keywords_custom !== null)
+    setVpsHostKeywordListText((data.known_vps_host_keywords_custom ?? DEFAULT_VPS_HOST_KEYWORDS).join(', '))
+    setAsnBlocklistText((data.asn_blocklist_custom ?? []).join(', '))
+    setCommonTldsEnabled(data.misc_signals.commonTlds.enabled)
+    setCommonTldsScore(data.misc_signals.commonTlds.score)
     setUseCustomCommonTlds(data.common_tlds_custom !== null)
     setCommonTldListText((data.common_tlds_custom ?? DEFAULT_COMMON_TLDS).join(' '))
-    setSubdomainEnabled(data.subdomain_enabled)
-    setSubdomainScore(data.subdomain_score)
-    setNightSignupEnabled(data.night_signup_enabled)
-    setNightSignupScore(data.night_signup_score)
-    setLanguageCheckEnabled(data.language_check_enabled)
-    setLanguageCheckScore(data.language_check_score)
-    setHomoglyphMatchingEnabled(data.homoglyph_matching_enabled)
-    setNoAvatarEnabled(data.no_avatar_enabled)
-    setNoAvatarScore(data.no_avatar_score)
-    setEmptyBioEnabled(data.empty_bio_enabled)
-    setEmptyBioScore(data.empty_bio_score)
-    setNoHeaderEnabled(data.no_header_enabled)
-    setNoHeaderScore(data.no_header_score)
-    setNoPostsEnabled(data.no_posts_enabled)
-    setNoPostsScore(data.no_posts_score)
-    setInviteChainEnabled(data.invite_chain_enabled)
-    setInviteChainScore(data.invite_chain_score)
-    setPaymentDomainsEnabled(data.payment_domains_enabled)
-    setPaymentDomainsScore(data.payment_domains_score)
+    setSubdomainEnabled(data.misc_signals.subdomain.enabled)
+    setSubdomainScore(data.misc_signals.subdomain.score)
+    setNightSignupEnabled(data.misc_signals.nightSignup.enabled)
+    setNightSignupScore(data.misc_signals.nightSignup.score)
+    setLanguageCheckEnabled(data.misc_signals.languageCheck.enabled)
+    setLanguageCheckScore(data.misc_signals.languageCheck.score)
+    setHomoglyphMatchingEnabled(data.misc_signals.homoglyphMatching.enabled)
+    setNoAvatarEnabled(data.misc_signals.noAvatar.enabled)
+    setNoAvatarScore(data.misc_signals.noAvatar.score)
+    setEmptyBioEnabled(data.misc_signals.emptyBio.enabled)
+    setEmptyBioScore(data.misc_signals.emptyBio.score)
+    setNoHeaderEnabled(data.misc_signals.noHeader.enabled)
+    setNoHeaderScore(data.misc_signals.noHeader.score)
+    setNoPostsEnabled(data.misc_signals.noPosts.enabled)
+    setNoPostsScore(data.misc_signals.noPosts.score)
+    setInviteChainEnabled(data.misc_signals.inviteChain.enabled)
+    setInviteChainScore(data.misc_signals.inviteChain.score)
+    setUnconfirmedEmailEnabled(data.misc_signals.unconfirmedEmail.enabled)
+    setUnconfirmedEmailBands(data.misc_signals.unconfirmedEmail.bands)
+    setDecorativeScriptEnabled(data.misc_signals.decorativeScript.enabled)
+    setDecorativeScriptBands(data.misc_signals.decorativeScript.bands)
+    setMxCustomProvidersEnabled(data.misc_signals.mxCustomProviders.enabled)
+    setMxCustomProviderEntries(data.misc_signals.mxCustomProviders.entries ?? [])
+    setPaymentDomainsEnabled(data.misc_signals.paymentDomains.enabled)
+    setPaymentDomainsScore(data.misc_signals.paymentDomains.score)
     setUseCustomPaymentDomains(data.payment_domains_custom !== null)
     setPaymentDomainListText((data.payment_domains_custom ?? DEFAULT_PAYMENT_DOMAINS).join(' '))
-    setCommercialDomainsEnabled(data.commercial_domains_enabled)
-    setCommercialDomainsScore(data.commercial_domains_score)
+    setCommercialDomainsEnabled(data.misc_signals.commercialDomains.enabled)
+    setCommercialDomainsScore(data.misc_signals.commercialDomains.score)
     setUseCustomCommercialDomains(data.commercial_domains_custom !== null)
     setCommercialDomainListText((data.commercial_domains_custom ?? DEFAULT_COMMERCIAL_DOMAINS).join(' '))
     setKeywordLists(
@@ -167,20 +186,21 @@ export function useScannerFormState() {
     )
     setCustomKeywordGroups(data.custom_keyword_groups ?? [])
     setIpqsEmail({
-      honeypotEnabled: data.ipqs_email_honeypot_enabled, honeypotScore: data.ipqs_email_honeypot_score,
-      spamTrapEnabled: data.ipqs_email_spam_trap_enabled, spamTrapScore: data.ipqs_email_spam_trap_score,
-      disposableEnabled: data.ipqs_email_disposable_enabled, disposableScore: data.ipqs_email_disposable_score,
-      fraudEnabled: data.ipqs_email_fraud_enabled, fraudBands: data.ipqs_email_fraud_bands,
-      recentAbuseEnabled: data.ipqs_email_recent_abuse_enabled, recentAbuseScore: data.ipqs_email_recent_abuse_score,
-      leakedEnabled: data.ipqs_email_leaked_enabled, leakedScore: data.ipqs_email_leaked_score,
+      honeypotEnabled: data.ipqs_email_signals.honeypot.enabled, honeypotScore: data.ipqs_email_signals.honeypot.score,
+      spamTrapEnabled: data.ipqs_email_signals.spamTrap.enabled, spamTrapScore: data.ipqs_email_signals.spamTrap.score,
+      disposableEnabled: data.ipqs_email_signals.disposable.enabled, disposableScore: data.ipqs_email_signals.disposable.score,
+      fraudEnabled: data.ipqs_email_signals.fraudScore.enabled, fraudBands: data.ipqs_email_signals.fraudScore.bands,
+      recentAbuseEnabled: data.ipqs_email_signals.recentAbuse.enabled, recentAbuseScore: data.ipqs_email_signals.recentAbuse.score,
+      leakedEnabled: data.ipqs_email_signals.leaked.enabled, leakedScore: data.ipqs_email_signals.leaked.score,
     })
     setIpqsIp({
-      botEnabled: data.ipqs_ip_bot_enabled, botScore: data.ipqs_ip_bot_score,
-      fraudEnabled: data.ipqs_ip_fraud_enabled, fraudBands: data.ipqs_ip_fraud_bands,
-      proxyEnabled: data.ipqs_ip_proxy_enabled, proxyScore: data.ipqs_ip_proxy_score,
-      vpnEnabled: data.ipqs_ip_vpn_enabled, vpnScore: data.ipqs_ip_vpn_score,
-      recentAbuseEnabled: data.ipqs_ip_recent_abuse_enabled, recentAbuseScore: data.ipqs_ip_recent_abuse_score,
-      countryEnabled: data.ipqs_ip_country_enabled, countryEntries: data.ipqs_ip_country_entries ?? [],
+      botEnabled: data.ipqs_ip_signals.bot.enabled, botScore: data.ipqs_ip_signals.bot.score,
+      fraudEnabled: data.ipqs_ip_signals.fraudScore.enabled, fraudBands: data.ipqs_ip_signals.fraudScore.bands,
+      proxyEnabled: data.ipqs_ip_signals.proxy.enabled, proxyScore: data.ipqs_ip_signals.proxy.score,
+      vpnEnabled: data.ipqs_ip_signals.vpn.enabled, vpnScore: data.ipqs_ip_signals.vpn.score,
+      recentAbuseEnabled: data.ipqs_ip_signals.recentAbuse.enabled, recentAbuseScore: data.ipqs_ip_signals.recentAbuse.score,
+      countryEnabled: data.ipqs_ip_signals.country.enabled, countryEntries: data.ipqs_ip_signals.country.entries ?? [],
+      countryDefaultScore: data.ipqs_ip_signals.country.defaultScore ?? null,
     })
     setUsernameSignals(data.username_signals)
     setEmailSignals(data.email_signals)
@@ -188,20 +208,11 @@ export function useScannerFormState() {
     setActivitySignals(data.activity_signals)
     setPostSignals(data.post_signals)
     setIpSignals(data.ip_signals)
-    setWelcomePostEnabled(data.welcome_post_enabled)
-    setWelcomePostTemplate(data.welcome_post_template ?? '')
-    setWelcomePostVisibility(data.welcome_post_visibility)
-    setWelcomePostMinSeconds(data.welcome_post_min_interaction_seconds)
-    setWelcomePostTooFastReplyEnabled(data.welcome_post_too_fast_reply_enabled)
-    setWelcomePostTooFastReplyScore(data.welcome_post_too_fast_reply_score)
-    setWelcomePostTooFastFavEnabled(data.welcome_post_too_fast_fav_enabled)
-    setWelcomePostTooFastFavScore(data.welcome_post_too_fast_fav_score)
-    setWelcomePostTooFastBoostEnabled(data.welcome_post_too_fast_boost_enabled)
-    setWelcomePostTooFastBoostScore(data.welcome_post_too_fast_boost_score)
     setEphemeralTokenMode(data.ephemeral_token_mode)
     setIpVendor(data.ip_reputation_vendor)
     setIpqsEnabled(data.ipqs_enabled)
     setAbuseipdbEnabled(data.abuseipdb_enabled)
+    setSfsRegion(data.sfs_region)
     setSilenceActionMessage(data.silence_action_message ?? DEFAULT_ACTION_MESSAGES.silenced)
     setFreezeActionMessage(data.freeze_action_message ?? DEFAULT_ACTION_MESSAGES.frozen)
     setSuspendActionMessage(data.suspend_action_message ?? DEFAULT_ACTION_MESSAGES.suspended)
@@ -250,39 +261,49 @@ export function useScannerFormState() {
     suspendEnabled !== config.suspend_enabled ||
     maxAccountAgeDays !== config.max_account_age_days ||
     timezone !== (config.timezone ?? '') ||
-    suspiciousTldsEnabled !== config.suspicious_tlds_enabled ||
-    suspiciousTldsScore !== config.suspicious_tlds_score ||
+    suspiciousTldsEnabled !== config.misc_signals.suspiciousTlds.enabled ||
+    suspiciousTldsScore !== config.misc_signals.suspiciousTlds.score ||
     useCustomTlds !== (config.suspicious_tlds_custom !== null) ||
     (useCustomTlds && tldListText !== (config.suspicious_tlds_custom ?? DEFAULT_SUSPICIOUS_TLDS).join(' ')) ||
     useCustomCommonProviders !== (config.not_common_provider_custom !== null) ||
     (useCustomCommonProviders && commonProviderListText !== (config.not_common_provider_custom ?? DEFAULT_COMMON_PROVIDERS).join(' ')) ||
-    commonTldsEnabled !== config.common_tlds_enabled ||
-    commonTldsScore !== config.common_tlds_score ||
+    customDisposableListText !== (config.disposable_custom ?? []).join(' ') ||
+    useCustomVpsHostKeywords !== (config.known_vps_host_keywords_custom !== null) ||
+    (useCustomVpsHostKeywords && vpsHostKeywordListText !== (config.known_vps_host_keywords_custom ?? DEFAULT_VPS_HOST_KEYWORDS).join(', ')) ||
+    asnBlocklistText !== (config.asn_blocklist_custom ?? []).join(', ') ||
+    commonTldsEnabled !== config.misc_signals.commonTlds.enabled ||
+    commonTldsScore !== config.misc_signals.commonTlds.score ||
     useCustomCommonTlds !== (config.common_tlds_custom !== null) ||
     (useCustomCommonTlds && commonTldListText !== (config.common_tlds_custom ?? DEFAULT_COMMON_TLDS).join(' ')) ||
-    subdomainEnabled !== config.subdomain_enabled ||
-    subdomainScore !== config.subdomain_score ||
-    nightSignupEnabled !== config.night_signup_enabled ||
-    nightSignupScore !== config.night_signup_score ||
-    languageCheckEnabled !== config.language_check_enabled ||
-    languageCheckScore !== config.language_check_score ||
-    homoglyphMatchingEnabled !== config.homoglyph_matching_enabled ||
-    noAvatarEnabled !== config.no_avatar_enabled ||
-    noAvatarScore !== config.no_avatar_score ||
-    emptyBioEnabled !== config.empty_bio_enabled ||
-    emptyBioScore !== config.empty_bio_score ||
-    noHeaderEnabled !== config.no_header_enabled ||
-    noHeaderScore !== config.no_header_score ||
-    noPostsEnabled !== config.no_posts_enabled ||
-    noPostsScore !== config.no_posts_score ||
-    inviteChainEnabled !== config.invite_chain_enabled ||
-    inviteChainScore !== config.invite_chain_score ||
-    paymentDomainsEnabled !== config.payment_domains_enabled ||
-    paymentDomainsScore !== config.payment_domains_score ||
+    subdomainEnabled !== config.misc_signals.subdomain.enabled ||
+    subdomainScore !== config.misc_signals.subdomain.score ||
+    nightSignupEnabled !== config.misc_signals.nightSignup.enabled ||
+    nightSignupScore !== config.misc_signals.nightSignup.score ||
+    languageCheckEnabled !== config.misc_signals.languageCheck.enabled ||
+    languageCheckScore !== config.misc_signals.languageCheck.score ||
+    homoglyphMatchingEnabled !== config.misc_signals.homoglyphMatching.enabled ||
+    noAvatarEnabled !== config.misc_signals.noAvatar.enabled ||
+    noAvatarScore !== config.misc_signals.noAvatar.score ||
+    emptyBioEnabled !== config.misc_signals.emptyBio.enabled ||
+    emptyBioScore !== config.misc_signals.emptyBio.score ||
+    noHeaderEnabled !== config.misc_signals.noHeader.enabled ||
+    noHeaderScore !== config.misc_signals.noHeader.score ||
+    noPostsEnabled !== config.misc_signals.noPosts.enabled ||
+    noPostsScore !== config.misc_signals.noPosts.score ||
+    inviteChainEnabled !== config.misc_signals.inviteChain.enabled ||
+    inviteChainScore !== config.misc_signals.inviteChain.score ||
+    unconfirmedEmailEnabled !== config.misc_signals.unconfirmedEmail.enabled ||
+    JSON.stringify(unconfirmedEmailBands) !== JSON.stringify(config.misc_signals.unconfirmedEmail.bands) ||
+    decorativeScriptEnabled !== config.misc_signals.decorativeScript.enabled ||
+    JSON.stringify(decorativeScriptBands) !== JSON.stringify(config.misc_signals.decorativeScript.bands) ||
+    mxCustomProvidersEnabled !== config.misc_signals.mxCustomProviders.enabled ||
+    JSON.stringify(normalizeMxProviderEntries(mxCustomProviderEntries)) !== JSON.stringify(config.misc_signals.mxCustomProviders.entries ?? []) ||
+    paymentDomainsEnabled !== config.misc_signals.paymentDomains.enabled ||
+    paymentDomainsScore !== config.misc_signals.paymentDomains.score ||
     useCustomPaymentDomains !== (config.payment_domains_custom !== null) ||
     (useCustomPaymentDomains && paymentDomainListText !== (config.payment_domains_custom ?? DEFAULT_PAYMENT_DOMAINS).join(' ')) ||
-    commercialDomainsEnabled !== config.commercial_domains_enabled ||
-    commercialDomainsScore !== config.commercial_domains_score ||
+    commercialDomainsEnabled !== config.misc_signals.commercialDomains.enabled ||
+    commercialDomainsScore !== config.misc_signals.commercialDomains.score ||
     useCustomCommercialDomains !== (config.commercial_domains_custom !== null) ||
     (useCustomCommercialDomains && commercialDomainListText !== (config.commercial_domains_custom ?? DEFAULT_COMMERCIAL_DOMAINS).join(' ')) ||
     JSON.stringify(keywordLists) !== JSON.stringify(
@@ -291,20 +312,21 @@ export function useScannerFormState() {
     ) ||
     JSON.stringify(customKeywordGroups) !== JSON.stringify(config.custom_keyword_groups ?? []) ||
     JSON.stringify(ipqsEmail) !== JSON.stringify({
-      honeypotEnabled: config.ipqs_email_honeypot_enabled, honeypotScore: config.ipqs_email_honeypot_score,
-      spamTrapEnabled: config.ipqs_email_spam_trap_enabled, spamTrapScore: config.ipqs_email_spam_trap_score,
-      disposableEnabled: config.ipqs_email_disposable_enabled, disposableScore: config.ipqs_email_disposable_score,
-      fraudEnabled: config.ipqs_email_fraud_enabled, fraudBands: config.ipqs_email_fraud_bands,
-      recentAbuseEnabled: config.ipqs_email_recent_abuse_enabled, recentAbuseScore: config.ipqs_email_recent_abuse_score,
-      leakedEnabled: config.ipqs_email_leaked_enabled, leakedScore: config.ipqs_email_leaked_score,
+      honeypotEnabled: config.ipqs_email_signals.honeypot.enabled, honeypotScore: config.ipqs_email_signals.honeypot.score,
+      spamTrapEnabled: config.ipqs_email_signals.spamTrap.enabled, spamTrapScore: config.ipqs_email_signals.spamTrap.score,
+      disposableEnabled: config.ipqs_email_signals.disposable.enabled, disposableScore: config.ipqs_email_signals.disposable.score,
+      fraudEnabled: config.ipqs_email_signals.fraudScore.enabled, fraudBands: config.ipqs_email_signals.fraudScore.bands,
+      recentAbuseEnabled: config.ipqs_email_signals.recentAbuse.enabled, recentAbuseScore: config.ipqs_email_signals.recentAbuse.score,
+      leakedEnabled: config.ipqs_email_signals.leaked.enabled, leakedScore: config.ipqs_email_signals.leaked.score,
     } satisfies IpqsEmailState) ||
     JSON.stringify({ ...ipqsIp, countryEntries: normalizeCountryEntries(ipqsIp.countryEntries) }) !== JSON.stringify({
-      botEnabled: config.ipqs_ip_bot_enabled, botScore: config.ipqs_ip_bot_score,
-      fraudEnabled: config.ipqs_ip_fraud_enabled, fraudBands: config.ipqs_ip_fraud_bands,
-      proxyEnabled: config.ipqs_ip_proxy_enabled, proxyScore: config.ipqs_ip_proxy_score,
-      vpnEnabled: config.ipqs_ip_vpn_enabled, vpnScore: config.ipqs_ip_vpn_score,
-      recentAbuseEnabled: config.ipqs_ip_recent_abuse_enabled, recentAbuseScore: config.ipqs_ip_recent_abuse_score,
-      countryEnabled: config.ipqs_ip_country_enabled, countryEntries: config.ipqs_ip_country_entries ?? [],
+      botEnabled: config.ipqs_ip_signals.bot.enabled, botScore: config.ipqs_ip_signals.bot.score,
+      fraudEnabled: config.ipqs_ip_signals.fraudScore.enabled, fraudBands: config.ipqs_ip_signals.fraudScore.bands,
+      proxyEnabled: config.ipqs_ip_signals.proxy.enabled, proxyScore: config.ipqs_ip_signals.proxy.score,
+      vpnEnabled: config.ipqs_ip_signals.vpn.enabled, vpnScore: config.ipqs_ip_signals.vpn.score,
+      recentAbuseEnabled: config.ipqs_ip_signals.recentAbuse.enabled, recentAbuseScore: config.ipqs_ip_signals.recentAbuse.score,
+      countryEnabled: config.ipqs_ip_signals.country.enabled, countryEntries: config.ipqs_ip_signals.country.entries ?? [],
+      countryDefaultScore: config.ipqs_ip_signals.country.defaultScore ?? null,
     } satisfies IpqsIpState) ||
     JSON.stringify(usernameSignals) !== JSON.stringify(config.username_signals) ||
     JSON.stringify(emailSignals) !== JSON.stringify(config.email_signals) ||
@@ -312,25 +334,17 @@ export function useScannerFormState() {
     JSON.stringify(activitySignals) !== JSON.stringify(config.activity_signals) ||
     JSON.stringify(postSignals) !== JSON.stringify(config.post_signals) ||
     JSON.stringify(ipSignals) !== JSON.stringify(config.ip_signals) ||
-    welcomePostEnabled !== config.welcome_post_enabled ||
-    (welcomePostTemplate || null) !== config.welcome_post_template ||
-    welcomePostVisibility !== config.welcome_post_visibility ||
-    welcomePostMinSeconds !== config.welcome_post_min_interaction_seconds ||
-    welcomePostTooFastReplyEnabled !== config.welcome_post_too_fast_reply_enabled ||
-    welcomePostTooFastReplyScore !== config.welcome_post_too_fast_reply_score ||
-    welcomePostTooFastFavEnabled !== config.welcome_post_too_fast_fav_enabled ||
-    welcomePostTooFastFavScore !== config.welcome_post_too_fast_fav_score ||
-    welcomePostTooFastBoostEnabled !== config.welcome_post_too_fast_boost_enabled ||
-    welcomePostTooFastBoostScore !== config.welcome_post_too_fast_boost_score ||
     ephemeralTokenMode !== config.ephemeral_token_mode ||
     ipVendor !== config.ip_reputation_vendor ||
     ipqsEnabled !== config.ipqs_enabled ||
     abuseipdbEnabled !== config.abuseipdb_enabled ||
+    sfsRegion !== config.sfs_region ||
     normalizeMessage(silenceActionMessage, DEFAULT_ACTION_MESSAGES.silenced) !== config.silence_action_message ||
     normalizeMessage(freezeActionMessage, DEFAULT_ACTION_MESSAGES.frozen) !== config.freeze_action_message ||
     normalizeMessage(suspendActionMessage, DEFAULT_ACTION_MESSAGES.suspended) !== config.suspend_action_message
   )
 
+  const _disposableDomains = customDisposableListText.split(/[\s,]+/).map((d) => d.toLowerCase().trim()).filter(Boolean)
   const buildPayload = () => ({
     interval_enabled: intervalEnabled,
     interval_minutes: intervalMin,
@@ -339,92 +353,76 @@ export function useScannerFormState() {
     suspend_threshold: suspendThreshold, suspend_enabled: suspendEnabled,
     max_account_age_days: maxAccountAgeDays,
     timezone: timezone || null,
-    suspicious_tlds_enabled: suspiciousTldsEnabled,
-    suspicious_tlds_score: suspiciousTldsScore,
     suspicious_tlds_custom: useCustomTlds
       ? tldListText.split(/[\s,]+/).map((t) => t.toLowerCase().trim()).filter(Boolean)
       : null,
     not_common_provider_custom: useCustomCommonProviders
       ? commonProviderListText.split(/[\s,]+/).map((d) => d.toLowerCase().trim()).filter(Boolean)
       : null,
-    common_tlds_enabled: commonTldsEnabled,
-    common_tlds_score: commonTldsScore,
+    disposable_custom: _disposableDomains.length > 0 ? _disposableDomains : null,
+    known_vps_host_keywords_custom: useCustomVpsHostKeywords
+      ? vpsHostKeywordListText.split(/[,\n]+/).map((k) => k.trim()).filter(Boolean)
+      : null,
+    asn_blocklist_custom: (() => {
+      const asns = asnBlocklistText.split(/[,\n]+/).map((a) => a.trim().replace(/^as/i, '').trim()).filter(Boolean)
+      return asns.length > 0 ? asns : null
+    })(),
     common_tlds_custom: useCustomCommonTlds
       ? commonTldListText.split(/[\s,]+/).map((t) => t.toLowerCase().trim()).filter(Boolean)
       : null,
-    subdomain_enabled: subdomainEnabled,
-    subdomain_score: subdomainScore,
-    night_signup_enabled: nightSignupEnabled,
-    night_signup_score: nightSignupScore,
-    language_check_enabled: languageCheckEnabled,
-    language_check_score: languageCheckScore,
-    homoglyph_matching_enabled: homoglyphMatchingEnabled,
-    no_avatar_enabled: noAvatarEnabled,
-    no_avatar_score: noAvatarScore,
-    empty_bio_enabled: emptyBioEnabled,
-    empty_bio_score: emptyBioScore,
-    no_header_enabled: noHeaderEnabled,
-    no_header_score: noHeaderScore,
-    no_posts_enabled: noPostsEnabled,
-    no_posts_score: noPostsScore,
-    invite_chain_enabled: inviteChainEnabled,
-    invite_chain_score: inviteChainScore,
-    payment_domains_enabled: paymentDomainsEnabled,
-    payment_domains_score: paymentDomainsScore,
     payment_domains_custom: useCustomPaymentDomains
       ? paymentDomainListText.split(/[\s,]+/).map((d) => d.toLowerCase().trim()).filter(Boolean)
       : null,
-    commercial_domains_enabled: commercialDomainsEnabled,
-    commercial_domains_score: commercialDomainsScore,
     commercial_domains_custom: useCustomCommercialDomains
       ? commercialDomainListText.split(/[\s,]+/).map((d) => d.toLowerCase().trim()).filter(Boolean)
       : null,
     commercial_keyword_lists: keywordLists,
     custom_keyword_groups: customKeywordGroups,
-    ipqs_email_honeypot_enabled: ipqsEmail.honeypotEnabled,
-    ipqs_email_honeypot_score: ipqsEmail.honeypotScore,
-    ipqs_email_spam_trap_enabled: ipqsEmail.spamTrapEnabled,
-    ipqs_email_spam_trap_score: ipqsEmail.spamTrapScore,
-    ipqs_email_disposable_enabled: ipqsEmail.disposableEnabled,
-    ipqs_email_disposable_score: ipqsEmail.disposableScore,
-    ipqs_email_fraud_enabled: ipqsEmail.fraudEnabled,
-    ipqs_email_fraud_bands: ipqsEmail.fraudBands,
-    ipqs_email_recent_abuse_enabled: ipqsEmail.recentAbuseEnabled,
-    ipqs_email_recent_abuse_score: ipqsEmail.recentAbuseScore,
-    ipqs_email_leaked_enabled: ipqsEmail.leakedEnabled,
-    ipqs_email_leaked_score: ipqsEmail.leakedScore,
-    ipqs_ip_bot_enabled: ipqsIp.botEnabled,
-    ipqs_ip_bot_score: ipqsIp.botScore,
-    ipqs_ip_fraud_enabled: ipqsIp.fraudEnabled,
-    ipqs_ip_fraud_bands: ipqsIp.fraudBands,
-    ipqs_ip_proxy_enabled: ipqsIp.proxyEnabled,
-    ipqs_ip_proxy_score: ipqsIp.proxyScore,
-    ipqs_ip_vpn_enabled: ipqsIp.vpnEnabled,
-    ipqs_ip_vpn_score: ipqsIp.vpnScore,
-    ipqs_ip_recent_abuse_enabled: ipqsIp.recentAbuseEnabled,
-    ipqs_ip_recent_abuse_score: ipqsIp.recentAbuseScore,
-    ipqs_ip_country_enabled: ipqsIp.countryEnabled,
-    ipqs_ip_country_entries: normalizeCountryEntries(ipqsIp.countryEntries) || null,
+    misc_signals: {
+      suspiciousTlds: { enabled: suspiciousTldsEnabled, score: suspiciousTldsScore },
+      commonTlds: { enabled: commonTldsEnabled, score: commonTldsScore },
+      subdomain: { enabled: subdomainEnabled, score: subdomainScore },
+      nightSignup: { enabled: nightSignupEnabled, score: nightSignupScore },
+      languageCheck: { enabled: languageCheckEnabled, score: languageCheckScore },
+      homoglyphMatching: { enabled: homoglyphMatchingEnabled },
+      noAvatar: { enabled: noAvatarEnabled, score: noAvatarScore },
+      emptyBio: { enabled: emptyBioEnabled, score: emptyBioScore },
+      noHeader: { enabled: noHeaderEnabled, score: noHeaderScore },
+      noPosts: { enabled: noPostsEnabled, score: noPostsScore },
+      paymentDomains: { enabled: paymentDomainsEnabled, score: paymentDomainsScore },
+      commercialDomains: { enabled: commercialDomainsEnabled, score: commercialDomainsScore },
+      inviteChain: { enabled: inviteChainEnabled, score: inviteChainScore },
+      unconfirmedEmail: { enabled: unconfirmedEmailEnabled, bands: unconfirmedEmailBands },
+      decorativeScript: { enabled: decorativeScriptEnabled, bands: decorativeScriptBands },
+      mxCustomProviders: { enabled: mxCustomProvidersEnabled, entries: normalizeMxProviderEntries(mxCustomProviderEntries) },
+    },
+    ipqs_email_signals: {
+      honeypot: { enabled: ipqsEmail.honeypotEnabled, score: ipqsEmail.honeypotScore },
+      spamTrap: { enabled: ipqsEmail.spamTrapEnabled, score: ipqsEmail.spamTrapScore },
+      disposable: { enabled: ipqsEmail.disposableEnabled, score: ipqsEmail.disposableScore },
+      fraudScore: { enabled: ipqsEmail.fraudEnabled, bands: ipqsEmail.fraudBands },
+      recentAbuse: { enabled: ipqsEmail.recentAbuseEnabled, score: ipqsEmail.recentAbuseScore },
+      leaked: { enabled: ipqsEmail.leakedEnabled, score: ipqsEmail.leakedScore },
+    },
+    ipqs_ip_signals: {
+      bot: { enabled: ipqsIp.botEnabled, score: ipqsIp.botScore },
+      fraudScore: { enabled: ipqsIp.fraudEnabled, bands: ipqsIp.fraudBands },
+      proxy: { enabled: ipqsIp.proxyEnabled, score: ipqsIp.proxyScore },
+      vpn: { enabled: ipqsIp.vpnEnabled, score: ipqsIp.vpnScore },
+      recentAbuse: { enabled: ipqsIp.recentAbuseEnabled, score: ipqsIp.recentAbuseScore },
+      country: { enabled: ipqsIp.countryEnabled, entries: normalizeCountryEntries(ipqsIp.countryEntries), defaultScore: ipqsIp.countryDefaultScore },
+    },
     username_signals: usernameSignals,
     email_signals: emailSignals,
     account_signals: accountSignals,
     activity_signals: activitySignals,
     post_signals: postSignals,
     ip_signals: ipSignals,
-    welcome_post_enabled: welcomePostEnabled,
-    welcome_post_template: welcomePostTemplate || null,
-    welcome_post_visibility: welcomePostVisibility,
-    welcome_post_min_interaction_seconds: welcomePostMinSeconds,
-    welcome_post_too_fast_reply_enabled: welcomePostTooFastReplyEnabled,
-    welcome_post_too_fast_reply_score: welcomePostTooFastReplyScore,
-    welcome_post_too_fast_fav_enabled: welcomePostTooFastFavEnabled,
-    welcome_post_too_fast_fav_score: welcomePostTooFastFavScore,
-    welcome_post_too_fast_boost_enabled: welcomePostTooFastBoostEnabled,
-    welcome_post_too_fast_boost_score: welcomePostTooFastBoostScore,
     ephemeral_token_mode: ephemeralTokenMode,
     ip_reputation_vendor: ipVendor,
     ipqs_enabled: ipqsEnabled,
     abuseipdb_enabled: abuseipdbEnabled,
+    sfs_region: sfsRegion,
     silence_action_message: normalizeMessage(silenceActionMessage, DEFAULT_ACTION_MESSAGES.silenced),
     freeze_action_message: normalizeMessage(freezeActionMessage, DEFAULT_ACTION_MESSAGES.frozen),
     suspend_action_message: normalizeMessage(suspendActionMessage, DEFAULT_ACTION_MESSAGES.suspended),
@@ -450,6 +448,10 @@ export function useScannerFormState() {
     tldListText, setTldListText,
     useCustomCommonProviders, setUseCustomCommonProviders,
     commonProviderListText, setCommonProviderListText,
+    customDisposableListText, setCustomDisposableListText,
+    useCustomVpsHostKeywords, setUseCustomVpsHostKeywords,
+    vpsHostKeywordListText, setVpsHostKeywordListText,
+    asnBlocklistText, setAsnBlocklistText,
     commonTldsEnabled, setCommonTldsEnabled,
     commonTldsScore, setCommonTldsScore,
     useCustomCommonTlds, setUseCustomCommonTlds,
@@ -471,6 +473,12 @@ export function useScannerFormState() {
     noPostsScore, setNoPostsScore,
     inviteChainEnabled, setInviteChainEnabled,
     inviteChainScore, setInviteChainScore,
+    unconfirmedEmailEnabled, setUnconfirmedEmailEnabled,
+    unconfirmedEmailBands, setUnconfirmedEmailBands,
+    decorativeScriptEnabled, setDecorativeScriptEnabled,
+    decorativeScriptBands, setDecorativeScriptBands,
+    mxCustomProvidersEnabled, setMxCustomProvidersEnabled,
+    mxCustomProviderEntries, setMxCustomProviderEntries,
     paymentDomainsEnabled, setPaymentDomainsEnabled,
     paymentDomainsScore, setPaymentDomainsScore,
     useCustomPaymentDomains, setUseCustomPaymentDomains,
@@ -491,24 +499,14 @@ export function useScannerFormState() {
     activitySignals, setActivitySignals,
     postSignals, setPostSignals,
     ipSignals, setIpSignals,
-    // welcome post
-    welcomePostEnabled, setWelcomePostEnabled,
-    welcomePostTemplate, setWelcomePostTemplate,
-    welcomePostVisibility, setWelcomePostVisibility,
-    welcomePostMinSeconds, setWelcomePostMinSeconds,
-    welcomePostTooFastReplyEnabled, setWelcomePostTooFastReplyEnabled,
-    welcomePostTooFastReplyScore, setWelcomePostTooFastReplyScore,
-    welcomePostTooFastFavEnabled, setWelcomePostTooFastFavEnabled,
-    welcomePostTooFastFavScore, setWelcomePostTooFastFavScore,
-    welcomePostTooFastBoostEnabled, setWelcomePostTooFastBoostEnabled,
-    welcomePostTooFastBoostScore, setWelcomePostTooFastBoostScore,
-    welcomePostScopeError, setWelcomePostScopeError,
+    scopeError, setScopeError,
     // token storage
     ephemeralTokenMode, setEphemeralTokenMode,
     // ip reputation vendor + per-vendor enabled
     ipVendor, setIpVendor,
     ipqsEnabled, setIpqsEnabled,
     abuseipdbEnabled, setAbuseipdbEnabled,
+    sfsRegion, setSfsRegion,
     // action messages
     silenceActionMessage, setSilenceActionMessage,
     freezeActionMessage, setFreezeActionMessage,

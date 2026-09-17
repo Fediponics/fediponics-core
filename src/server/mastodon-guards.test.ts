@@ -109,6 +109,7 @@ describe('assertAllowedMastodonMutation', () => {
     it.each([
       '/api/v1/admin/reports/123',
       '/api/v1/admin/reports/456',
+      '/api/v1/admin/domain_blocks/789',
     ])('allows PUT %s', (path) => {
       expect(() => assertAllowedMastodonMutation('PUT', path, {})).not.toThrow()
     })

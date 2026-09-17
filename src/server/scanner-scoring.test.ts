@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { RE2JS } from 're2js'
 import type { AdminAccount } from './scanner-types.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
 import { DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
@@ -6,6 +7,8 @@ import { DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNAL
 vi.mock('./db/index.js', () => ({
   getIpqsCacheEntry: vi.fn().mockReturnValue(null),
   setIpqsCacheEntry: vi.fn(),
+  getSfsCacheEntry: vi.fn().mockReturnValue(null),
+  setSfsCacheEntry: vi.fn(),
   default: {},
 }))
 
@@ -298,6 +301,10 @@ describe('scoreAccount', () => {
     const baseIpqsIp: IpqsIpResult = {
       fraud_score: 0, proxy: false, vpn: false, tor: false,
       bot_status: false, recent_abuse: false, country_code: null,
+      isp: null, domain: null, usage_type: null,
+      total_reports: null, distinct_reporters: null, abuse_velocity: null,
+      active_vpn: null, active_tor: null, is_whitelisted: null, asn: null,
+      mobile: null, hostnames: null, is_crawler: null, last_reported_at: null,
     }
 
     it('flags bot activity', async () => {
@@ -348,11 +355,11 @@ describe('scoreAccount', () => {
 
     it('flags a configured signup country and includes flag emoji in reason', async () => {
       const dns = await import('./scanner-dns.js')
-      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'RU' })
+      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'RU', isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null, active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null, is_crawler: null, last_reported_at: null })
       const { scoreAccount } = await import('./scanner-scoring.js')
       const { score, reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
         ipqsApiKey: 'testkey',
-        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: true, entries: [{ code: 'RU', score: 30 }] } },
+        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: true, entries: [{ code: 'RU', score: 30 }], defaultScore: null } },
       })
       expect(score).toBeGreaterThanOrEqual(30)
       expect(reasons.some(r => r.includes('RU') && r.includes('🇷🇺') && r.includes('+30'))).toBe(true)
@@ -360,24 +367,108 @@ describe('scoreAccount', () => {
 
     it('does not score a country not in the configured entries list', async () => {
       const dns = await import('./scanner-dns.js')
-      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'DE' })
+      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'DE', isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null, active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null, is_crawler: null, last_reported_at: null })
       const { scoreAccount } = await import('./scanner-scoring.js')
       const { reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
         ipqsApiKey: 'testkey',
-        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: true, entries: [{ code: 'RU', score: 30 }] } },
+        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: true, entries: [{ code: 'RU', score: 30 }], defaultScore: null } },
       })
       expect(reasons.some(r => r.includes('country') && r.includes('IPQualityScore'))).toBe(false)
     })
 
     it('does not score a country when the feature is disabled', async () => {
       const dns = await import('./scanner-dns.js')
-      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'RU' })
+      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'RU', isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null, active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null, is_crawler: null, last_reported_at: null })
       const { scoreAccount } = await import('./scanner-scoring.js')
       const { reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
         ipqsApiKey: 'testkey',
-        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: false, entries: [{ code: 'RU', score: 30 }] } },
+        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: false, entries: [{ code: 'RU', score: 30 }], defaultScore: null } },
       })
       expect(reasons.some(r => r.includes('country') && r.includes('IPQualityScore'))).toBe(false)
+    })
+
+    it('falls back to the default score for a country with no specific entry', async () => {
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'DE', isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null, active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null, is_crawler: null, last_reported_at: null })
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      const { score, reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey',
+        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: true, entries: [{ code: 'RU', score: 30 }], defaultScore: 5 } },
+      })
+      expect(score).toBeGreaterThanOrEqual(5)
+      expect(reasons.some(r => r.includes('DE') && r.includes('+5'))).toBe(true)
+    })
+
+    it('prefers a specific country entry over the default score', async () => {
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'RU', isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null, active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null, is_crawler: null, last_reported_at: null })
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      const { reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey',
+        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: true, entries: [{ code: 'RU', score: 30 }], defaultScore: 5 } },
+      })
+      expect(reasons.some(r => r.includes('RU') && r.includes('+30'))).toBe(true)
+    })
+
+    it('formats a negative country score without a doubled sign, and floors the total score at 0', async () => {
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code: 'IS', isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null, active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null, is_crawler: null, last_reported_at: null })
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      const { score, reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey',
+        ipqsIp: { bot: { enabled: false, score: 0 }, fraudScore: { enabled: false, bands: [] }, proxy: { enabled: false, score: 0 }, vpn: { enabled: false, score: 0 }, recentAbuse: { enabled: false, score: 0 }, country: { enabled: true, entries: [{ code: 'IS', score: -15 }], defaultScore: null } },
+      })
+      expect(score).toBeGreaterThanOrEqual(0)
+      expect(reasons.some(r => r.includes('IS') && r.includes('(-15)'))).toBe(true)
+      expect(reasons.some(r => r.includes('(+-15)'))).toBe(false)
+    })
+  })
+
+  describe('IPQS IP cache shape check', () => {
+    it('uses a fresh cache entry (has isp/domain keys) without calling the vendor API', async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      // email: null skips the (separate) email cache lookup, so this mock is only ever
+      // consulted for the IP cache call.
+      vi.mocked(dbIndex.getIpqsCacheEntry).mockResolvedValueOnce({
+        fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false,
+        recent_abuse: false, country_code: null, isp: 'DigitalOcean, LLC', domain: null, usage_type: null,
+      total_reports: null, distinct_reporters: null, abuse_velocity: null,
+      active_vpn: null, active_tor: null, is_whitelisted: null, asn: null,
+      mobile: null, hostnames: null, is_crawler: null, last_reported_at: null,
+      } satisfies IpqsIpResult)
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      const { reasons } = await scoreAccount(makeAccount({ email: undefined }), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey',
+        ipSignals: { ...DEFAULT_IP_SIGNALS, knownVpsHost: { enabled: true, score: 25 } },
+      })
+      expect(dns.checkIpqsIp).not.toHaveBeenCalled()
+      expect(reasons.some(r => r.includes('known VPS/hosting provider'))).toBe(true)
+    })
+
+    it('treats a pre-diff cache entry (no isp/domain keys) as a miss and re-fetches', async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      // Simulates a row cached before isp/domain existed on IpqsIpResult — the keys are
+      // absent entirely, not just null, because JSON.stringify never wrote them.
+      vi.mocked(dbIndex.getIpqsCacheEntry).mockResolvedValueOnce({
+        fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false,
+        recent_abuse: false, country_code: null,
+      } as IpqsIpResult)
+      vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({
+        fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false,
+        recent_abuse: false, country_code: null, isp: 'DigitalOcean, LLC', domain: null, usage_type: null,
+      total_reports: null, distinct_reporters: null, abuse_velocity: null,
+      active_vpn: null, active_tor: null, is_whitelisted: null, asn: null,
+      mobile: null, hostnames: null, is_crawler: null, last_reported_at: null,
+      })
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      const { reasons } = await scoreAccount(makeAccount({ email: undefined }), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey',
+        ipSignals: { ...DEFAULT_IP_SIGNALS, knownVpsHost: { enabled: true, score: 25 } },
+      })
+      expect(dns.checkIpqsIp).toHaveBeenCalledTimes(1)
+      expect(reasons.some(r => r.includes('known VPS/hosting provider'))).toBe(true)
     })
   })
 
@@ -923,12 +1014,12 @@ describe('scoreAccount', () => {
     }
 
     it('flags English commercial keyword in bio by default', async () => {
-      const { reasons } = await score(withNote('visit our shop for great deals'))
+      const { reasons } = await score(withNote('visit our online store for hot deals'))
       expect(reasons.some(r => r.includes('English commercial keywords'))).toBe(true)
     })
 
     it('score multiplies by number of keyword matches', async () => {
-      const { reasons } = await score(withNote('shop buy affiliate discount'))
+      const { reasons } = await score(withNote('promo affiliate discount coupon'))
       const reason = reasons.find(r => r.includes('English commercial keywords'))
       expect(reason).toBeDefined()
       expect(reason).toContain('x4')
@@ -936,7 +1027,7 @@ describe('scoreAccount', () => {
 
     it('does not flag when the list is disabled', async () => {
       const { reasons } = await score(
-        withNote('shop affiliate buy'),
+        withNote('promo affiliate coupon'),
         { commercialKeywordLists: [{ code: 'en', label: 'English', enabled: false, score: 12, custom: null }] }
       )
       expect(reasons.some(r => r.includes('English commercial keywords'))).toBe(false)
@@ -944,7 +1035,7 @@ describe('scoreAccount', () => {
 
     it('applies custom score per match', async () => {
       const { reasons } = await score(
-        withNote('shop buy'),
+        withNote('affiliate discount'),
         { commercialKeywordLists: [{ code: 'en', label: 'English', enabled: true, score: 5, custom: null }] }
       )
       const reason = reasons.find(r => r.includes('English commercial keywords'))
@@ -961,7 +1052,7 @@ describe('scoreAccount', () => {
 
     it('does not flag default words when a custom list replaces them', async () => {
       const { reasons } = await score(
-        withNote('shop affiliate'),
+        withNote('promo affiliate'),
         { commercialKeywordLists: [{ code: 'en', label: 'English', enabled: true, score: 12, custom: ['superdeal'] }] }
       )
       expect(reasons.some(r => r.includes('English commercial keywords'))).toBe(false)
@@ -977,14 +1068,28 @@ describe('scoreAccount', () => {
       expect(reasons.some(r => r.includes('Vietnamese commercial keywords'))).toBe(true)
     })
 
+    it('counts a single accented Vietnamese occurrence once, not twice, with homoglyph matching on', async () => {
+      const { reasons } = await score(withNote('mua hàng ngay hôm nay'))
+      const match = reasons.find(r => r.includes('Vietnamese commercial keywords'))
+      expect(match).toBeDefined()
+      expect(match).toContain('x1:')
+    })
+
+    it('folds Vietnamese đ so accented đ-terms are still caught', async () => {
+      const { reasons } = await score(withNote('đầu tư ngay hôm nay'))
+      const match = reasons.find(r => r.includes('Vietnamese commercial keywords'))
+      expect(match).toBeDefined()
+      expect(match).toContain('x1:')
+    })
+
     it('flags Russian commercial keyword', async () => {
       const { reasons } = await score(withNote('купить товары оптом'))
       expect(reasons.some(r => r.includes('Russian commercial keywords'))).toBe(true)
     })
 
     it('catches Cyrillic-lookalike homoglyph evasion on English keywords', async () => {
-      // "shop" with Cyrillic о (U+043E) — bypasses naive lowercase-only matching
-      const { reasons } = await score(withNote('best shоp ever'))
+      // "coupon" with Cyrillic о (U+043E) — bypasses naive lowercase-only matching
+      const { reasons } = await score(withNote('grab a cоupon today'))
       const match = reasons.find(r => r.includes('English commercial keywords'))
       expect(match).toBeDefined()
       expect(match).toContain('(homoglyph)')
@@ -998,7 +1103,7 @@ describe('scoreAccount', () => {
     })
 
     it('does not append (homoglyph) marker for natural ASCII matches', async () => {
-      const { reasons } = await score(withNote('shop affiliate buy'))
+      const { reasons } = await score(withNote('promo affiliate coupon'))
       const match = reasons.find(r => r.includes('English commercial keywords'))
       expect(match).toBeDefined()
       expect(match).not.toContain('(homoglyph)')
@@ -1007,7 +1112,7 @@ describe('scoreAccount', () => {
     it('unions matches across simple + normalized passes (Russian keyword + English homoglyph)', async () => {
       // Russian keyword survives in the simple pass (Cyrillic-text-against-Russian-list
       // works); English keyword only appears via homoglyph normalization. Both must fire.
-      const { reasons } = await score(withNote('купить shоp ru'))
+      const { reasons } = await score(withNote('купить cоupon ru'))
       expect(reasons.some(r => r.includes('Russian commercial keywords'))).toBe(true)
       const enMatch = reasons.find(r => r.includes('English commercial keywords'))
       expect(enMatch).toBeDefined()
@@ -1015,9 +1120,9 @@ describe('scoreAccount', () => {
     })
 
     it('still counts homoglyph match when simple text contains same keyword spelling', async () => {
-      // Both "shop" (clean) and "shоp" (Cyrillic о) — counts must reflect both,
+      // Both "coupon" (clean) and "cоupon" (Cyrillic о) — counts must reflect both,
       // marker must still fire.
-      const { reasons } = await score(withNote('shop and shоp deals'))
+      const { reasons } = await score(withNote('coupon and cоupon here'))
       const match = reasons.find(r => r.includes('English commercial keywords'))
       expect(match).toBeDefined()
       expect(match).toContain('x2')
@@ -1075,13 +1180,247 @@ describe('scoreAccount', () => {
       expect(m).toContain('(+7)')
     })
 
-    it('respects targets — bio-only group does not scan display name', async () => {
+    it('respects targets: bio-only group does not scan display name', async () => {
       const a = makeAccount()
       const account = { ...a, account: { ...a.account, display_name: 'deals maven', note: 'Nothing suspicious here.' } }
       const { reasons } = await score(account, {
         customKeywordGroups: [{ id: 'promo', label: 'Promo', enabled: true, score: 10, words: ['deals'], targets: { displayName: false, bio: true, posts: true } }],
       })
       expect(reasons.some(r => r.includes('"Promo" keywords'))).toBe(false)
+    })
+
+    it('matches a keyword in the username when the username target is on', async () => {
+      const account = makeAccount({ username: 'casino_king', account: { ...makeAccount().account, display_name: '', note: '' } })
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'gamble', label: 'Gamble', enabled: true, score: 10, words: ['casino'], targets: { displayName: false, bio: false, posts: false, username: true, email: false }, wordBoundary: false }],
+      })
+      expect(reasons.some(r => r.includes('"Gamble" keywords'))).toBe(true)
+    })
+
+    it('does not scan the username when the username target is off', async () => {
+      const account = makeAccount({ username: 'casino_king', account: { ...makeAccount().account, display_name: '', note: '' } })
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'gamble', label: 'Gamble', enabled: true, score: 10, words: ['casino'], targets: { displayName: true, bio: true, posts: true }, wordBoundary: false }],
+      })
+      expect(reasons.some(r => r.includes('"Gamble" keywords'))).toBe(false)
+    })
+
+    it('matches a keyword in the email when the email target is on', async () => {
+      const account = makeAccount({ email: 'promo@spamdomain.biz', account: { ...makeAccount().account, display_name: '', note: '' } })
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'dom', label: 'Domains', enabled: true, score: 10, words: ['spamdomain'], targets: { displayName: false, bio: false, posts: false, username: false, email: true }, wordBoundary: false }],
+      })
+      expect(reasons.some(r => r.includes('"Domains" keywords'))).toBe(true)
+    })
+
+    it('does not throw or match when the email target is on but the account has no email (remote account)', async () => {
+      const account = makeAccount({ email: undefined, account: { ...makeAccount().account, display_name: '', note: '' } })
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'dom', label: 'Domains', enabled: true, score: 10, words: ['spamdomain'], targets: { displayName: false, bio: false, posts: false, username: false, email: true }, wordBoundary: false }],
+      })
+      expect(reasons.some(r => r.includes('"Domains" keywords'))).toBe(false)
+    })
+
+    it('a group with targets omitted (legacy) does not scan the username', async () => {
+      const account = makeAccount({ username: 'casino_king', account: { ...makeAccount().account, display_name: '', note: '' } })
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'gamble', label: 'Gamble', enabled: true, score: 10, words: ['casino'], wordBoundary: false }],
+      })
+      expect(reasons.some(r => r.includes('"Gamble" keywords'))).toBe(false)
+    })
+
+    it('keeps per-target matchers separate: a username-only and an email-only group each match only their own field', async () => {
+      const account = makeAccount({
+        username: 'casino_king',
+        email: 'promo@spamdomain.biz',
+        account: { ...makeAccount().account, display_name: '', note: '' },
+      })
+      const { reasons } = await score(account, {
+        customKeywordGroups: [
+          // "spamdomain" lives only in the email; scanning the username must not find it.
+          { id: 'user', label: 'UserOnly', enabled: true, score: 10, words: ['spamdomain'], targets: { displayName: false, bio: false, posts: false, username: true, email: false }, wordBoundary: false },
+          // "casino" lives only in the username; scanning the email must not find it.
+          { id: 'mail', label: 'MailOnly', enabled: true, score: 10, words: ['casino'], targets: { displayName: false, bio: false, posts: false, username: false, email: true }, wordBoundary: false },
+        ],
+      })
+      expect(reasons.some(r => r.includes('"UserOnly" keywords'))).toBe(false)
+      expect(reasons.some(r => r.includes('"MailOnly" keywords'))).toBe(false)
+    })
+
+    it('matches a keyword spanning a targeted profile field and the username together', async () => {
+      const a = makeAccount()
+      const account = makeAccount({ username: 'casino_king', account: { ...a.account, display_name: 'deals maven', note: '' } })
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'mix', label: 'Mix', enabled: true, score: 10, words: ['deals', 'casino'], targets: { displayName: true, bio: false, posts: false, username: true, email: false }, wordBoundary: false }],
+      })
+      const m = reasons.find(r => r.includes('"Mix" keywords'))
+      expect(m).toBeDefined()
+      expect(m).toContain('x2')
+    })
+
+    it('does not match mid-word by default (wordBoundary omitted)', async () => {
+      const a = makeAccount()
+      const account = { ...a, account: { ...a.account, note: 'wholesaledeals available now' } }
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'promo', label: 'Promo', enabled: true, score: 10, words: ['deals'], targets: { displayName: true, bio: true, posts: true } }],
+      })
+      expect(reasons.some(r => r.includes('"Promo" keywords'))).toBe(false)
+    })
+
+    it('matches mid-word when wordBoundary is false', async () => {
+      const a = makeAccount()
+      const account = { ...a, account: { ...a.account, note: 'wholesaledeals available now' } }
+      const { reasons } = await score(account, {
+        customKeywordGroups: [{ id: 'promo', label: 'Promo', enabled: true, score: 10, words: ['deals'], targets: { displayName: true, bio: true, posts: true }, wordBoundary: false }],
+      })
+      expect(reasons.some(r => r.includes('"Promo" keywords'))).toBe(true)
+    })
+
+    describe('regex mode (useRegex: true)', () => {
+      it('matches using the pattern, not a literal phrase', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, note: 'dm me for prices' } }
+        const { reasons } = await score(account, {
+          customKeywordGroups: [{ id: 'g', label: 'Prices', enabled: true, score: 10, words: ['pric(e|ing)s?'], targets: { displayName: true, bio: true, posts: true }, useRegex: true }],
+        })
+        expect(reasons.some(r => r.includes('"Prices" (with regex) keywords'))).toBe(true)
+      })
+
+      it('ignores wordBoundary in regex mode — the pattern controls matching directly', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, note: 'wholesaledeals available now' } }
+        const { reasons } = await score(account, {
+          customKeywordGroups: [{ id: 'g', label: 'Deals', enabled: true, score: 10, words: ['deals'], targets: { displayName: true, bio: true, posts: true }, useRegex: true, wordBoundary: true }],
+        })
+        // "deals" as a bare regex matches mid-word regardless of wordBoundary,
+        // same as native regex mode ignoring \b unless the pattern adds it.
+        expect(reasons.some(r => r.includes('"Deals" (with regex) keywords'))).toBe(true)
+      })
+
+      it('skips a group whose only pattern is invalid rather than throwing', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, note: 'casino night' } }
+        const { reasons } = await score(account, {
+          customKeywordGroups: [{ id: 'g', label: 'Broken', enabled: true, score: 10, words: ['[unterminated'], targets: { displayName: true, bio: true, posts: true }, useRegex: true }],
+        })
+        expect(reasons.some(r => r.includes('"Broken" keywords'))).toBe(false)
+      })
+
+      it('respects field targets the same way literal mode does', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, display_name: 'deals maven', note: 'Nothing suspicious here.' } }
+        const { reasons } = await score(account, {
+          customKeywordGroups: [{ id: 'g', label: 'Deals', enabled: true, score: 10, words: ['deals'], targets: { displayName: false, bio: true, posts: true }, useRegex: true }],
+        })
+        expect(reasons.some(r => r.includes('"Deals" keywords'))).toBe(false)
+      })
+
+      it('matches via the precompiled RE2 path used during real scans', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, note: 'buy now, prices slashed' } }
+        const { reasons } = await score(account, {
+          compiledRegexes: {
+            paymentRe: null,
+            commercialRe: null,
+            kwPatterns: [],
+            customGroupPatterns: [
+              { label: 'Prices', score: 10, pattern: { kind: 're2', value: RE2JS.compile('pric(e|ing)s?', RE2JS.CASE_INSENSITIVE) }, targets: { displayName: true, bio: true, posts: true } },
+            ],
+          },
+        })
+        expect(reasons.some(r => r.includes('"Prices" (with regex) keywords'))).toBe(true)
+      })
+
+      it('does not add the "(with regex)" note for a literal-mode group', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, note: 'casino night' } }
+        const { reasons } = await score(account, {
+          customKeywordGroups: [{ id: 'g', label: 'Gambling', enabled: true, score: 10, words: ['casino'], targets: { displayName: true, bio: true, posts: true } }],
+        })
+        expect(reasons.some(r => r.includes('"Gambling" keywords'))).toBe(true)
+        expect(reasons.some(r => r.includes('with regex'))).toBe(false)
+      })
+    })
+
+    // Real scans use opts.compiledRegexes (precompiled once per scan) rather than
+    // customKeywordGroups (rebuilt per account); it must honor targets too.
+    describe('precompiled regex path (used during real scans)', () => {
+      it('respects targets: bio-only group does not scan display name', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, display_name: 'deals maven', note: 'Nothing suspicious here.' } }
+        const { reasons } = await score(account, {
+          compiledRegexes: {
+            paymentRe: null,
+            commercialRe: null,
+            kwPatterns: [],
+            customGroupPatterns: [
+              { label: 'Promo', score: 10, pattern: { kind: 'native', value: /\b(deals)\b/gi }, targets: { displayName: false, bio: true, posts: true } },
+            ],
+          },
+        })
+        expect(reasons.some(r => r.includes('"Promo" keywords'))).toBe(false)
+      })
+
+      it('flags a match when the keyword is in a targeted field', async () => {
+        const a = makeAccount()
+        const account = { ...a, account: { ...a.account, note: 'Check out my awesome deals!' } }
+        const { reasons } = await score(account, {
+          compiledRegexes: {
+            paymentRe: null,
+            commercialRe: null,
+            kwPatterns: [],
+            customGroupPatterns: [
+              { label: 'Promo', score: 10, pattern: { kind: 'native', value: /\b(deals)\b/gi }, targets: { displayName: true, bio: true, posts: true } },
+            ],
+          },
+        })
+        expect(reasons.some(r => r.includes('"Promo" keywords'))).toBe(true)
+      })
+
+      it('scans the username when the username target is on', async () => {
+        const account = makeAccount({ username: 'casino_king', account: { ...makeAccount().account, display_name: '', note: '' } })
+        const { reasons } = await score(account, {
+          compiledRegexes: {
+            paymentRe: null,
+            commercialRe: null,
+            kwPatterns: [],
+            customGroupPatterns: [
+              { label: 'Gamble', score: 10, pattern: { kind: 'native', value: /(casino)/gi }, targets: { displayName: false, bio: false, posts: false, username: true, email: false } },
+            ],
+          },
+        })
+        expect(reasons.some(r => r.includes('"Gamble" keywords'))).toBe(true)
+      })
+
+      it('scans the email when the email target is on', async () => {
+        const account = makeAccount({ email: 'promo@spamdomain.biz', account: { ...makeAccount().account, display_name: '', note: '' } })
+        const { reasons } = await score(account, {
+          compiledRegexes: {
+            paymentRe: null,
+            commercialRe: null,
+            kwPatterns: [],
+            customGroupPatterns: [
+              { label: 'Domains', score: 10, pattern: { kind: 'native', value: /(spamdomain)/gi }, targets: { displayName: false, bio: false, posts: false, username: false, email: true } },
+            ],
+          },
+        })
+        expect(reasons.some(r => r.includes('"Domains" keywords'))).toBe(true)
+      })
+
+      it('does not scan the email when the email target is off even if the pattern would match', async () => {
+        const account = makeAccount({ email: 'promo@spamdomain.biz', account: { ...makeAccount().account, display_name: '', note: '' } })
+        const { reasons } = await score(account, {
+          compiledRegexes: {
+            paymentRe: null,
+            commercialRe: null,
+            kwPatterns: [],
+            customGroupPatterns: [
+              { label: 'Domains', score: 10, pattern: { kind: 'native', value: /(spamdomain)/gi }, targets: { displayName: true, bio: true, posts: true, username: false, email: false } },
+            ],
+          },
+        })
+        expect(reasons.some(r => r.includes('"Domains" keywords'))).toBe(false)
+      })
     })
   })
 
@@ -1092,9 +1431,9 @@ describe('scoreAccount', () => {
     }
 
     it('does not catch Cyrillic evasion when disabled', async () => {
-      // "shop" with Cyrillic о — surrounding words are not keywords so this is the only possible match
+      // "coupon" with Cyrillic о — surrounding words are not keywords so this is the only possible match
       const { reasons } = await score(
-        withNote('a shоp around'),
+        withNote('a cоupon around'),
         { homoglyphMatching: { enabled: false } }
       )
       expect(reasons.some(r => r.includes('English commercial keywords'))).toBe(false)
@@ -1102,7 +1441,7 @@ describe('scoreAccount', () => {
 
     it('does not catch zero-width-space evasion when disabled', async () => {
       const { reasons } = await score(
-        withNote('a s​h​o​p around'),
+        withNote('a s​h​o​p now around'),
         { homoglyphMatching: { enabled: false } }
       )
       expect(reasons.some(r => r.includes('English commercial keywords'))).toBe(false)
@@ -1110,7 +1449,7 @@ describe('scoreAccount', () => {
 
     it('still catches plain ASCII keywords when disabled', async () => {
       const { reasons } = await score(
-        withNote('visit our shop for deals'),
+        withNote('visit our online store for hot deals'),
         { homoglyphMatching: { enabled: false } }
       )
       const match = reasons.find(r => r.includes('English commercial keywords'))
@@ -1139,23 +1478,50 @@ describe('scoreAccount', () => {
   })
 
   describe('language check', () => {
-    // franc is mocked globally to return 'und' (undetermined), which maps to null
-    // after the ISO 639-3 → 639-1 lookup, firing the "unknown language" branch.
+    // franc is mocked globally to return 'und' (undetermined) — tests that need a
+    // detected language override the mock with an ISO 639-3 code (e.g. 'spa' → 'es').
     async function scoreWithLang(account: AdminAccount, instanceLanguage: string, options = {}) {
       const { scoreAccount } = await import('./scanner-scoring.js')
       return scoreAccount(account, instanceLanguage, 'https://test.social', 'tok', null, new Map(), new Map(), options)
     }
 
+    async function mockDetectedLanguage(code: string) {
+      const { franc } = await import('franc')
+      vi.mocked(franc).mockReturnValue(code)
+    }
+
+    afterEach(async () => {
+      const { franc } = await import('franc')
+      vi.mocked(franc).mockReturnValue('und')
+    })
+
     const longBio = 'This biography is long enough to trigger language detection and should exceed one hundred characters in total length.'
 
-    it('flags when bio language cannot be determined and instance language is set', async () => {
+    it('flags when detected bio language differs from instance language', async () => {
+      await mockDetectedLanguage('spa')
       const a = makeAccount()
       const account = { ...a, account: { ...a.account, note: longBio } }
       const { reasons } = await scoreWithLang(account, 'en')
-      expect(reasons.some(r => r.includes("doesn't match instance language"))).toBe(true)
+      expect(reasons.some(r => r.includes("Bio/reason language (es) doesn't match instance language (en)"))).toBe(true)
+    })
+
+    it('does not flag when detected bio language matches instance language', async () => {
+      await mockDetectedLanguage('eng')
+      const a = makeAccount()
+      const account = { ...a, account: { ...a.account, note: longBio } }
+      const { reasons } = await scoreWithLang(account, 'en')
+      expect(reasons.some(r => r.includes("doesn't match instance language"))).toBe(false)
+    })
+
+    it('skips the check when bio language cannot be determined', async () => {
+      const a = makeAccount()
+      const account = { ...a, account: { ...a.account, note: longBio } }
+      const { reasons } = await scoreWithLang(account, 'en')
+      expect(reasons.some(r => r.includes("doesn't match instance language"))).toBe(false)
     })
 
     it('does not flag when languageCheck is disabled', async () => {
+      await mockDetectedLanguage('spa')
       const a = makeAccount()
       const account = { ...a, account: { ...a.account, note: longBio } }
       const { reasons } = await scoreWithLang(account, 'en', { languageCheck: { enabled: false } })
@@ -1163,6 +1529,7 @@ describe('scoreAccount', () => {
     })
 
     it('uses configurable score when provided', async () => {
+      await mockDetectedLanguage('spa')
       const a = makeAccount()
       const account = { ...a, account: { ...a.account, note: longBio } }
       const { reasons } = await scoreWithLang(account, 'en', { languageCheck: { enabled: true, score: 42 } })
@@ -1298,12 +1665,12 @@ describe('scoreAccount', () => {
       expect(reasons.some(r => r.includes('Posted within') && r.includes('min of registration'))).toBe(true)
     })
 
-    it('flags very high post rate (>10 posts/hr)', async () => {
-      // 30-min-old account, statuses_count=6 → 6/0.5hr = 12/hr
+    it('flags very high post rate (>20 posts/hr)', async () => {
+      // 30-min-old account, statuses_count=11 → 11/0.5hr = 22/hr
       const mastodon = await import('./scanner-mastodon.js')
       vi.mocked(mastodon.mastodonFetch).mockResolvedValueOnce({ data: [], next: null })
       const base = makeAccount({ created_at: THIRTY_MIN_AGO })
-      const a = { ...base, account: { ...base.account, statuses_count: 6 } }
+      const a = { ...base, account: { ...base.account, statuses_count: 11 } }
       const { scoreAccount } = await import('./scanner-scoring.js')
       const { reasons } = await scoreAccount(a, null, 'https://test.social', 'tok', null, new Map(), new Map(), {})
       expect(reasons.some(r => r.includes('Very high post rate'))).toBe(true)
@@ -1460,7 +1827,17 @@ describe('scoreAccount', () => {
         makeAccount({ email: 'user+spam@example.info' }),
         null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
       )
-      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', expect.any(Function))
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function))
+    })
+
+    it('passes the configured region to StopForumSpam', async () => {
+      const dns = await import('./scanner-dns.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      await scoreAccount(
+        makeAccount({ email: 'user+spam@example.info' }),
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { sfsRegion: 'eu' }
+      )
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', 'eu', expect.any(Function))
     })
 
     it('passes normalized email to Gravatar (+ tag stripped)', async () => {

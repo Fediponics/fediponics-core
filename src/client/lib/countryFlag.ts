@@ -1,1 +1,1 @@
-export { countryFlag } from '../../shared/countryFlag.ts'
+export { countryFlag, countryName } from '../../shared/countryFlag.ts'

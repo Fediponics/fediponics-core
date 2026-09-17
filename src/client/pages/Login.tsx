@@ -1,27 +1,27 @@
-import { useState, useEffect, useRef, FormEvent } from 'react'
+import { type ReactNode, useState, useEffect, useRef, FormEvent } from 'react'
 import { Link } from 'react-router-dom'
+import FediponicsWordmark from 'saas_else_core/components/FediponicsWordmark'
+import { useDebounce } from '../lib/useDebounce.ts'
 
-function useDebounce<T>(value: T, delay: number): T {
-  const [debounced, setDebounced] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay)
-    return () => clearTimeout(timer)
-  }, [value, delay])
-  return debounced
-}
-
-interface LoginProps {
+export interface LoginProps {
   onLogin: () => void
   forceSignIn?: boolean
+  // Optional content rendered at the top of the login card (e.g. a "back" button in SaaS).
+  topContent?: ReactNode
 }
 
-type SignupMode = 'open' | 'closed' | 'invite_only'
+export type SignupMode = 'open' | 'closed'
 
-export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
+export default function Login({ onLogin: _onLogin, forceSignIn, topContent }: LoginProps) {
   const [instance, setInstance] = useState('')
   const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get('token') ?? '')
   const [showInviteField, setShowInviteField] = useState(() => !!new URLSearchParams(window.location.search).get('token'))
-  const [signupMode, setSignupMode] = useState<SignupMode>('open')
+  const [signupMode, setSignupMode] = useState<string>('open')
+  // Single-instance lock (OSS deployments). When the server reports a locked
+  // domain we hide the instance field and sign in to that host directly. When the
+  // server requires a domain but none is configured, we block sign-in with a notice.
+  const [instanceDomain, setInstanceDomain] = useState<string | null>(null)
+  const [domainRequired, setDomainRequired] = useState(false)
   const [loading, setLoading] = useState(false)
   const [servers, setServers] = useState<string[]>([])
   const [serversLoading, setServersLoading] = useState(false)
@@ -47,24 +47,18 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
       : ''
   )
 
-  // Waitlist state
-  const [homeMode, setHomeMode] = useState<SignupMode | null>(null)
-  const [view, setView] = useState<'waitlist' | 'login'>('login')
-  const [waitlistEmail, setWaitlistEmail] = useState('')
-  const [waitlistSubmitting, setWaitlistSubmitting] = useState(false)
-  const [waitlistSuccess, setWaitlistSuccess] = useState(false)
-  const [waitlistError, setWaitlistError] = useState('')
-
-  // Check home signup mode on mount
   useEffect(() => {
     ;(async () => {
       try {
         const res = await fetch('/auth/signup-mode')
         if (res.ok) {
-          const data = await res.json() as { mode: SignupMode }
-          setHomeMode(data.mode)
-          if (data.mode === 'open' || forceSignIn) setView('login')
-          else setView('waitlist')
+          const data = await res.json() as { mode: string; instance_domain?: string | null; instance_domain_required?: boolean }
+          // The lock applies regardless of forceSignIn — a single-instance deploy
+          // must pin the host on every login surface, including /signin.
+          setInstanceDomain(data.instance_domain ?? null)
+          setDomainRequired(!!data.instance_domain_required)
+          if (data.instance_domain) setInstance(data.instance_domain)
+          if (!forceSignIn && data.mode !== 'open') setSignupMode(data.mode)
         }
       } catch { /* ignore */ }
     })()
@@ -74,7 +68,7 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
 
   useEffect(() => {
     const raw = debouncedInstance.trim().replace(/^https?:\/\//, '').replace(/\/$/, '')
-    if (!raw) { setSignupMode(homeMode ?? 'open'); return }
+    if (!raw) { setSignupMode('open'); return }
     const controller = new AbortController()
     ;(async () => {
       try {
@@ -92,15 +86,17 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
           return
         }
         if (res.ok) {
-          const data = await res.json() as { mode: SignupMode }
+          const data = await res.json() as { mode: string }
           setSignupMode(data.mode)
         }
       } catch { /* ignore */ }
     })()
     return () => controller.abort()
-  }, [debouncedInstance, homeMode])
+  }, [debouncedInstance])
 
   useEffect(() => {
+    // No instance autocomplete when the host is locked to a single instance.
+    if (instanceDomain) { setServers([]); setServersLoading(false); setShowDropdown(false); return }
     const query = debouncedInstance.trim().replace(/^https?:\/\//, '').replace(/\/$/, '')
     if (!query || rateLimited) { setServers([]); setServersLoading(false); setShowDropdown(false); return }
     setServersLoading(true)
@@ -124,7 +120,7 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
       }
     })()
     return () => controller.abort()
-  }, [debouncedInstance, rateLimited])
+  }, [debouncedInstance, rateLimited, instanceDomain])
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -152,37 +148,10 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
 
     setLoading(true)
     let url = `/auth/login?instance=${encodeURIComponent(cleaned)}`
-    if (signupMode === 'invite_only' && inviteToken.trim()) {
+    if (inviteToken.trim()) {
       url += `&invite=${encodeURIComponent(inviteToken.trim())}`
     }
     window.location.href = url
-  }
-
-  const handleWaitlistSubmit = async (e: FormEvent) => {
-    e.preventDefault()
-    setWaitlistError('')
-    const email = waitlistEmail.trim()
-    if (!email || !email.includes('@')) {
-      setWaitlistError('Please enter a valid email address.')
-      return
-    }
-    setWaitlistSubmitting(true)
-    try {
-      const res = await fetch('/auth/waitlist', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ email }),
-      })
-      if (res.ok) {
-        setWaitlistSuccess(true)
-      } else {
-        const data = await res.json() as { error?: string }
-        setWaitlistError(data.error ?? 'Something went wrong. Please try again.')
-      }
-    } catch {
-      setWaitlistError('Something went wrong. Please try again.')
-    }
-    setWaitlistSubmitting(false)
   }
 
   const footer = (
@@ -192,102 +161,30 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
     </p>
   )
 
-  if (view === 'waitlist') {
-    return (
-      <div className="min-h-screen relative flex items-center justify-center p-4" style={{ backgroundColor: '#d1fae5' }}>
-        <div className="absolute inset-0" style={{ backgroundImage: "url('/plant-background.png')", backgroundRepeat: 'repeat', backgroundSize: '200px', opacity: 0.5 }} />
-        <div className="bg-white rounded-2xl shadow-lg p-8 w-full max-w-md relative">
-          <div className="text-center mb-8">
-            <div className="text-5xl mb-3">🪴</div>
-            <h1 className="text-2xl font-bold text-gray-900">Fediponics</h1>
-            <p className="text-gray-500 mt-1 text-sm">
-            {homeMode === 'invite_only' ? 'Signups are invite only' : 'New signups are currently closed'}
-          </p>
-          </div>
-
-          {waitlistSuccess ? (
-            <div className="text-center py-4 space-y-2">
-              <div className="text-3xl">✉️</div>
-              <p className="font-medium text-gray-800">You're on the list!</p>
-              <p className="text-sm text-gray-500">We'll email you when signups open.</p>
-            </div>
-          ) : (
-            <form onSubmit={handleWaitlistSubmit} className="space-y-4">
-              <p className="text-sm text-gray-600">
-                {homeMode === 'invite_only'
-                  ? 'Want an invite? Leave your email and we\'ll reach out when there\'s space.'
-                  : 'Want to be notified when we open? Leave your email and we\'ll reach out when there\'s space.'}
-              </p>
-              <div>
-                <label htmlFor="waitlist-email" className="block text-sm font-medium text-gray-700 mb-1">
-                  Email address
-                </label>
-                <input
-                  id="waitlist-email"
-                  type="email"
-                  value={waitlistEmail}
-                  onChange={(e) => setWaitlistEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-sm"
-                  autoFocus
-                />
-              </div>
-              {waitlistError && (
-                <div className="bg-red-50 text-red-700 text-sm px-4 py-2 rounded-lg">{waitlistError}</div>
-              )}
-              <button
-                type="submit"
-                disabled={waitlistSubmitting}
-                className="w-full bg-indigo-600 text-white py-2.5 rounded-lg font-medium hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                {waitlistSubmitting ? 'Submitting…' : homeMode === 'invite_only' ? 'Request an invite' : 'Notify me when signups open'}
-              </button>
-            </form>
-          )}
-
-          <div className="mt-6 pt-5 border-t border-gray-100 text-center">
-            <button
-              onClick={() => setView('login')}
-              className="text-sm text-indigo-600 hover:text-indigo-800 transition-colors"
-            >
-              Already have an account? Sign in →
-            </button>
-          </div>
-
-          <p className="text-xs text-center text-gray-400 mt-4">
-            Your credentials are stored locally in SQLite and never sent anywhere except your
-            Mastodon instance.
-          </p>
-          {footer}
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div className="min-h-screen relative flex items-center justify-center p-4" style={{ backgroundColor: '#d1fae5' }}>
-      <div className="absolute inset-0" style={{ backgroundImage: "url('/plant-background.png')", backgroundRepeat: 'repeat', backgroundSize: '30%', opacity: 0.5 }} />
       <div className="bg-white rounded-2xl shadow-lg p-8 w-full max-w-md relative">
-        {(homeMode === 'closed' || homeMode === 'invite_only') && (
-          <div className="mb-5">
-            <button
-              onClick={() => setView('waitlist')}
-              className="text-sm text-indigo-500 hover:text-indigo-700 transition-colors"
-            >
-              ← Back
-            </button>
-          </div>
-        )}
-
+        {topContent}
         <div className="text-center mb-8">
-          <div className="text-5xl mb-3">🪴</div>
-          <h1 className="text-2xl font-bold text-gray-900">Fediponics</h1>
+          <h1><FediponicsWordmark className="h-20 mb-3" /></h1>
           <p className="text-gray-500 mt-1 text-sm">
             Sign in with your Mastodon instance to manage it
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {instanceDomain ? (
+            <div>
+              <p className="block text-sm font-medium text-gray-700 mb-1">Instance</p>
+              <div className="w-full px-4 py-2.5 border border-gray-200 bg-gray-50 rounded-lg text-sm text-gray-900 font-medium">
+                {instanceDomain}
+              </div>
+            </div>
+          ) : domainRequired ? (
+            <div className="bg-yellow-50 text-yellow-800 text-sm px-4 py-3 rounded-lg">
+              This app isn’t configured yet. The operator must set the <code className="font-mono">INSTANCE_DOMAIN</code> environment variable before anyone can sign in.
+            </div>
+          ) : (
           <div>
             <div className="flex items-center justify-between mb-1">
               <label htmlFor="instance" className="block text-sm font-medium text-gray-700">
@@ -330,7 +227,7 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
                 placeholder="mastodon.social"
                 className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-sm"
                 disabled={loading}
-                autoFocus={homeMode !== 'closed'}
+                autoFocus
                 autoComplete="off"
               />
               {showDropdown && servers.length > 0 && (
@@ -360,6 +257,7 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
               Enter just the domain, e.g. mastodon.social
             </p>
           </div>
+          )}
 
           {signupMode === 'invite_only' && (
             <div>
@@ -403,7 +301,7 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
 
           <button
             type="submit"
-            disabled={loading || rateLimited}
+            disabled={loading || rateLimited || (domainRequired && !instanceDomain)}
             className="w-full bg-indigo-600 text-white py-2.5 rounded-lg font-medium hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {loading ? 'Redirecting...' : 'Sign in with Mastodon'}

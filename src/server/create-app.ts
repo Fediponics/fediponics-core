@@ -3,41 +3,93 @@ import express, { Request, Response, NextFunction, Router, RequestHandler } from
 import path from 'path'
 import helmet from 'helmet'
 import { rateLimit } from 'express-rate-limit'
-import authRouter, { getSessionIdFromRequest } from './auth.js'
+import { createAuthRouter, getSessionIdFromRequest, type AuthHooks } from './auth.js'
 import mastodonProxyRouter from './api/mastodon-proxy.js'
+import appUsersRouter from './api/app-users.js'
+import { createAppAdminRouter } from './api/app-admin.js'
 import scannerRouter from './scanner-routes.js'
 import notificationRouter from './notification-routes.js'
+import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
+import webhookConfigRouter from './webhook-routes.js'
+import iftasRouter from './iftas-routes.js'
 import {
   getSessionById,
   getOrCreateScannerConfig,
+  getInstanceByWebhookParam,
   getInstanceIdByHostname,
+  getInstanceSetting,
+  getOnboardingConfig,
   getPublicScannerProfile,
   getAllEnabledScannerInstanceIds,
+  getAllInstanceUrls,
   migrateEncryptAtRest,
+  verifyEncryptionKeyAgainstExistingData,
+  getAppRole,
+  recordWebhookDelivery,
+  hasScannerActionForAccount,
+  hasEnabledChannelSubscribedTo,
 } from './db/index.js'
-import { startScanner, stopScanner, runScan, isScannerGloballyDisabled } from './scanner.js'
+import type { ActiveSession } from './db/index.js'
+import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGloballyDisabled } from './scanner.js'
+import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
+import { startIftasTick } from './iftas-tick.js'
+import { notify } from './notifications/index.js'
 import { initEncryption } from './encryption.js'
+import { loadDisposableDomains, loadDisposableAltDomains } from './scanner-constants.js'
+import { startEventLoopMonitoring } from './process-health.js'
+import { getLockedDomain, normalizeDomain } from './instance-lock.js'
+import { getScannerEntitlements } from './entitlements-hooks.js'
+import db from './db/client.js'
 
-// Injection surface for the SaaS layer. With no hooks, createCoreApp produces a
-// complete standalone OSS server (auth + scanner + notifications + bot-scanner +
-// the Mastodon proxy + static client serving).
+// Preserves the raw request body alongside express.json()'s parsed
+// req.body, so a handler mounted after the parser can still verify an
+// HMAC signature over the original bytes.
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      rawBody?: Buffer
+    }
+  }
+}
+
+// How long to hold an 'account_registered' notification, giving a
+// scanner run triggered by the same webhook a chance to act first — if it
+// does, scanner_action already covers it and the signup one is skipped.
+const NEW_ACCOUNT_NOTIFY_DELAY_MS = Number(process.env.NEW_ACCOUNT_NOTIFY_DELAY_MS ?? 8000)
+
+// Injection surface for the SaaS layer. With no hooks, createCoreApp
+// produces a complete standalone OSS server.
 export interface CoreAppHooks {
-  // Extra routers mounted under /api, after the core Mastodon proxy and after
-  // the session-injection middleware (so req.session is available).
+  // Extra routers mounted under /api, after the session-injection
+  // middleware (so req.session is available).
   apiRouters?: Router[]
-  // Extra top-level mounts applied BEFORE the CSRF guard and the /api session
-  // middleware — i.e. they bypass both. Only for endpoints that authenticate
-  // themselves and don't need CSRF (e.g. the Pirsch analytics proxy).
+  // Extra routers mounted under /auth (SaaS-only endpoints).
+  authRouters?: Router[]
+  // Top-level mounts applied BEFORE the CSRF guard and /api session
+  // middleware — only for endpoints that authenticate themselves.
   preAuthMounts?: { path: string; handler: RequestHandler }[]
-  // Invoked when an async webhook-triggered scan fails (e.g. Sentry capture).
-  onWebhookError?: (err: unknown, instanceId: number) => void
-  // Invoked in the /api session middleware with the resolved session
-  // (e.g. Sentry.setUser).
+  // Invoked when an async webhook-triggered scan fails.
+  onWebhookError?: (err: unknown, instanceId: string) => void
+  // Invoked in the /api session middleware with the resolved session.
   onSession?: (session: NonNullable<Request['session']>) => void
-  // Attach an error handler before the built-in JSON 500 handler
-  // (e.g. Sentry.setupExpressErrorHandler).
+  // Invoked once per /api request after session resolution. Return false
+  // to stop the request (the hook sends its own response) — used by SaaS
+  // to gate on subscription status.
+  apiGate?: (req: Request, res: Response) => boolean | Promise<boolean>
+  // Attach an error handler before the built-in JSON 500 handler.
   setupErrorHandler?: (app: express.Express) => void
+  // Merges extra fields into GET /auth/status (e.g. linked_instances).
+  authStatusExtra?: (session: ActiveSession) => Record<string, unknown>
+  onLoginToken?: AuthHooks['onLoginToken']
+  validateSignup?: AuthHooks['validateSignup']
+  onDeleteInstance?: AuthHooks['onDeleteInstance']
+  // SaaS mode: allow any Mastodon instance to sign in. Omitted = locked
+  // to process.env.INSTANCE_DOMAIN.
+  multiTenant?: AuthHooks['multiTenant']
+  // Extra signup modes PUT /api/app/settings accepts (e.g. 'invite_only').
+  extraSignupModes?: string[]
 }
 
 export interface CoreAppOptions {
@@ -47,59 +99,172 @@ export interface CoreAppOptions {
   rateLimiting?: boolean
 }
 
+function escapeHtml(str: string): string {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+// Not a real secret — used so the webhook signature check below always
+// performs a genuine HMAC computation even with no per-instance secret.
+const WEBHOOK_DUMMY_HMAC_KEY = crypto.randomBytes(32).toString('hex')
+
+// Set once per process start. Exposed via /health so the client can detect a
+// deploy (the process restarting) and prompt a refresh, even without a
+// package.json version bump.
+const BOOTED_AT = new Date().toISOString()
+
 export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions = {}): express.Express {
   const { rateLimiting = true } = options
   const passthrough: RequestHandler = (_req, _res, next) => next()
-  // When rate limiting is disabled (tests) each limiter becomes a no-op, so the
-  // real middleware ORDER is still exercised without the request-count caps.
+  // When rate limiting is disabled (tests) each limiter is a no-op, so
+  // middleware ORDER is still exercised without the request-count caps.
   const limiter = (opts: Parameters<typeof rateLimit>[0]): RequestHandler =>
     rateLimiting ? rateLimit(opts) : passthrough
 
   const app = express()
-  // Trust the first proxy in front of the app (nginx/caddy) so rate limiting
-  // uses the real client IP from X-Forwarded-For. Set TRUST_PROXY=false to disable.
-  const trustProxy = process.env.TRUST_PROXY ?? '1'
+  // Trust the first proxy in front of the app (nginx/caddy) so rate
+  // limiting uses the real client IP from X-Forwarded-For. Defaults to
+  // trusting a proxy only in production — dev/test have no real proxy in
+  // front, so trusting an unvetted X-Forwarded-For there would let any
+  // client spoof its own rate-limit key. Override explicitly with TRUST_PROXY.
+  const trustProxyDefault = process.env.NODE_ENV === 'production' ? '1' : 'false'
+  const trustProxy = process.env.TRUST_PROXY ?? trustProxyDefault
   if (trustProxy !== 'false') app.set('trust proxy', isNaN(Number(trustProxy)) ? trustProxy : Number(trustProxy))
   app.use(helmet({ contentSecurityPolicy: { directives: { ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'img-src': ["'self'", 'data:', 'https:'] } } }))
+  // Helmet doesn't ship a Permissions-Policy default (removed upstream for
+  // lack of a stable standard) — none of these browser features are used.
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
+    next()
+  })
 
-  // Webhook receiver — before json() and CSRF middleware; uses raw body for HMAC verification
-  app.post('/webhooks/:instanceId', express.raw({ type: '*/*', limit: '100kb' }), (req: Request, res: Response) => {
-    const instanceId = Number(req.params.instanceId)
-    if (isNaN(instanceId)) { res.status(400).end(); return }
-
-    const config = getOrCreateScannerConfig(instanceId)
-    if (!config.enabled || !config.webhook_secret) {
-      res.status(404).end(); return
-    }
-
+  // Webhook receiver, mounted before json() and CSRF middleware; uses raw
+  // body for HMAC verification. A single Mastodon-side subscription (one
+  // URL, one secret) feeds two independent consumers below (bot scanner,
+  // onboarding), each gated on its own feature's `enabled` flag; the
+  // secret itself is instance-wide, not owned by either feature (see
+  // webhook-routes.ts / db/instances.ts).
+  app.post('/webhooks/:instanceId', express.raw({ type: '*/*', limit: '100kb' }), async (req: Request, res: Response) => {
+    // :instanceId is the UUID for current registrations, but servers that
+    // registered before the id swap still POST the old numeric id;
+    // getInstanceByWebhookParam resolves either form.
+    const instance = getInstanceByWebhookParam(req.params.instanceId as string)
+    // Always run this lookup, even for a nonexistent instance — short-
+    // circuiting would let a caller enumerate real IDs by the missing
+    // round-trip (same enumeration concern the HMAC dummy-key addresses
+    // for signature timing).
+    const webhookSecret = getInstanceSetting(instance?.instance_url ?? '', 'webhook_secret')
     const signature = req.headers['x-hub-signature'] as string | undefined
-    if (!signature) { res.status(401).end(); return }
 
-    const expected = 'sha256=' + crypto.createHmac('sha256', config.webhook_secret)
+    // Always run a real HMAC, with a dummy key when there's no genuine
+    // secret, so a nonexistent/unconfigured instance responds no faster
+    // than a wrong signature — otherwise status codes leak which
+    // instances have a webhook configured.
+    const expected = 'sha256=' + crypto.createHmac('sha256', webhookSecret ?? WEBHOOK_DUMMY_HMAC_KEY)
       .update(req.body as Buffer)
       .digest('hex')
 
-    try {
-      if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
-        res.status(401).end(); return
-      }
-    } catch {
-      res.status(401).end(); return
+    let signatureMatches = false
+    if (signature) {
+      try {
+        signatureMatches = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+      } catch { /* length mismatch, signatureMatches stays false */ }
     }
 
-    let payload: { event?: string }
-    try {
-      payload = JSON.parse((req.body as Buffer).toString()) as { event?: string }
-    } catch {
-      res.status(400).end(); return
+    if (!instance || !webhookSecret || !signature || !signatureMatches) {
+      // Respond before touching the DB, or a real instanceId would
+      // measurably lag the identical-looking 404 for a made-up one,
+      // reopening the timing side-channel closed above.
+      res.status(404).end()
+      // Recorded for any known instance, even rejected — the only place
+      // an admin sees Mastodon called at all, since a mismatch gets the
+      // same 404 Mastodon treats as "delivered, don't retry."
+      if (instance) {
+        await recordWebhookDelivery(instance.id, {
+          event: null,
+          username: null,
+          signaturePresent: Boolean(signature),
+          signatureValid: signatureMatches,
+          outcome: !webhookSecret ? 'no_secret_configured' : !signature ? 'missing_signature' : 'bad_signature',
+        })
+      }
+      return
     }
+
+    // Past the guard, instance is known; use its UUID downstream.
+    const instanceId = instance.id
+    let payload: { event?: string; object?: { id?: string; username?: string; created_at?: string } }
+    try {
+      payload = JSON.parse((req.body as Buffer).toString()) as typeof payload
+    } catch {
+      res.status(400).end()
+      await recordWebhookDelivery(instanceId, {
+        event: null, username: null, signaturePresent: true, signatureValid: true, outcome: 'invalid_json',
+      })
+      return
+    }
+    await recordWebhookDelivery(instanceId, {
+      event: payload.event ?? null,
+      username: payload.object?.username ?? null,
+      signaturePresent: true,
+      signatureValid: true,
+      outcome: payload.event === 'account.created' ? 'processed' : 'ignored_event',
+    })
     if (payload.event === 'account.created') {
+      // Independent of the scanner: 'account_registered' subscribers want
+      // every signup. Skip entirely when nothing's subscribed — the
+      // common case, since channels default to scanner_action only.
+      if (payload.object?.id && await hasEnabledChannelSubscribedTo(instanceId, 'account_registered')) {
+        const accountId = payload.object.id
+        const username = payload.object?.username ?? null
+        // Held for a beat first — if the scanner acts within that window,
+        // a both-subscribed channel gets the more informative
+        // scanner_action instead. Reduces the common case, doesn't
+        // guarantee it: a slow scan can still produce both messages.
+        setTimeout(async () => {
+          try {
+            const event = {
+              kind: 'account_registered' as const,
+              instanceId,
+              instanceUrl: instance.instance_url,
+              accountId,
+              username,
+            }
+            if (await hasScannerActionForAccount(instanceId, accountId)) {
+              notify(event, channel => !channel.events.includes('scanner_action'))
+            } else {
+              notify(event)
+            }
+          } catch (err) {
+            console.error(`[webhook:${instanceId}] account_registered notify check failed:`, err)
+          }
+        }, NEW_ACCOUNT_NOTIFY_DELAY_MS).unref()
+      }
+
+      const scannerConfig = getOrCreateScannerConfig(instanceId)
       if (isScannerGloballyDisabled()) {
         console.log(`[webhook:${instanceId}] account.created — scan skipped (globally disabled)`)
-      } else {
-        console.log(`[webhook:${instanceId}] account.created — triggering scan`)
-        runScan(instanceId).catch(err => {
-          console.error(`[webhook:${instanceId}] runScan failed:`, err)
+      } else if (scannerConfig.enabled && getScannerEntitlements(instanceId).webhookScanningEnabled) {
+        const username = payload.object?.username
+        if (username) {
+          console.log(`[webhook:${instanceId}] account.created — scanning @${username}`)
+          runScanByHandles(instanceId, [username], false, { trigger: 'webhook' }).catch(err => {
+            console.error(`[webhook:${instanceId}] runScanByHandles failed:`, err)
+            hooks.onWebhookError?.(err, instanceId)
+          })
+        } else {
+          console.log(`[webhook:${instanceId}] account.created — no username in payload, triggering full scan`)
+          runScan(instanceId, false, { trigger: 'webhook' }).catch(err => {
+            console.error(`[webhook:${instanceId}] runScan failed:`, err)
+            hooks.onWebhookError?.(err, instanceId)
+          })
+        }
+      }
+
+      if (isScannerGloballyDisabled()) {
+        console.log(`[webhook:${instanceId}] account.created — onboarding enqueue skipped (globally disabled)`)
+      } else if ((await getOnboardingConfig(instanceId)).enabled && getScannerEntitlements(instanceId).onboardingEnabled) {
+        enqueueOnboardingSignupFromWebhook(instanceId, payload.object).catch(err => {
+          console.error(`[webhook:${instanceId}] enqueueOnboardingSignupFromWebhook failed:`, err)
           hooks.onWebhookError?.(err, instanceId)
         })
       }
@@ -108,14 +273,26 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     res.status(200).end()
   })
 
-  app.use(express.json({ limit: '50kb' }))
+  app.use(express.json({ limit: '50kb', verify: (req: Request, _res: Response, buf: Buffer) => { req.rawBody = buf } }))
+
+  app.get('/health', (_req: Request, res: Response) => {
+    res.json({ status: 'ok', startedAt: BOOTED_AT })
+  })
+
+  app.get('/ready', (_req: Request, res: Response) => {
+    try {
+      db.prepare('SELECT 1').get()
+      res.json({ status: 'ok', db: 'ok' })
+    } catch {
+      res.status(503).json({ status: 'error', db: 'error' })
+    }
+  })
 
   const authLimiter = limiter({
     windowMs: 15 * 60 * 1000,
-    // Applied to both /auth/login and /auth/callback, so each full OAuth round
-    // trip consumes 2. Default 30 = ~15 logins/15 min per IP. Env-tunable so the
-    // e2e suite (which drives ~20 logins from one IP) can raise it without
-    // weakening the production default.
+    // Applies to /auth/login AND /auth/callback, so each OAuth round
+    // trip consumes 2. Default 30 = ~15 logins/15 min per IP.
+    // Env-tunable so the e2e suite (~20 logins from one IP) can raise it.
     max: Number(process.env.AUTH_RATE_LIMIT_MAX ?? 30),
     standardHeaders: true,
     legacyHeaders: false,
@@ -126,21 +303,15 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     standardHeaders: true,
     legacyHeaders: false,
   })
-  const waitlistLimiter = limiter({
-    windowMs: 60 * 60 * 1000,
-    max: 10,
-    standardHeaders: true,
-    legacyHeaders: false,
-  })
   const scannerProfileLimiter = limiter({
     windowMs: 60 * 1000,
     max: 60,
     standardHeaders: true,
     legacyHeaders: false,
   })
-  // Stateless bot-scanner endpoint: cheap IP-based limit absorbs unverified
-  // noise before any Mastodon call. A stricter per-instance limit (1/min) runs
-  // inside the route handler after token verification.
+  // Stateless bot-scanner endpoint: cheap IP-based limit absorbs
+  // unverified noise; a stricter per-instance 1/min runs after token
+  // verification.
   const botScannerIpLimiter = limiter({
     windowMs: 60 * 1000,
     max: 20,
@@ -149,15 +320,15 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   })
   app.use('/auth/login', authLimiter)
   app.use('/auth/callback', authLimiter)
+  app.use('/auth/switch', authLimiter)
   app.use('/auth/signup-mode', signupModeLimiter)
-  app.use('/auth/waitlist', waitlistLimiter)
 
   for (const m of hooks.preAuthMounts ?? []) app.use(m.path, m.handler)
 
   // Scanner profile — requires any valid session (GET only, no CSRF needed)
-  app.get('/public/scanner/:hostname', scannerProfileLimiter, (req: Request, res: Response) => {
+  app.get('/public/scanner/:hostname', scannerProfileLimiter, async (req: Request, res: Response) => {
     const sessionId = getSessionIdFromRequest(req)
-    if (!sessionId || !getSessionById(sessionId)) { res.status(401).json({ error: 'Not authenticated' }); return }
+    if (!sessionId || !(await getSessionById(sessionId))) { res.status(401).json({ error: 'Not authenticated' }); return }
     const hostname = req.params.hostname as string
     const instance = getInstanceIdByHostname(hostname)
     if (!instance) { res.status(404).json({ error: 'Not found' }); return }
@@ -183,13 +354,34 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     }
     next()
   })
-  app.use('/auth', authRouter)
+  app.get('/auth/status', async (req: Request, res: Response) => {
+    const sessionId = getSessionIdFromRequest(req)
+    if (!sessionId) { res.json({ authenticated: false }); return }
+    const session = await getSessionById(sessionId)
+    if (!session) { res.json({ authenticated: false }); return }
+    res.json({
+      authenticated: true,
+      instance_url: session.instance.instance_url,
+      username: session.token.username,
+      scope: session.token.scope,
+      app_role: getAppRole(session.token.app_user_id),
+      instance_color: session.token.color,
+      ...hooks.authStatusExtra?.(session),
+    })
+  })
+  app.use('/auth', createAuthRouter({
+    onLoginToken: hooks.onLoginToken,
+    validateSignup: hooks.validateSignup,
+    onDeleteInstance: hooks.onDeleteInstance,
+    multiTenant: hooks.multiTenant,
+  }))
+  for (const r of hooks.authRouters ?? []) app.use('/auth', r)
 
   // Resolve session from cookie and attach to req for all /api routes
-  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
     const sessionId = getSessionIdFromRequest(req)
     if (sessionId) {
-      const session = getSessionById(sessionId)
+      const session = await getSessionById(sessionId)
       if (session) req.session = session
     }
     if (!req.session) {
@@ -197,16 +389,21 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       return
     }
     hooks.onSession?.(req.session)
+    if (hooks.apiGate && !(await hooks.apiGate(req, res))) return
     next()
   })
 
   app.use('/api/scanner', scannerRouter)
   app.use('/api/notifications', notificationRouter)
+  app.use('/api/onboarding', onboardingRouter)
+  app.use('/api/webhook', webhookConfigRouter)
+  app.use('/api/iftas', iftasRouter)
   app.use('/api', mastodonProxyRouter)
+  app.use('/api', appUsersRouter)
+  app.use('/api', createAppAdminRouter(hooks.extraSignupModes))
   for (const r of hooks.apiRouters ?? []) app.use('/api', r)
 
-  // Any unmatched /api request returns JSON 404 — prevents the SPA fallback below
-  // from serving HTML to JSON clients.
+  // Any unmatched /api request returns JSON 404, not the SPA fallback's HTML.
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Not found' })
   })
@@ -222,39 +419,137 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
 
   hooks.setupErrorHandler?.(app)
 
-  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
     console.error(err)
-    res.status(500).json({ error: 'Internal server error', sentryId: (res as Response & { sentry?: string }).sentry })
+    const sentryId = (res as Response & { sentry?: string }).sentry
+    const isApiPath = /^\/(api|webhooks|bot-scanner|public|health|ready)/.test(req.path)
+    if (isApiPath) {
+      res.status(500).json({ error: 'Internal server error', sentryId })
+      return
+    }
+    const devDetail = process.env.NODE_ENV !== 'production'
+      ? `<pre>${escapeHtml(err.stack ?? err.message)}</pre>`
+      : ''
+    const sentryLine = sentryId ? `<p class="meta">Error ID: ${escapeHtml(sentryId)}</p>` : ''
+    res.status(500).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Server Error — Fediponics</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 48px; max-width: 480px; width: 100%; text-align: center; }
+    h1 { font-size: 64px; font-weight: 700; color: #6366f1; margin-bottom: 8px; }
+    h2 { font-size: 20px; font-weight: 600; margin-bottom: 12px; }
+    p { color: #94a3b8; line-height: 1.6; margin-bottom: 24px; }
+    a { display: inline-block; background: #6366f1; color: #fff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; }
+    a:hover { background: #4f46e5; }
+    .meta { font-size: 12px; color: #475569; margin-top: 16px; margin-bottom: 0; }
+    pre { text-align: left; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 16px; font-size: 12px; color: #94a3b8; overflow: auto; margin-top: 24px; white-space: pre-wrap; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>500</h1>
+    <h2>Something went wrong</h2>
+    <p>An unexpected error occurred. Our team has been notified.</p>
+    <a href="/">Back to Home</a>
+    ${sentryLine}
+    ${devDetail}
+  </div>
+</body>
+</html>`)
   })
 
   return app
 }
 
-// Initialise encryption, run at-rest migration, start listening, boot the
-// per-instance scanners, and wire graceful shutdown. Shared by both the OSS and
-// SaaS entry points.
-export function startServer(app: express.Express): void {
-  const PORT = process.env.PORT ?? 3000
+export interface StartServerOptions {
+  // Must mirror createCoreApp's multiTenant hook — SaaS mode skips
+  // single-instance reconciliation. Defaults to single-instance (OSS).
+  multiTenant?: boolean
+  // SaaS-only hook that resolves FEDIPONICS_ENCRYPTION_KEY from AWS KMS
+  // before initEncryption() runs (see src/saas/server/kms.ts). Core has no
+  // default implementation and no AWS dependency — the OSS entry point
+  // simply doesn't pass this, and the raw env var is used as-is.
+  resolveEncryptionKey?: () => Promise<void>
+}
 
+// Resolves the encryption key (via KMS in SaaS, or the raw env var already
+// set in OSS), loads it, and confirms it actually decrypts existing data
+// before the server starts serving traffic. Exported separately from
+// startServer for direct testing, since startServer's own app.listen()/
+// scanner-boot side effects make it unsuitable to exercise in a unit test.
+export async function initializeEncryptionAtBoot(resolveEncryptionKey?: () => Promise<void>): Promise<void> {
   try {
+    await resolveEncryptionKey?.()
     initEncryption()
+    verifyEncryptionKeyAgainstExistingData()
+    // Shrinks the window the raw key sits in the environment for a crash
+    // dump or misbehaving logger to expose. Safe: initEncryption() has
+    // already copied it into its own module-private variable, and nothing
+    // else in the app reads this env var again.
+    delete process.env.FEDIPONICS_ENCRYPTION_KEY
   } catch (err) {
     console.error(err)
     process.exit(1)
   }
+}
+
+// Refuse to boot a single-instance (OSS) deployment whose database
+// already holds an instance for a host other than INSTANCE_DOMAIN. This
+// catches an operator changing INSTANCE_DOMAIN across a restart, which
+// would otherwise leave the old instance — and its background scanner —
+// running under the new "locked" domain.
+export function reconcileSingleInstance(multiTenant: boolean): void {
+  const locked = getLockedDomain(multiTenant)
+  if (locked == null) return // multi-tenant, or single-instance not yet configured
+  const mismatched = getAllInstanceUrls().filter(u => normalizeDomain(u) !== locked)
+  if (mismatched.length > 0) {
+    console.error(
+      `[boot] INSTANCE_DOMAIN=${locked} but the database already contains a different instance: ` +
+      `${mismatched.join(', ')}. Refusing to start. Set INSTANCE_DOMAIN back to the original host, ` +
+      `or remove the old instance's data before switching domains.`
+    )
+    process.exit(1)
+  }
+}
+
+// Initialise encryption, run at-rest migration, start listening, boot
+// per-instance scanners, wire graceful shutdown. Shared by OSS and SaaS.
+export async function startServer(app: express.Express, options: StartServerOptions = {}): Promise<void> {
+  const PORT = process.env.PORT ?? 3000
+
+  await initializeEncryptionAtBoot(options.resolveEncryptionKey)
   migrateEncryptAtRest()
+  reconcileSingleInstance(options.multiTenant ?? false)
+  loadDisposableDomains().catch(() => {})
+  loadDisposableAltDomains().catch(() => {})
+  startEventLoopMonitoring()
 
   const server = app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`)
     for (const instanceId of getAllEnabledScannerInstanceIds()) {
-      startScanner(instanceId)
+      startScanner(instanceId, { jitterFirstRun: true })
     }
+    startOnboardingTick()
+    startIftasTick()
+    // Tells PM2 (wait_ready: true) the process is actually listening, so it
+    // doesn't tear down the previous instance until this one is up.
+    process.send?.('ready')
   })
 
-  process.on('SIGTERM', () => {
+  // PM2's default stop/restart signal is SIGINT, not SIGTERM - handle both so
+  // a deploy always drains in-flight requests and stops scanners cleanly
+  // instead of PM2 force-killing the process after kill_timeout.
+  const shutdown = (): void => {
     for (const instanceId of getAllEnabledScannerInstanceIds()) {
       stopScanner(instanceId)
     }
     server.close()
-  })
+  }
+  process.on('SIGTERM', shutdown)
+  process.on('SIGINT', shutdown)
 }

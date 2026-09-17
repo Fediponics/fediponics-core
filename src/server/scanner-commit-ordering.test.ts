@@ -1,0 +1,190 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import crypto from 'node:crypto'
+
+process.env.DB_PATH = ':memory:'
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+// instanceFetch (ssrf.ts) uses undici's hardenedFetch which bypasses vi.stubGlobal('fetch').
+// Setting ALLOW_TEST_INSTANCE makes instanceFetch fall back to globalThis.fetch for the
+// test URL, so our vi.stubGlobal stub intercepts those calls.
+process.env.ALLOW_TEST_INSTANCE = 'https://example.social'
+
+// Mock the entire DNS/RDAP module so no real network calls happen during scoring.
+// fetchPublicResource uses undici's hardenedFetch which bypasses vi.stubGlobal('fetch').
+vi.mock('./scanner-dns.js', () => ({
+  checkDomainMx: vi.fn().mockResolvedValue({
+    domain: 'example.social', hasMx: true, delegatesToDisposable: false,
+    records: [], spf: 'none', dmarc: 'none', rdap: null,
+  }),
+  checkDomainRdap: vi.fn().mockResolvedValue(null),
+  checkDomainHttps: vi.fn().mockResolvedValue(true),
+  checkStopForumSpam: vi.fn().mockResolvedValue(0),
+  checkGravatar: vi.fn().mockResolvedValue(false),
+  checkTorExitNode: vi.fn().mockResolvedValue(false),
+  checkIpqsEmail: vi.fn().mockResolvedValue(null),
+  checkIpqsIp: vi.fn().mockResolvedValue(null),
+  checkAbuseIpdbIp: vi.fn().mockResolvedValue(null),
+  registeredDomain: vi.fn((d: string) => d),
+  parseRdapResponse: vi.fn().mockReturnValue(null),
+}))
+
+// Lenient fetch mock: scripted routes win; everything else returns 200 with {}
+// so unrelated network paths (RDAP, etc.) don't throw in the ordering test.
+// `remaining` sets the x-ratelimit-remaining header the scanner reads for its
+// budget check (default 300 = plenty).
+function mockFetch(routes: Array<{ match: string; status: number; body?: unknown; text?: string }>, remaining = '300') {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString()
+    const hit = routes.find(r => url.includes(r.match))
+    const { status, body, text } = hit ?? { status: 200, body: {}, text: undefined }
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      headers: {
+        get: (h: string) =>
+          h === 'x-ratelimit-remaining' ? remaining
+          : h === 'x-ratelimit-limit' ? '300'
+          : h === 'x-ratelimit-reset' ? new Date(Date.now() + 300_000).toISOString()
+          : null,
+      },
+      json: () => Promise.resolve(body ?? {}),
+      text: () => Promise.resolve(text ?? ''),
+    } as unknown as Response
+  })
+}
+
+// One local account with enough fields to pass through scoreAccount
+const oneAccount = {
+  id: '12345',
+  username: 'newuser',
+  domain: null,
+  email: 'newuser@example.social',
+  created_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+  ip: '93.184.216.34',
+  ips: [{ ip: '93.184.216.34', used_at: new Date().toISOString() }],
+  confirmed: true,
+  suspended: false,
+  silenced: false,
+  disabled: false,
+  approved: true,
+  invite_request: null,
+  invited_by_account: null,
+  account: {
+    display_name: 'New User',
+    note: '',
+    avatar: 'https://example.social/avatar.jpg',
+    header: 'https://example.social/header.jpg',
+    bot: false,
+    fields: [],
+    followers_count: 0,
+    following_count: 0,
+    statuses_count: 0,
+    created_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+    last_status_at: null,
+  },
+}
+
+async function setup() {
+  vi.resetModules()
+  const { initEncryption, encrypt } = await import('./encryption.js')
+  initEncryption()
+  const db = await import('./db/index.js')
+  const rawDb = db.default
+
+  const instanceId = globalThis.crypto.randomUUID();
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://example.social', 'cid', 'csec')
+
+  rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(globalThis.crypto.randomUUID(), instanceId, encrypt('test-token'), 'Bearer', 'read write admin:read')
+
+  const { runScan } = await import('./scanner.js')
+  return { db, instanceId, runScan }
+}
+
+describe('scan results commit', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+
+  it('writes account_scan_results on a real run', async () => {
+    const { db, instanceId, runScan } = await setup()
+
+    vi.stubGlobal('fetch', mockFetch([
+      { match: 'admin/accounts?limit=1', status: 200, body: [] },
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [oneAccount] },
+    ]))
+
+    await runScan(instanceId)
+
+    const results = await db.getAccountScanResults(instanceId)
+    expect(results).toHaveLength(1)
+    expect(results[0].account_id).toBe('12345')
+  })
+
+  it('does not write account_scan_results on a dry run', async () => {
+    const { db, instanceId, runScan } = await setup()
+
+    vi.stubGlobal('fetch', mockFetch([
+      { match: 'admin/accounts?limit=1', status: 200, body: [] },
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [oneAccount] },
+    ]))
+
+    await runScan(instanceId, true) // dryRun=true
+
+    expect(await db.getAccountScanResults(instanceId)).toHaveLength(0)
+  })
+
+  it('persists a deferral warning without clobbering the last run summary', async () => {
+    const { db, instanceId, runScan } = await setup()
+
+    const routes = [
+      { match: 'admin/accounts?limit=1', status: 200, body: [] },
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [oneAccount] },
+    ]
+
+    // First a healthy run so there's a real last-run summary to protect.
+    vi.stubGlobal('fetch', mockFetch(routes, '300'))
+    await runScan(instanceId)
+    const afterRun = db.getOrCreateScannerConfig(instanceId)
+    expect(afterRun.last_run_checked).toBe(1)
+    expect(afterRun.last_run_warnings).toBeNull()
+
+    // Then a cycle where remaining=50 is below the budget needed to scan the one
+    // account (actionBudget + INTERACTIVE_RESERVE), so it defers before scoring.
+    vi.stubGlobal('fetch', mockFetch(routes, '50'))
+    await runScan(instanceId)
+
+    const afterDefer = db.getOrCreateScannerConfig(instanceId)
+    // The deferral is surfaced for the banner...
+    expect(afterDefer.last_run_warnings).toEqual([expect.stringContaining('deferred')])
+    // ...but the previous real run's summary stats are left intact, not zeroed.
+    expect(afterDefer.last_run_checked).toBe(1)
+  })
+
+  it('warns but does not disable on a single scope error, then disables on a confirming second run', async () => {
+    const { db, instanceId, runScan } = await setup()
+    db.updateScannerConfig(instanceId, { silence_threshold: 0, silence_enabled: true, enabled: true })
+
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/action', status: 403, body: {}, text: 'outside the authorized scopes' },
+      { match: 'admin/accounts?limit=1', status: 200, body: [] },
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [oneAccount] },
+    ]))
+
+    const { getState } = await import('./scanner-state.js')
+
+    const first = await runScan(instanceId)
+    expect(first.actioned).toBe(0)
+    expect(first.warnings?.join(' ')).toMatch(/admin:write/)
+    // One occurrence just warns and starts a streak; scanner stays running.
+    expect(first.warnings?.join(' ')).toMatch(/if this happens again/i)
+    expect(db.getOrCreateScannerConfig(instanceId).enabled).toBe(true)
+    expect(getState(instanceId).lastRunError).toBeNull()
+
+    const second = await runScan(instanceId)
+    expect(second.warnings?.join(' ')).toMatch(/admin:write/)
+    expect(second.warnings?.join(' ')).toMatch(/has been turned off/)
+    expect(db.getOrCreateScannerConfig(instanceId).enabled).toBe(false)
+    expect(getState(instanceId).lastRunError).toMatch(/admin:write/)
+  })
+})

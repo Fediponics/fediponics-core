@@ -1,30 +1,42 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { apiFetch, onRateLimitUpdate, elevationUrl } from '../lib/api.ts'
+import { formatDateTime } from '../lib/formatDate.ts'
 import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 import type { ScannerConfig, WebhookInfo, ScanRunResult } from './scanner/types.ts'
 import { TimezoneSelect } from './scanner/TimezoneSelect.tsx'
 import { ThresholdSlider } from './scanner/ThresholdSlider.tsx'
 import { ScanResultPanel } from './scanner/ScanResultPanel.tsx'
 import { ScoringTestsSection } from './scanner/ScoringTestsSection.tsx'
-import { TestSuitePanel } from './scanner/TestSuitePanel.tsx'
 import { ScannerKeySection } from './scanner/ScannerKeySection.tsx'
 import type { ScannerKeyTokenInfo } from './scanner/ScannerKeySection.tsx'
 import { TriggerModeSection } from './scanner/TriggerModeSection.tsx'
 import { OrphanTokenBanner } from './scanner/OrphanTokenBanner.tsx'
 import { IpqsConfigSection } from './scanner/IpqsConfigSection.tsx'
-import { WelcomePostSection } from './scanner/WelcomePostSection.tsx'
 import { useScannerFormState } from './scanner/useScannerFormState.ts'
+import { useApiKeyState } from './scanner/useApiKeyState.ts'
+import { ScannerStatusBanners } from './scanner/ScannerStatusBanners.tsx'
+import { ScannerActionRow } from './scanner/ScannerActionRow.tsx'
+import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
+import { getScannerExtraSections, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
 import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
+import { validateRegexGroup, MAX_REGEX_LINES } from '../../shared/scanner-regex.ts'
+import type { ClientEntitlements } from '../auth-types.ts'
 
-function formatTimeRemaining(until: Date, now: number): string {
-  const diff = Math.max(0, Math.floor((until.getTime() - now) / 1000))
-  if (diff === 0) return 'shortly'
-  if (diff < 60) return `in ${diff}s`
-  return `in ${Math.floor(diff / 60)}m ${diff % 60}s`
-}
+// Local, not shared from src/saas/shared/entitlements.ts (self-hosted has no SaaS module).
+const DEFAULT_SCAN_INTERVAL_OPTIONS = [5, 10, 15, 20, 30, 60, 90, 120]
 
-export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: string; appRole: 'owner' | 'admin' | 'user' }) {
+export default function BotScannerTab({ instanceUrl, appRole, currentUsername = null, entitlements }: { instanceUrl: string; appRole: 'owner' | 'admin' | 'user'; currentUsername?: string | null; entitlements?: ClientEntitlements }) {
+  const scanIntervalFloor = entitlements?.scanIntervalFloorMinutes ?? 1
+  const customListsLocked = entitlements?.customLists === false
   const [config, setConfig] = useState<ScannerConfig | null>(null)
+  // Full choice set, including below-floor ones (IntervalSelect renders those
+  // locked, not hidden). Always includes the floor and current value too, in
+  // case either isn't a fixed option.
+  const intervalOptions = Array.from(new Set([
+    scanIntervalFloor,
+    ...DEFAULT_SCAN_INTERVAL_OPTIONS,
+    ...(config ? [config.interval_minutes] : []),
+  ])).sort((a, b) => a - b)
   const [loadingConfig, setLoadingConfig] = useState(true)
   const [saving, setSaving] = useState(false)
   const [running, setRunning] = useState(false)
@@ -73,7 +85,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
     if (res.ok) setTokenInfo(await res.json())
   }, [])
 
-  const setPreferredToken = async (tokenId: number | null) => {
+  const setPreferredToken = async (tokenId: string | null) => {
     setTokenSaving(true)
     const res = await apiFetch('/api/scanner/token', {
       method: 'POST',
@@ -84,112 +96,22 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
     setTokenSaving(false)
   }
 
-  // Webhook state
+  // Webhook status: read-only here (the shared URL/secret setup lives under
+  // Settings, see settings/WebhookSection.tsx); this just needs to know
+  // whether it's active, for the "Automatic scanning" status copy below and
+  // TriggerModeSection's status line.
   const [webhookInfo, setWebhookInfo] = useState<WebhookInfo | null>(null)
-  const [webhookWorking, setWebhookWorking] = useState(false)
-  const [webhookSecretInput, setWebhookSecretInput] = useState('')
 
   const fetchWebhookInfo = useCallback(async () => {
-    const res = await apiFetch('/api/scanner/webhook')
+    const res = await apiFetch('/api/webhook/status')
     if (res.ok) setWebhookInfo(await res.json() as WebhookInfo)
   }, [])
 
-  const saveWebhookSecret = async () => {
-    setWebhookWorking(true)
-    const res = await apiFetch('/api/scanner/webhook/secret', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret: webhookSecretInput.trim() }),
-    })
-    if (res.ok) { setWebhookSecretInput(''); await fetchWebhookInfo() }
-    else { const d = await res.json() as { error?: string }; alert(d.error ?? 'Failed to save secret') }
-    setWebhookWorking(false)
-  }
-
-  const disableWebhook = async () => {
-    setWebhookWorking(true)
-    const res = await apiFetch('/api/scanner/webhook/disable', { method: 'POST' })
-    if (res.ok) { await fetchWebhookInfo() }
-    setWebhookWorking(false)
-  }
-
-  // IPQS API key state. Vendor selection and the per-vendor "enabled" toggle
-  // are staged through useScannerFormState + main /config save — only the
-  // secret key itself goes through this dedicated endpoint.
-  const [ipqsHasKey, setIpqsHasKey] = useState(false)
-  const [ipqsMaskedKey, setIpqsMaskedKey] = useState<string | null>(null)
-  const [ipqsKeyInput, setIpqsKeyInput] = useState('')
-  const [ipqsSaving, setIpqsSaving] = useState(false)
-
-  const syncIpqs = (data: { has_key: boolean; masked_key: string | null }) => {
-    setIpqsHasKey(data.has_key)
-    setIpqsMaskedKey(data.masked_key)
-  }
-
-  const fetchIpqsKey = useCallback(async () => {
-    const res = await apiFetch('/api/scanner/ipqs-key')
-    if (res.ok) syncIpqs(await res.json() as { has_key: boolean; masked_key: string | null })
-  }, [])
-
-  const saveIpqsKey = async () => {
-    setIpqsSaving(true)
-    const res = await apiFetch('/api/scanner/ipqs-key', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: ipqsKeyInput.trim() || null }),
-    })
-    if (res.ok) { syncIpqs(await res.json() as { has_key: boolean; masked_key: string | null }); setIpqsKeyInput('') }
-    setIpqsSaving(false)
-  }
-
-  const removeIpqsKey = async () => {
-    setIpqsSaving(true)
-    const res = await apiFetch('/api/scanner/ipqs-key', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: null }),
-    })
-    if (res.ok) { setIpqsHasKey(false); setIpqsMaskedKey(null) }
-    setIpqsSaving(false)
-  }
-
-  // AbuseIPDB API key state — see IPQS comment above.
-  const [abuseipdbHasKey, setAbuseipdbHasKey] = useState(false)
-  const [abuseipdbMaskedKey, setAbuseipdbMaskedKey] = useState<string | null>(null)
-  const [abuseipdbKeyInput, setAbuseipdbKeyInput] = useState('')
-  const [abuseipdbSaving, setAbuseipdbSaving] = useState(false)
-
-  const syncAbuseipdb = (data: { has_key: boolean; masked_key: string | null }) => {
-    setAbuseipdbHasKey(data.has_key)
-    setAbuseipdbMaskedKey(data.masked_key)
-  }
-
-  const fetchAbuseipdbKey = useCallback(async () => {
-    const res = await apiFetch('/api/scanner/abuseipdb-key')
-    if (res.ok) syncAbuseipdb(await res.json() as { has_key: boolean; masked_key: string | null })
-  }, [])
-
-  const saveAbuseipdbKey = async () => {
-    setAbuseipdbSaving(true)
-    const res = await apiFetch('/api/scanner/abuseipdb-key', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: abuseipdbKeyInput.trim() || null }),
-    })
-    if (res.ok) { syncAbuseipdb(await res.json() as { has_key: boolean; masked_key: string | null }); setAbuseipdbKeyInput('') }
-    setAbuseipdbSaving(false)
-  }
-
-  const removeAbuseipdbKey = async () => {
-    setAbuseipdbSaving(true)
-    const res = await apiFetch('/api/scanner/abuseipdb-key', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: null }),
-    })
-    if (res.ok) syncAbuseipdb(await res.json() as { has_key: boolean; masked_key: string | null })
-    setAbuseipdbSaving(false)
-  }
+  // IPQS and AbuseIPDB API key state. Vendor selection and the per-vendor
+  // "enabled" toggle are staged through useScannerFormState + main /config
+  // save — only the secret key itself goes through these dedicated endpoints.
+  const ipqs = useApiKeyState('/api/scanner/ipqs-key')
+  const abuseipdb = useApiKeyState('/api/scanner/abuseipdb-key')
 
   // Form state
   const form = useScannerFormState()
@@ -198,9 +120,16 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
   const formRef = useRef(form)
   useEffect(() => { formRef.current = form })
 
+  // fetchState is a stable useCallback; alias to plain identifiers so the mount
+  // effect can depend on them without listing the whole ipqs/abuseipdb objects,
+  // which are re-created each render and would re-run the effect (and its
+  // EventSource setup) every time.
+  const fetchIpqsState = ipqs.fetchState
+  const fetchAbuseipdbState = abuseipdb.fetchState
+
   useEffect(() => {
-    fetchIpqsKey()
-    fetchAbuseipdbKey()
+    fetchIpqsState()
+    fetchAbuseipdbState()
     fetchWebhookInfo()
     fetchTokenInfo()
 
@@ -208,7 +137,9 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
     es.onmessage = (e: MessageEvent<string>) => {
       let data: ScannerConfig
       try {
-        data = JSON.parse(e.data) as ScannerConfig
+        const parsed = JSON.parse(e.data) as { _type?: string } & ScannerConfig
+        if (parsed._type && parsed._type !== 'scanner_state') return
+        data = parsed
       } catch (err) {
         console.warn('BotScanner SSE: malformed event payload', err)
         return
@@ -225,7 +156,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
       setLoadingConfig(false)
     }
     return () => es.close()
-  }, [fetchIpqsKey, fetchAbuseipdbKey, fetchWebhookInfo, fetchTokenInfo])
+  }, [fetchIpqsState, fetchAbuseipdbState, fetchWebhookInfo, fetchTokenInfo])
 
   const clearOrphanTokens = async () => {
     await apiFetch('/api/scanner/clear-orphan-tokens', { method: 'POST' })
@@ -265,7 +196,24 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
         return
       }
     }
+    for (const group of form.customKeywordGroups) {
+      if (!group.useRegex) continue
+      const v = validateRegexGroup(group.words)
+      if (v.tooManyLines) {
+        alert(`"${group.label}" has ${group.words.length} regex patterns, over the limit of ${MAX_REGEX_LINES}. Remove some before saving.`)
+        return
+      }
+      if (v.lineIssues.length > 0) {
+        alert(`"${group.label}" has an invalid regex pattern (line ${v.lineIssues[0].line + 1}: ${v.lineIssues[0].message}). Fix it before saving.`)
+        return
+      }
+      if (v.programTooLarge) {
+        alert(`"${group.label}"'s combined regex pattern is too complex. Simplify or remove some patterns before saving.`)
+        return
+      }
+    }
     setSaving(true)
+    setExtraSaveFailed(false)
     // Arm the form re-sync before issuing the request. The server broadcasts
     // the new config over SSE before sending the JSON response, and the two
     // can arrive in either order at the client — if the SSE event wins the
@@ -281,16 +229,21 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
       silent: true,
     })
     if (res.ok) {
-      form.setWelcomePostScopeError(null)
+      form.setScopeError(null)
     } else {
       syncFormRef.current = false
       if (res.status === 400 || res.status === 403) {
         const body = await res.json().catch(() => ({}))
-        if (body?.code === 'missing_write_statuses_scope' || body?.code === 'missing_admin_write_scope') {
-          form.setWelcomePostScopeError(body.detail ?? body.error)
+        if (body?.code === 'missing_admin_write_scope') {
+          form.setScopeError(body.detail ?? body.error)
         }
       }
     }
+    // Persist any registered extra sections (e.g. SaaS cross-instance
+    // signals) too — independent endpoints, independent of /config above.
+    // Surface a failure so the shared button doesn't silently succeed.
+    const extraResults = await Promise.all([...extraHandlesRef.current.values()].map((h) => h.save()))
+    setExtraSaveFailed(extraResults.some((ok) => !ok))
     setSaving(false)
   }
 
@@ -348,7 +301,33 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
     setHandlesRunning(false)
   }
 
-  const isDirty = form.computeIsDirty(config)
+  // Deployment-specific extra sections register imperative save handles here so
+  // they participate in the single "Save settings" button below. Keyed by the
+  // section's component identity (stable across renders) rather than array
+  // position, so the wiring can't desync if the list ever changes.
+  const extraHandlesRef = useRef<Map<ScannerExtraSection, ScannerExtraSectionHandle>>(new Map())
+  const extraRegisterRef = useRef<Map<ScannerExtraSection, (h: ScannerExtraSectionHandle | null) => void>>(new Map())
+  const [extraDirty, setExtraDirty] = useState(false)
+  const [extraSaveFailed, setExtraSaveFailed] = useState(false)
+  // Lazily builds a stable `register` callback per extra Section so
+  // children get a stable identity across renders. React Compiler's
+  // static analysis can't model this imperative handle registry (the ref
+  // bookkeeping is deferred to child callbacks, never executed during
+  // render) — the call site is annotated.
+  const makeExtraRegister = (Section: ScannerExtraSection) => {
+    let fn = extraRegisterRef.current.get(Section)
+    if (!fn) {
+      fn = (handle: ScannerExtraSectionHandle | null) => {
+        if (handle) extraHandlesRef.current.set(Section, handle)
+        else extraHandlesRef.current.delete(Section)
+        setExtraDirty([...extraHandlesRef.current.values()].some((h) => h.isDirty))
+      }
+      extraRegisterRef.current.set(Section, fn)
+    }
+    return fn
+  }
+
+  const isDirty = form.computeIsDirty(config) || extraDirty
 
   useEffect(() => {
     if (!isDirty) setDryRunUseUnsaved(false)
@@ -370,11 +349,11 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
   const scannerHasWrite = currentScannerToken ? tokenHasAnyWriteScope(currentScannerToken.scope) : null
   const writeCapableAvailable = (tokenInfo?.available ?? []).some(t => tokenHasAnyWriteScope(t.scope))
 
-  const scopeErrorBanner = form.welcomePostScopeError ? (
+  const scopeErrorBanner = form.scopeError ? (
     <div className="px-3 py-2.5 bg-red-50 border border-red-300 rounded-lg flex items-start gap-2">
-      <span className="text-red-500 text-base leading-none mt-0.5 flex-shrink-0">⚠</span>
+      <span className="text-red-500 text-base leading-none mt-0.5 shrink-0">⚠</span>
       <div className="flex-1">
-        <p className="text-xs font-medium text-red-700">{form.welcomePostScopeError}</p>
+        <p className="text-xs font-medium text-red-700">{form.scopeError}</p>
         <a
           href={elevationUrl()}
           className="text-xs font-semibold text-red-800 underline hover:text-red-900 mt-1 inline-block"
@@ -384,6 +363,14 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
       </div>
     </div>
   ) : null
+
+  // Built here (not inline in JSX) so the ref-backed register cache has a clean
+  // statement to annotate: React Compiler can't model this imperative handle
+  // registry, but the ref use is deferred to child callbacks, never render.
+  // eslint-disable-next-line react-hooks/refs
+  const extraSections = getScannerExtraSections().map((Section, i) => (
+    <Section key={i} instanceUrl={instanceUrl} appRole={appRole} register={makeExtraRegister(Section)} />
+  ))
 
   return (
     <div className="space-y-6">
@@ -418,66 +405,29 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
         )}
       </div>
 
-      {/* Global scanner disabled notice */}
-      {scannerNotice?.disabled && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 overflow-hidden">
-          <div className="px-4 py-3">
-            <p className="text-sm font-semibold text-amber-800">Bot scanning is currently disabled</p>
-            {scannerNotice.message && (
-              <p className="text-xs text-amber-700 mt-1">{scannerNotice.message}</p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Scanner token is read-only — automations can't run */}
-      {scannerHasWrite === false && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 overflow-hidden">
-          <div className="px-4 py-3">
-            <p className="text-sm font-semibold text-amber-800">
-              {config?.enabled ? 'Scanner is using' : 'Scanner is set to use'} a read-only token
-              {tokenInfo?.username ? ` (@${tokenInfo.username})` : ''}
-            </p>
-            <p className="text-xs text-amber-700 mt-1">
-              {config?.enabled
-                ? 'Scoring still runs, but welcome posts and auto-actions (silence, freeze, suspend) cannot be performed until the scanner has a token with write access.'
-                : 'If you turn the scanner on, scoring will run but welcome posts and auto-actions (silence, freeze, suspend) will be skipped until the scanner has a token with write access.'}
-            </p>
-            {writeCapableAvailable ? (
-              <p className="text-xs text-amber-700 mt-1">
-                A write-capable token is connected to this instance — pin it in <span className="font-medium">API key settings</span> below to enable automations.
-              </p>
-            ) : (
-              <a
-                href={elevationUrl()}
-                className="inline-block mt-1.5 text-xs font-semibold text-amber-900 underline hover:text-amber-950"
-              >
-                Grant write access →
-              </a>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Rate limit paused notice */}
-      {isRateLimited && rateLimitedUntil && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-3">
-            <div>
-              <span className="text-sm font-semibold text-amber-800">Scanner paused — rate limit</span>
-              <span className="text-xs text-amber-600 ml-2">Resumes {formatTimeRemaining(rateLimitedUntil, now)}</span>
-            </div>
-            <button onClick={clearAlerts} className="text-xs text-amber-400 hover:text-amber-700">✕ Dismiss</button>
-          </div>
-        </div>
-      )}
+      <ScannerStatusBanners
+        scannerNotice={scannerNotice}
+        scannerHasWrite={scannerHasWrite}
+        tokenUsername={tokenInfo?.username ?? null}
+        currentUsername={currentUsername}
+        configEnabled={config?.enabled ?? false}
+        writeCapableAvailable={writeCapableAvailable}
+        isRateLimited={isRateLimited}
+        rateLimitedUntil={rateLimitedUntil}
+        now={now}
+        onClearAlerts={clearAlerts}
+      />
 
       {/* Scan alerts — real errors and service warnings */}
-      {((config?.last_run_error && !isRateLimited) || (config?.last_run_service_errors && config.last_run_service_errors.length > 0)) && (
+      {(
+        (config?.last_run_error && !isRateLimited)
+        || (config?.last_run_service_errors && config.last_run_service_errors.length > 0)
+        || (config?.last_run_warnings && config.last_run_warnings.length > 0)
+      ) && (
         <div className="rounded-xl border border-gray-200 overflow-hidden">
           <div className="flex items-center justify-between px-4 py-2 bg-gray-50 border-b border-gray-200">
             <span className="text-xs text-gray-500">
-              {config?.last_run_at ? `From scan on ${new Date(config.last_run_at).toLocaleString()}` : 'From last scan'}
+              {config?.last_run_at ? `From scan on ${formatDateTime(new Date(config.last_run_at))}` : 'From last scan'}
             </span>
             <button onClick={clearAlerts} className="text-xs text-gray-400 hover:text-gray-700">
               ✕ Clear
@@ -491,6 +441,11 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
           {config?.last_run_service_errors?.map((err, i) => (
             <div key={i} className="bg-amber-50 text-amber-700 text-sm px-4 py-2.5 border-b border-amber-100 last:border-b-0">
               {err}
+            </div>
+          ))}
+          {config?.last_run_warnings?.map((warning, i) => (
+            <div key={`w-${i}`} className="bg-amber-50 text-amber-700 text-sm px-4 py-2.5 border-b border-amber-100 last:border-b-0">
+              {warning}
             </div>
           ))}
         </div>
@@ -516,7 +471,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
               'Finally, turn on automatic scanning to keep checking new accounts going forward.',
             ].map((step, i) => (
               <li key={i} className="flex items-start gap-3">
-                <span className="flex-shrink-0 w-5 h-5 rounded-full bg-indigo-200 text-indigo-700 text-xs font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
+                <span className="shrink-0 w-5 h-5 rounded-full bg-indigo-200 text-indigo-700 text-xs font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
                 <span className="text-sm text-indigo-800">{step}</span>
               </li>
             ))}
@@ -555,7 +510,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
                 : 'Periodically checks the 80 newest local accounts and scores them for bot-like signals.'}
               {config?.enabled
                 ? config.last_run_at
-                  ? ` Last run: ${new Date(config.last_run_at).toLocaleString()}`
+                  ? ` Last run: ${formatDateTime(new Date(config.last_run_at))}`
                   : ' Running now for the first time…'
                 : ' Currently stopped.'}
             </p>
@@ -590,18 +545,17 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
           instanceUrl={instanceUrl}
           intervalEnabled={form.intervalEnabled} setIntervalEnabled={form.setIntervalEnabled}
           intervalMin={form.intervalMin} setIntervalMin={form.setIntervalMin}
+          intervalOptions={intervalOptions}
+          intervalFloorMinutes={scanIntervalFloor}
           maxAccountAgeDays={form.maxAccountAgeDays} setMaxAccountAgeDays={form.setMaxAccountAgeDays}
-          webhookInfo={webhookInfo}
-          webhookWorking={webhookWorking}
-          webhookSecretInput={webhookSecretInput} setWebhookSecretInput={setWebhookSecretInput}
-          disableWebhook={disableWebhook}
-          saveWebhookSecret={saveWebhookSecret}
+          webhookActive={webhookInfo?.webhook_active ?? false}
+          webhookScanningLocked={entitlements?.webhookScanning === false}
+          automaticScanningEnabled={config?.enabled ?? false}
           ephemeralTokenMode={form.ephemeralTokenMode}
           setEphemeralTokenMode={(v: boolean) => {
             form.setEphemeralTokenMode(v)
             if (v) form.setIntervalEnabled(false)
           }}
-          welcomePostEnabled={form.welcomePostEnabled}
         />
 
         <div className="flex gap-4 pt-1 border-t border-gray-100" />
@@ -612,7 +566,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
             <div className="flex items-center gap-2">
               <button
                 onClick={form.toggleSilence}
-                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors flex-shrink-0 ${form.silenceEnabled ? 'bg-orange-400' : 'bg-gray-200'}`}
+                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${form.silenceEnabled ? 'bg-orange-400' : 'bg-gray-200'}`}
               >
                 <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${form.silenceEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
               </button>
@@ -621,7 +575,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
             <div className="flex items-center gap-2">
               <button
                 onClick={form.toggleFreeze}
-                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors flex-shrink-0 ${form.freezeEnabled ? 'bg-yellow-400' : 'bg-gray-200'}`}
+                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${form.freezeEnabled ? 'bg-yellow-400' : 'bg-gray-200'}`}
               >
                 <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${form.freezeEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
               </button>
@@ -630,7 +584,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
             <div className="flex items-center gap-2">
               <button
                 onClick={form.toggleSuspend}
-                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors flex-shrink-0 ${form.suspendEnabled ? 'bg-red-400' : 'bg-gray-200'}`}
+                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${form.suspendEnabled ? 'bg-red-400' : 'bg-gray-200'}`}
               >
                 <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${form.suspendEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
               </button>
@@ -748,195 +702,78 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
           noPostsScore={form.noPostsScore} setNoPostsScore={form.setNoPostsScore}
           inviteChainEnabled={form.inviteChainEnabled} setInviteChainEnabled={form.setInviteChainEnabled}
           inviteChainScore={form.inviteChainScore} setInviteChainScore={form.setInviteChainScore}
+          unconfirmedEmailEnabled={form.unconfirmedEmailEnabled} setUnconfirmedEmailEnabled={form.setUnconfirmedEmailEnabled}
+          unconfirmedEmailBands={form.unconfirmedEmailBands} setUnconfirmedEmailBands={form.setUnconfirmedEmailBands}
+          decorativeScriptEnabled={form.decorativeScriptEnabled} setDecorativeScriptEnabled={form.setDecorativeScriptEnabled}
+          decorativeScriptBands={form.decorativeScriptBands} setDecorativeScriptBands={form.setDecorativeScriptBands}
+          maxAccountAgeDays={form.maxAccountAgeDays}
           keywordLists={form.keywordLists} setKeywordLists={form.setKeywordLists}
           customKeywordGroups={form.customKeywordGroups} setCustomKeywordGroups={form.setCustomKeywordGroups}
           useCustomCommonProviders={form.useCustomCommonProviders} setUseCustomCommonProviders={form.setUseCustomCommonProviders}
           commonProviderListText={form.commonProviderListText} setCommonProviderListText={form.setCommonProviderListText}
+          customDisposableListText={form.customDisposableListText} setCustomDisposableListText={form.setCustomDisposableListText}
+          mxCustomProvidersEnabled={form.mxCustomProvidersEnabled} setMxCustomProvidersEnabled={form.setMxCustomProvidersEnabled}
+          mxCustomProviderEntries={form.mxCustomProviderEntries} setMxCustomProviderEntries={form.setMxCustomProviderEntries}
+          useCustomVpsHostKeywords={form.useCustomVpsHostKeywords} setUseCustomVpsHostKeywords={form.setUseCustomVpsHostKeywords}
+          vpsHostKeywordListText={form.vpsHostKeywordListText} setVpsHostKeywordListText={form.setVpsHostKeywordListText}
+          asnBlocklistText={form.asnBlocklistText} setAsnBlocklistText={form.setAsnBlocklistText}
           usernameSignals={form.usernameSignals} setUsernameSignals={form.setUsernameSignals}
           emailSignals={form.emailSignals} setEmailSignals={form.setEmailSignals}
+          sfsRegion={form.sfsRegion} setSfsRegion={form.setSfsRegion}
           accountSignals={form.accountSignals} setAccountSignals={form.setAccountSignals}
           activitySignals={form.activitySignals} setActivitySignals={form.setActivitySignals}
           postSignals={form.postSignals} setPostSignals={form.setPostSignals}
           ipSignals={form.ipSignals} setIpSignals={form.setIpSignals}
           ipqsCount={form.ipVendor === 'abuseipdb' ? 3 : 11}
+          customListsLocked={customListsLocked}
         />
+
+        {/* Deployment-specific extra sections (e.g. SaaS cross-instance signals).
+            Empty in the self-hosted build. */}
+        {extraSections}
 
         {/* IP reputation integration */}
         <IpqsConfigSection
           ipVendor={form.ipVendor} setIpVendor={form.setIpVendor}
-          ipqsHasKey={ipqsHasKey} ipqsMaskedKey={ipqsMaskedKey}
+          ipqsHasKey={ipqs.hasKey} ipqsMaskedKey={ipqs.maskedKey}
           ipqsEnabled={form.ipqsEnabled} setIpqsEnabled={form.setIpqsEnabled}
-          ipqsKeyInput={ipqsKeyInput} setIpqsKeyInput={setIpqsKeyInput}
-          ipqsSaving={ipqsSaving}
-          saveIpqsKey={saveIpqsKey} removeIpqsKey={removeIpqsKey}
-          abuseipdbHasKey={abuseipdbHasKey} abuseipdbMaskedKey={abuseipdbMaskedKey}
+          ipqsKeyInput={ipqs.keyInput} setIpqsKeyInput={ipqs.setKeyInput}
+          ipqsSaving={ipqs.saving} ipqsError={ipqs.error}
+          saveIpqsKey={ipqs.saveKey} removeIpqsKey={ipqs.removeKey}
+          abuseipdbHasKey={abuseipdb.hasKey} abuseipdbMaskedKey={abuseipdb.maskedKey}
           abuseipdbEnabled={form.abuseipdbEnabled} setAbuseipdbEnabled={form.setAbuseipdbEnabled}
-          abuseipdbKeyInput={abuseipdbKeyInput} setAbuseipdbKeyInput={setAbuseipdbKeyInput}
-          abuseipdbSaving={abuseipdbSaving}
-          saveAbuseipdbKey={saveAbuseipdbKey} removeAbuseipdbKey={removeAbuseipdbKey}
+          abuseipdbKeyInput={abuseipdb.keyInput} setAbuseipdbKeyInput={abuseipdb.setKeyInput}
+          abuseipdbSaving={abuseipdb.saving} abuseipdbError={abuseipdb.error}
+          saveAbuseipdbKey={abuseipdb.saveKey} removeAbuseipdbKey={abuseipdb.removeKey}
           ipqsEmail={form.ipqsEmail} setIpqsEmail={form.setIpqsEmail}
           ipqsIp={form.ipqsIp} setIpqsIp={form.setIpqsIp}
         />
 
-        {/* Welcome post */}
-        <WelcomePostSection
-          welcomePostEnabled={form.welcomePostEnabled}
-          setWelcomePostEnabled={(v) => {
-            form.setWelcomePostEnabled(v)
-            if (!v) form.setWelcomePostScopeError(null)
-          }}
-          welcomePostTemplate={form.welcomePostTemplate} setWelcomePostTemplate={form.setWelcomePostTemplate}
-          welcomePostVisibility={form.welcomePostVisibility} setWelcomePostVisibility={form.setWelcomePostVisibility}
-          welcomePostMinSeconds={form.welcomePostMinSeconds} setWelcomePostMinSeconds={form.setWelcomePostMinSeconds}
-          welcomePostTooFastReplyEnabled={form.welcomePostTooFastReplyEnabled} setWelcomePostTooFastReplyEnabled={form.setWelcomePostTooFastReplyEnabled}
-          welcomePostTooFastReplyScore={form.welcomePostTooFastReplyScore} setWelcomePostTooFastReplyScore={form.setWelcomePostTooFastReplyScore}
-          welcomePostTooFastFavEnabled={form.welcomePostTooFastFavEnabled} setWelcomePostTooFastFavEnabled={form.setWelcomePostTooFastFavEnabled}
-          welcomePostTooFastFavScore={form.welcomePostTooFastFavScore} setWelcomePostTooFastFavScore={form.setWelcomePostTooFastFavScore}
-          welcomePostTooFastBoostEnabled={form.welcomePostTooFastBoostEnabled} setWelcomePostTooFastBoostEnabled={form.setWelcomePostTooFastBoostEnabled}
-          welcomePostTooFastBoostScore={form.welcomePostTooFastBoostScore} setWelcomePostTooFastBoostScore={form.setWelcomePostTooFastBoostScore}
-          scopeError={form.welcomePostScopeError}
-        />
-
         {/* Action row */}
-        <div className="flex flex-col gap-2 pt-3 border-t border-gray-100">
-          {scopeErrorBanner}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={saveSettings}
-              disabled={saving || !isDirty}
-              className="px-4 py-1.5 bg-indigo-600 text-white text-sm rounded-lg hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {saving ? 'Saving…' : 'Save settings'}
-            </button>
-            {!isDirty && !saving && (
-              <span className="text-xs text-gray-400">Nothing to save - no changes made</span>
-            )}
-          </div>
-          {config?.last_run_at && (
-            <span className="text-xs text-gray-400">
-              Last scan: {config.last_run_checked ?? config.last_run_accounts_checked} checked
-              {config.last_run_actioned != null ? `, ${config.last_run_actioned} actioned` : ''}
-              {(config.last_run_ipqs_api_calls ?? 0) > 0 || (config.last_run_ipqs_cache_hits ?? 0) > 0
-                ? ` · ${config.ip_reputation_vendor === 'abuseipdb' ? 'AbuseIPDB' : 'IPQS'} ${config.last_run_ipqs_api_calls} API / ${config.last_run_ipqs_cache_hits} cached`
-                : ''}
-            </span>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={runNow}
-              disabled={running || config?.is_scanning || isDirty}
-              className="px-4 py-1.5 bg-white border border-gray-200 text-sm rounded-lg hover:bg-gray-50 disabled:opacity-50"
-            >
-              {running || config?.is_scanning ? '⏳ Scanning…' : '▶ Run now'}
-            </button>
-            <span className="text-xs text-gray-500">
-              {isDirty
-                ? 'Save your settings first — run now uses saved settings, not unsaved changes.'
-                : 'Runs the scanner and applies actions to real account data.'}
-            </span>
-          </div>
-          {runNowError && (
-            <div className="flex items-start justify-between gap-3 bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2 rounded-lg">
-              <span><span className="font-semibold">Scan failed:</span> {runNowError}</span>
-              <button onClick={() => setRunNowError(null)} className="text-xs text-red-400 hover:text-red-700 flex-shrink-0">✕</button>
-            </div>
-          )}
-          <div className="flex flex-col gap-2 pt-2 border-t border-gray-100">
-            <div className="flex items-center gap-3">
-              <label className="text-xs text-gray-600 font-medium">Dry run</label>
-              <div className="flex rounded border border-gray-200 overflow-hidden text-xs">
-                <button
-                  onClick={() => setDryRunUseUnsaved(false)}
-                  className={`px-2.5 py-1 ${!dryRunUseUnsaved ? 'bg-gray-100 font-medium text-gray-800' : 'text-gray-500 hover:bg-gray-50'}`}
-                >
-                  Saved
-                </button>
-                {/* disabled:pointer-events-none lets the wrapper span receive
-                    the hover so its title tooltip fires while the button is disabled. */}
-                <span
-                  title={!isDirty ? 'No unsaved changes — edit settings above to enable' : undefined}
-                  className={!isDirty ? 'inline-block cursor-not-allowed' : 'inline-block'}
-                >
-                  <button
-                    onClick={() => setDryRunUseUnsaved(true)}
-                    disabled={!isDirty}
-                    className={`px-2.5 py-1 border-l border-gray-200 disabled:opacity-40 disabled:pointer-events-none ${dryRunUseUnsaved ? 'bg-gray-100 font-medium text-gray-800' : 'text-gray-500 hover:bg-gray-50'}`}
-                  >
-                    Unsaved changes
-                  </button>
-                </span>
-              </div>
-            </div>
-            <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
-              <button
-                onClick={runDryRun}
-                disabled={dryRunning || config?.is_dry_running || config?.is_scanning}
-                className="px-4 py-1.5 bg-amber-50 border border-amber-200 text-amber-700 text-sm rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
-              >
-                {dryRunning ? '⏳ Running…' : '🧪 Dry run all'}
-              </button>
-              <span className="text-xs text-gray-500">
-                {dryRunUseUnsaved
-                  ? 'Previews using your current unsaved changes — no changes will be made.'
-                  : isDirty
-                    ? 'Previews using saved settings — unsaved edits above are ignored. Toggle to "Unsaved changes" to include them.'
-                    : 'Previews what the scanner would do against recent accounts — no changes will be made.'}
-              </span>
-              <button
-                onClick={runHandlesDryRun}
-                disabled={handlesRunning || handlesInput.trim().length === 0}
-                className="px-4 py-1.5 bg-amber-50 border border-amber-200 text-amber-700 text-sm rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap self-start"
-              >
-                {handlesRunning ? '⏳ Running…' : '🧪 Dry run handles'}
-              </button>
-              <div className="flex flex-col gap-1">
-                <textarea
-                  value={handlesInput}
-                  onChange={(e) => setHandlesInput(e.target.value)}
-                  placeholder="alice, bob, @charlie (comma- or space-separated; up to 20)"
-                  rows={2}
-                  className="w-full text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-y"
-                  disabled={handlesRunning}
-                />
-                <span className="text-xs text-gray-500">
-                  {dryRunUseUnsaved
-                    ? 'Scores specific accounts using your unsaved changes — no changes will be made.'
-                    : isDirty
-                      ? 'Scores by handle using saved settings — unsaved edits above are ignored.'
-                      : 'Scores specific local accounts by handle — no changes will be made and the max-age filter is bypassed.'}
-                </span>
-              </div>
-            </div>
-            {dryRunError && (
-              <div className="flex items-start justify-between gap-3 bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2 rounded-lg">
-                <span><span className="font-semibold">Dry run failed:</span> {dryRunError}</span>
-                <button onClick={() => setDryRunError(null)} className="text-xs text-red-400 hover:text-red-700 flex-shrink-0">✕</button>
-              </div>
-            )}
-          </div>
-          {rateLimits && (
-            <div className="pt-1">
-              <div className="flex items-center gap-2.5">
-                <div className="flex-1 h-1 bg-gray-200 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      rateLimits.remaining < 50 ? 'bg-red-500' :
-                      rateLimits.remaining < 150 ? 'bg-amber-400' :
-                      'bg-gray-400'
-                    }`}
-                    style={{ width: `${((rateLimits.limit - rateLimits.remaining) / rateLimits.limit) * 100}%` }}
-                  />
-                </div>
-                <span className={`text-xs whitespace-nowrap ${rateLimits.remaining < 150 ? 'text-amber-600' : 'text-gray-400'}`}>
-                  {rateLimits.limit - rateLimits.remaining}/{rateLimits.limit} API requests · resets {formatTimeRemaining(new Date(rateLimits.reset), now)}
-                </span>
-              </div>
-              {rateLimits.remaining < 150 && config?.enabled && (
-                <p className="text-xs text-amber-600 mt-0.5">Budget near scanner threshold — scheduled scan may defer.</p>
-              )}
-            </div>
-          )}
-        </div>
+        <ScannerActionRow
+          scopeErrorBanner={scopeErrorBanner}
+          config={config}
+          saving={saving}
+          isDirty={isDirty}
+          extraSaveFailed={extraSaveFailed}
+          onSave={saveSettings}
+          running={running}
+          runNowError={runNowError}
+          setRunNowError={setRunNowError}
+          onRunNow={runNow}
+          dryRunUseUnsaved={dryRunUseUnsaved}
+          setDryRunUseUnsaved={setDryRunUseUnsaved}
+          dryRunning={dryRunning}
+          onRunDryRun={runDryRun}
+          dryRunError={dryRunError}
+          setDryRunError={setDryRunError}
+          handlesInput={handlesInput}
+          setHandlesInput={setHandlesInput}
+          handlesRunning={handlesRunning}
+          onRunHandlesDryRun={runHandlesDryRun}
+          rateLimits={rateLimits}
+          now={now}
+        />
       </div>
 
       {/* Run result panel */}
@@ -956,7 +793,7 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
         <button
           onClick={togglePublicProfile}
           disabled={saving}
-          className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors disabled:opacity-50 flex-shrink-0 ${
+          className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors disabled:opacity-50 shrink-0 ${
             config?.public_scanner_profile ? 'bg-indigo-400' : 'bg-gray-200'
           }`}
         >
@@ -977,39 +814,11 @@ export default function BotScannerTab({ instanceUrl, appRole }: { instanceUrl: s
         )}
       </div>
 
-      {(appRole === 'owner' || appRole === 'admin') && <TestSuitePanel />}
-
       {form.showSuspendWarning && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full mx-4 p-6 space-y-4">
-            <h3 className="text-base font-semibold text-red-700">Enable account suspension?</h3>
-            <p className="text-sm text-gray-700">
-              Suspending a Mastodon account is <strong>destructive and partially irreversible</strong>:
-            </p>
-            <ul className="text-sm text-gray-700 space-y-1.5 list-disc list-inside">
-              <li>The account's posts and follow relationships are <strong>scheduled for deletion</strong></li>
-              <li>Your instance sends <code className="bg-gray-100 px-1 rounded text-xs">Delete</code> activities to all federated servers, asking them to remove the data too</li>
-              <li>Once those deletions propagate across the network, <strong>they cannot be recalled</strong> even if you unsuspend the account</li>
-            </ul>
-            <p className="text-sm text-gray-500">
-              Consider using <strong>Silence</strong> or <strong>Freeze</strong> instead — both are fully reversible with no network effects.
-            </p>
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                onClick={() => form.setShowSuspendWarning(false)}
-                className="px-3 py-1.5 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={form.confirmEnableSuspend}
-                className="px-3 py-1.5 text-sm rounded bg-red-600 text-white hover:bg-red-700"
-              >
-                Enable suspend
-              </button>
-            </div>
-          </div>
-        </div>
+        <SuspendWarningModal
+          onCancel={() => form.setShowSuspendWarning(false)}
+          onConfirm={form.confirmEnableSuspend}
+        />
       )}
     </div>
   )

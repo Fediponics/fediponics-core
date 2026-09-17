@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { apiFetch } from '../lib/api.ts'
+import { timeAgo } from '../lib/timeAgo.ts'
 
-type ChannelKind = 'slack' | 'discord' | 'zulip'
+type ChannelKind = 'slack' | 'discord' | 'zulip' | 'matrix'
+type EventKind = 'scanner_action' | 'account_registered' | 'iftas_sync_error'
 
 interface Channel {
   id: number
-  instance_id: number
+  instance_id: string
   kind: ChannelKind
   label: string
   enabled: boolean
@@ -13,47 +16,117 @@ interface Channel {
   last_sent_at: number | null
   last_error: string | null
   webhook_url_preview: string
+  matrix_room: string | null
+  events: EventKind[]
+}
+
+const EVENT_LABEL: Record<EventKind, string> = {
+  scanner_action: 'Scanner actions',
+  account_registered: 'New accounts',
+  iftas_sync_error: 'IFTAS sync problems',
+}
+
+const EVENT_HELP: Record<EventKind, string> = {
+  scanner_action: 'Silence, freeze, suspend, sensitize, approve, or reject — from the scanner or a manual action.',
+  account_registered: 'Every new signup on the instance, regardless of what the scanner decides.',
+  iftas_sync_error: "When IFTAS denylist syncing can't reach this instance's admin API (revoked token, instance down). At most one alert per day per outage.",
+}
+
+const ALL_EVENT_KINDS: EventKind[] = ['scanner_action', 'account_registered', 'iftas_sync_error']
+
+function toggleEvent(events: EventKind[], kind: EventKind): EventKind[] {
+  return events.includes(kind) ? events.filter(k => k !== kind) : [...events, kind]
+}
+
+function EventCheckboxes({
+  selected, onChange, webhookActive, instanceHost,
+}: {
+  selected: EventKind[]
+  onChange: (next: EventKind[]) => void
+  // null while still loading; only account_registered's note depends on this.
+  webhookActive: boolean | null
+  instanceHost?: string
+}) {
+  return (
+    <div>
+      <label className="block text-xs font-medium text-gray-600 mb-1">Send notifications for</label>
+      <div className="space-y-1.5">
+        {ALL_EVENT_KINDS.map((kind) => (
+          <label key={kind} className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={selected.includes(kind)}
+              onChange={() => onChange(toggleEvent(selected, kind))}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="font-medium">{EVENT_LABEL[kind]}</span>
+              <span className="block text-xs text-gray-500">{EVENT_HELP[kind]}</span>
+              {kind === 'account_registered' && webhookActive === false && (
+                <span className="block text-xs text-amber-600 mt-0.5">
+                  Requires the Mastodon webhook to be configured — it isn't yet for this instance.{' '}
+                  {instanceHost
+                    ? <Link to={`/${instanceHost}/settings`} className="underline hover:text-amber-700">Set it up in Settings</Link>
+                    : 'Set it up in Settings.'}
+                </span>
+              )}
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 interface ChannelWithSecret extends Channel {
   webhook_url: string
+  config: { room: string; token: string } | null
 }
 
 const KIND_LABEL: Record<ChannelKind, string> = {
   slack: 'Slack',
   discord: 'Discord',
   zulip: 'Zulip',
+  matrix: 'Matrix',
 }
 
 const KIND_HELP: Record<ChannelKind, string> = {
   slack: 'Paste a Slack incoming webhook URL (https://hooks.slack.com/services/…). Create one in Slack → Apps → Incoming Webhooks → Add to channel.',
   discord: 'Paste a Discord channel webhook URL (https://discord.com/api/webhooks/…). Create one in Discord → Server Settings → Integrations → Webhooks → New Webhook.',
   zulip: 'Paste a Zulip Slack-compatible webhook URL (https://your-zulip/api/v1/external/slack_incoming?api_key=…&stream=…&topic=…). Create one in Zulip via a generic-webhook bot.',
+  matrix: 'Create a dedicated Matrix bot account, get its access token, and invite it to the review room. Enter the homeserver URL (https://matrix.example.org), the room ID (starts with !, from Room Settings → Advanced → Internal room ID — not a #alias), and the bot access token.',
 }
 
-function timeAgo(seconds: number): string {
-  const diff = Math.max(0, Math.floor(Date.now() / 1000 - seconds))
-  if (diff < 60) return `${diff}s ago`
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-  return `${Math.floor(diff / 86400)}d ago`
-}
+// Matrix carries three values (homeserver, room, token) rather than one URL.
+const isMatrix = (k: ChannelKind): boolean => k === 'matrix'
 
-export default function NotificationsTab() {
+export default function NotificationsTab({ instanceHost }: { instanceHost?: string }) {
   const [channels, setChannels] = useState<Channel[]>([])
   const [loading, setLoading] = useState(true)
+  // null while loading — only gates the account_registered checkbox's warning note.
+  const [webhookActive, setWebhookActive] = useState<boolean | null>(null)
 
   const [adding, setAdding] = useState(false)
   const [formKind, setFormKind] = useState<ChannelKind>('slack')
   const [formLabel, setFormLabel] = useState('')
   const [formUrl, setFormUrl] = useState('')
+  // Matrix-only: homeserver reuses formUrl; room + token are separate fields.
+  const [formRoom, setFormRoom] = useState('')
+  const [formToken, setFormToken] = useState('')
+  const [formEvents, setFormEvents] = useState<EventKind[]>(['scanner_action'])
   const [formError, setFormError] = useState<string | null>(null)
   const [formBusy, setFormBusy] = useState(false)
 
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [editKind, setEditKind] = useState<ChannelKind>('slack')
   const [editLabel, setEditLabel] = useState('')
   const [editUrl, setEditUrl] = useState('')
   const [editOriginalUrl, setEditOriginalUrl] = useState('')
+  const [editRoom, setEditRoom] = useState('')
+  const [editOriginalRoom, setEditOriginalRoom] = useState('')
+  const [editToken, setEditToken] = useState('')
+  const [editOriginalToken, setEditOriginalToken] = useState('')
+  const [editEvents, setEditEvents] = useState<EventKind[]>(['scanner_action'])
   const [editError, setEditError] = useState<string | null>(null)
   const [editBusy, setEditBusy] = useState(false)
 
@@ -76,21 +149,41 @@ export default function NotificationsTab() {
   useEffect(() => { fetchChannels() }, [fetchChannels])
 
   useEffect(() => {
+    apiFetch('/api/webhook/status').then(async (res) => {
+      if (!res.ok) return
+      const data = await res.json() as { webhook_active: boolean }
+      setWebhookActive(data.webhook_active)
+    }).catch(() => {})
+  }, [])
+
+  useEffect(() => {
     const timers = testResetTimers.current
     return () => { for (const t of timers.values()) clearTimeout(t) }
   }, [])
 
   const startEdit = async (channel: Channel) => {
     setEditingId(channel.id)
+    setEditKind(channel.kind)
     setEditLabel(channel.label)
     setEditUrl('')
     setEditOriginalUrl('')
+    setEditRoom('')
+    setEditOriginalRoom('')
+    setEditToken('')
+    setEditOriginalToken('')
+    setEditEvents(channel.events)
     setEditError(null)
     const res = await apiFetch(`/api/notifications/channels/${channel.id}`)
     if (res.ok) {
       const data = await res.json() as { channel: ChannelWithSecret }
       setEditUrl(data.channel.webhook_url)
       setEditOriginalUrl(data.channel.webhook_url)
+      if (data.channel.config) {
+        setEditRoom(data.channel.config.room)
+        setEditOriginalRoom(data.channel.config.room)
+        setEditToken(data.channel.config.token)
+        setEditOriginalToken(data.channel.config.token)
+      }
     }
   }
 
@@ -102,11 +195,21 @@ export default function NotificationsTab() {
   const submitEdit = async () => {
     setEditError(null)
     if (editLabel.trim().length === 0) { setEditError('Label is required'); return }
+    if (editEvents.length === 0) { setEditError('Select at least one event type'); return }
     const channel = channels.find(c => c.id === editingId)
     if (!channel) { cancelEdit(); return }
     const patch: Record<string, unknown> = { label: editLabel.trim() }
     const trimmedUrl = editUrl.trim()
     if (trimmedUrl.length > 0 && trimmedUrl !== editOriginalUrl) patch.webhook_url = trimmedUrl
+    if (isMatrix(editKind)) {
+      const trimmedRoom = editRoom.trim()
+      if (trimmedRoom.length > 0 && trimmedRoom !== editOriginalRoom) patch.room = trimmedRoom
+      const trimmedToken = editToken.trim()
+      if (trimmedToken.length > 0 && trimmedToken !== editOriginalToken) patch.token = trimmedToken
+    }
+    if (JSON.stringify([...editEvents].sort()) !== JSON.stringify([...channel.events].sort())) {
+      patch.events = editEvents
+    }
     setEditBusy(true)
     const res = await apiFetch(`/api/notifications/channels/${channel.id}`, {
       method: 'PATCH',
@@ -127,6 +230,9 @@ export default function NotificationsTab() {
     setFormKind('slack')
     setFormLabel('')
     setFormUrl('')
+    setFormRoom('')
+    setFormToken('')
+    setFormEvents(['scanner_action'])
     setFormError(null)
     setAdding(false)
   }
@@ -134,12 +240,20 @@ export default function NotificationsTab() {
   const submitAdd = async () => {
     setFormError(null)
     if (formLabel.trim().length === 0) { setFormError('Label is required'); return }
-    if (formUrl.trim().length === 0) { setFormError('Webhook URL is required'); return }
+    if (formUrl.trim().length === 0) { setFormError(isMatrix(formKind) ? 'Homeserver URL is required' : 'Webhook URL is required'); return }
+    if (formEvents.length === 0) { setFormError('Select at least one event type'); return }
+    const payload: Record<string, unknown> = { kind: formKind, label: formLabel.trim(), webhook_url: formUrl.trim(), events: formEvents }
+    if (isMatrix(formKind)) {
+      if (formRoom.trim().length === 0) { setFormError('Room ID is required'); return }
+      if (formToken.trim().length === 0) { setFormError('Access token is required'); return }
+      payload.room = formRoom.trim()
+      payload.token = formToken.trim()
+    }
     setFormBusy(true)
     const res = await apiFetch('/api/notifications/channels', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind: formKind, label: formLabel.trim(), webhook_url: formUrl.trim() }),
+      body: JSON.stringify(payload),
     })
     if (res.ok) {
       await fetchChannels()
@@ -187,10 +301,19 @@ export default function NotificationsTab() {
   return (
     <div className="space-y-6">
       <div>
+        {instanceHost && (
+          <Link
+            to={`/${instanceHost}/scanner_actions`}
+            className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:text-indigo-800 mb-2"
+          >
+            <span aria-hidden>←</span>
+            <span>Action Log</span>
+          </Link>
+        )}
         <h2 className="text-xl font-bold text-gray-900">Notifications</h2>
         <p className="text-sm text-gray-500 mt-1">
-          Send scanner action events to outside tools. Every time the scanner — or you manually —
-          silences, freezes, or suspends an account, a rich message is posted to each enabled channel.
+          Send scanner and signup events to outside tools. Each channel can subscribe to scanner
+          actions (silence, freeze, suspend, and similar), new account signups, or both.
         </p>
       </div>
 
@@ -199,7 +322,7 @@ export default function NotificationsTab() {
           <p className="text-sm text-gray-400">Loading…</p>
         ) : channels.length === 0 && !adding ? (
           <p className="text-sm text-gray-500">
-            No channels configured yet. Add a Slack, Discord, or Zulip webhook to start receiving events.
+            No channels configured yet. Add a Slack, Discord, Zulip, or Matrix channel to start receiving events.
           </p>
         ) : (
           <div className="space-y-2">
@@ -225,7 +348,7 @@ export default function NotificationsTab() {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-gray-600 mb-1">Webhook URL</label>
+                        <label className="block text-xs font-medium text-gray-600 mb-1">{isMatrix(c.kind) ? 'Homeserver URL' : 'Webhook URL'}</label>
                         <input
                           type="url"
                           value={editUrl}
@@ -234,6 +357,30 @@ export default function NotificationsTab() {
                           className="w-full text-sm border border-gray-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-400"
                         />
                       </div>
+                      {isMatrix(c.kind) && (
+                        <>
+                          <div>
+                            <label className="block text-xs font-medium text-gray-600 mb-1">Room ID</label>
+                            <input
+                              type="text"
+                              value={editRoom}
+                              onChange={(e) => setEditRoom(e.target.value)}
+                              placeholder="!roomid:example.org"
+                              className="w-full text-sm border border-gray-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-gray-600 mb-1">Access token</label>
+                            <input
+                              type="password"
+                              value={editToken}
+                              onChange={(e) => setEditToken(e.target.value)}
+                              className="w-full text-sm border border-gray-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                            />
+                          </div>
+                        </>
+                      )}
+                      <EventCheckboxes selected={editEvents} onChange={setEditEvents} webhookActive={webhookActive} instanceHost={instanceHost} />
                       {editError && <p className="text-xs text-red-600">{editError}</p>}
                       <div className="flex gap-2 pt-1">
                         <button
@@ -257,7 +404,7 @@ export default function NotificationsTab() {
                       <button
                         onClick={() => toggleEnabled(c)}
                         disabled={busyId === c.id}
-                        className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors flex-shrink-0 mt-0.5 ${c.enabled ? 'bg-green-500' : 'bg-gray-200'}`}
+                        className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 mt-0.5 ${c.enabled ? 'bg-green-500' : 'bg-gray-200'}`}
                       >
                         <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${c.enabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
                       </button>
@@ -265,9 +412,20 @@ export default function NotificationsTab() {
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm font-medium text-gray-900">{c.label}</span>
                           <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">{KIND_LABEL[c.kind]}</span>
+                          {c.events.map(kind => (
+                            <span key={kind} className="text-xs px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">{EVENT_LABEL[kind]}</span>
+                          ))}
                           {!c.enabled && <span className="text-xs text-gray-400">disabled</span>}
                         </div>
-                        <p className="text-xs text-gray-500 mt-0.5 font-mono truncate">{c.webhook_url_preview}</p>
+                        <p className="text-xs text-gray-500 mt-0.5 font-mono truncate">{c.webhook_url_preview}{isMatrix(c.kind) && c.matrix_room ? ` · ${c.matrix_room}` : ''}</p>
+                        {webhookActive === false && c.events.includes('account_registered') && (
+                          <p className="text-xs text-amber-600 mt-1">
+                            "New accounts" won't fire — the Mastodon webhook isn't configured for this instance.{' '}
+                            {instanceHost
+                              ? <Link to={`/${instanceHost}/settings`} className="underline hover:text-amber-700">Set it up in Settings</Link>
+                              : 'Set it up in Settings.'}
+                          </p>
+                        )}
                         {c.last_error && (
                           <p className="text-xs text-red-600 mt-1">Last error: {c.last_error}</p>
                         )}
@@ -275,7 +433,7 @@ export default function NotificationsTab() {
                           <p className="text-xs text-gray-400 mt-1">Last sent {timeAgo(c.last_sent_at)}</p>
                         )}
                       </div>
-                      <div className="flex flex-col gap-1 items-end flex-shrink-0">
+                      <div className="flex flex-col gap-1 items-end shrink-0">
                         <button
                           onClick={() => test(c)}
                           disabled={status === 'sending'}
@@ -308,7 +466,7 @@ export default function NotificationsTab() {
         {adding ? (
           <div className="border border-indigo-200 bg-indigo-50/50 rounded-lg p-4 space-y-3">
             <div className="flex gap-2 flex-wrap">
-              {(['slack', 'discord', 'zulip'] as ChannelKind[]).map(k => (
+              {(['slack', 'discord', 'zulip', 'matrix'] as ChannelKind[]).map(k => (
                 <button
                   key={k}
                   onClick={() => setFormKind(k)}
@@ -330,16 +488,42 @@ export default function NotificationsTab() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Webhook URL</label>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{isMatrix(formKind) ? 'Homeserver URL' : 'Webhook URL'}</label>
               <input
                 type="url"
                 value={formUrl}
                 onChange={(e) => setFormUrl(e.target.value)}
-                placeholder="https://..."
+                placeholder={isMatrix(formKind) ? 'https://matrix.example.org' : 'https://...'}
                 className="w-full text-sm border border-gray-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-400"
               />
-              <p className="text-xs text-gray-500 mt-1">{KIND_HELP[formKind]}</p>
+              {!isMatrix(formKind) && <p className="text-xs text-gray-500 mt-1">{KIND_HELP[formKind]}</p>}
             </div>
+            {isMatrix(formKind) && (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Room ID</label>
+                  <input
+                    type="text"
+                    value={formRoom}
+                    onChange={(e) => setFormRoom(e.target.value)}
+                    placeholder="!roomid:example.org"
+                    className="w-full text-sm border border-gray-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Access token</label>
+                  <input
+                    type="password"
+                    value={formToken}
+                    onChange={(e) => setFormToken(e.target.value)}
+                    placeholder="syt_…"
+                    className="w-full text-sm border border-gray-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">{KIND_HELP.matrix}</p>
+                </div>
+              </>
+            )}
+            <EventCheckboxes selected={formEvents} onChange={setFormEvents} webhookActive={webhookActive} instanceHost={instanceHost} />
             {formError && <p className="text-xs text-red-600">{formError}</p>}
             <div className="flex gap-2">
               <button

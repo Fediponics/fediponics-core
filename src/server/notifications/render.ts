@@ -1,3 +1,4 @@
+import { SCANNER_ACTION_TRIGGER_LABEL } from '../../shared/scanner-action-types.js'
 import type { NotifyEvent, RenderedMessage } from './types.js'
 
 const ACTION_VERB: Record<string, { verb: string; emoji: string; color: RenderedMessage['color'] }> = {
@@ -16,7 +17,48 @@ function hostnameOf(url: string): string {
   try { return new URL(url).hostname } catch { return url }
 }
 
+// null when APP_URL isn't configured or isn't a valid URL — link stays null
+// in the rendered message rather than pointing somewhere broken.
+function appOrigin(): string | null {
+  if (!process.env.APP_URL) return null
+  try { return new URL(process.env.APP_URL).origin } catch { return null }
+}
+
+function accountLink(appBase: string | null, host: string, accountId: string): string | null {
+  return appBase ? `${appBase}/${host}/accounts/${accountId}` : null
+}
+
 export function renderEvent(event: NotifyEvent): RenderedMessage {
+  if (event.kind === 'account_registered') {
+    const host = hostnameOf(event.instanceUrl)
+    const userTag = event.username ? `@${event.username}` : event.accountId
+    const link = accountLink(appOrigin(), host, event.accountId)
+    return {
+      title: `🆕 New account ${userTag} on ${host}`,
+      summary: `New account ${userTag} registered on ${host}`,
+      reasons: [],
+      scoreLine: null,
+      thresholdLine: null,
+      beforeStateLine: null,
+      sourceLine: 'Source: signup webhook',
+      link,
+      color: 'blue',
+    }
+  }
+  if (event.kind === 'iftas_sync_error') {
+    const host = hostnameOf(event.instanceUrl)
+    return {
+      title: `⚠️ IFTAS sync failing on ${host}`,
+      summary: `Couldn't reach ${host}'s Mastodon admin API while syncing the "${event.listId}" denylist. Check the instance's token and connectivity.`,
+      reasons: [event.message],
+      scoreLine: null,
+      thresholdLine: null,
+      beforeStateLine: null,
+      sourceLine: `List: ${event.listId}`,
+      link: null,
+      color: 'red',
+    }
+  }
   if (event.kind !== 'scanner_action') {
     // Exhaustiveness — keep compiler happy if new kinds are added.
     throw new Error(`Unknown notify event kind`)
@@ -58,16 +100,14 @@ export function renderEvent(event: NotifyEvent): RenderedMessage {
   }
 
   const sourceLine = event.source === 'scanner'
-    ? 'Source: scanner (automated)'
+    ? event.trigger
+      ? `Source: scanner (${SCANNER_ACTION_TRIGGER_LABEL[event.trigger]})`
+      : 'Source: scanner (automated)'
     : event.actorUsername
       ? `Source: admin (manual, by @${event.actorUsername})`
       : 'Source: admin (manual)'
 
-  const appBase = (() => {
-    if (!process.env.APP_URL) return null
-    try { return new URL(process.env.APP_URL).origin } catch { return null }
-  })()
-  const link = appBase ? `${appBase}/${host}/accounts/${event.accountId}` : null
+  const link = accountLink(appOrigin(), host, event.accountId)
 
   return { title, summary, reasons, scoreLine, thresholdLine, beforeStateLine, sourceLine, link, color: meta.color }
 }

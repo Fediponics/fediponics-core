@@ -1,104 +1,227 @@
 import db from './client.js'
-import { decrypt } from '../encryption.js'
+import { decrypt, ENC_PREFIX } from '../encryption.js'
 import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
+import { SENSITIVE_INSTANCE_KEYS } from './instances.js'
+import { nowUnix } from './time.js'
+import { ensureScannerConfigRow } from './scanner-config.js'
 
 export interface TokenSummary {
-  id: number
+  id: string
   username: string | null
   display_name: string | null
   created_at: number
   scope: string
 }
 
-// Returns the bot scanner's effective token for an instance: the explicitly-set
-// preferred token if it still exists, otherwise the most recent token. Falls
-// back to the latest token if the preferred id has been deleted.
-export function getLatestTokenForInstance(instanceId: number): Token | null {
-  const config = db
-    .prepare('SELECT preferred_token_id FROM bot_scanner_config WHERE instance_id = ?')
-    .get(instanceId) as { preferred_token_id: number | null } | undefined
-  const preferredId = config?.preferred_token_id ?? null
-
+// Which token id a feature should use: the pinned one if it still exists,
+// else the most recently created one for the instance. Single source of
+// truth for the fallback rule — resolvePreferredOrLatestToken below just
+// adds the full (decrypted) row on top of this id.
+function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
   const row = preferredId
-    ? db.prepare('SELECT * FROM tokens WHERE id = ? AND instance_id = ?').get(preferredId, instanceId) as Record<string, unknown> | undefined
-      ?? db.prepare('SELECT * FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as Record<string, unknown> | undefined
-    : db.prepare('SELECT * FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as Record<string, unknown> | undefined
+    ? db.prepare('SELECT id FROM tokens WHERE id = ? AND instance_id = ?').get(preferredId, instanceId) as { id: string } | undefined
+      ?? db.prepare('SELECT id FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as { id: string } | undefined
+    : db.prepare('SELECT id FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as { id: string } | undefined
+  return row?.id ?? null
+}
+
+// Resolves the effective token given an already-looked-up preferred token
+// id. Shared by the bot scanner, onboarding, and IFTAS sync, so the
+// row/decrypt mapping can't drift between them.
+export function resolvePreferredOrLatestToken(instanceId: string, preferredId: string | null): Token | null {
+  const id = resolvePreferredOrLatestTokenId(instanceId, preferredId)
+  if (!id) return null
+  const row = db.prepare('SELECT * FROM tokens WHERE id = ?').get(id) as Record<string, unknown> | undefined
   if (!row) return null
   return {
-    id: row.id as number,
-    instance_id: row.instance_id as number,
+    id: row.id as string,
+    instance_id: row.instance_id as string,
     access_token: decrypt(row.access_token as string),
     token_type: row.token_type as string,
     scope: row.scope as string,
     username: row.username as string | null,
-    app_user_id: row.app_user_id as number | null,
+    display_name: row.display_name as string | null,
+    color: row.color as string | null,
+    app_user_id: row.app_user_id as string | null,
   }
 }
 
-export function getTokensForInstance(instanceId: number): TokenSummary[] {
+// Boot-time canary: confirms the just-loaded encryption key actually
+// decrypts existing production data, not just that it's a well-formed
+// 32-byte value. A self encrypt-then-decrypt round trip on a fresh string
+// would NOT catch this — it's internally consistent by construction and
+// always passes even with a completely wrong key. Checks tokens, instance
+// client secrets, and sensitive instance_settings (everything
+// migrateEncryptAtRest ever encrypts, see db/encryption-migration.ts) since
+// a DB can hold an encrypted instance row with zero tokens (e.g. onboarding
+// started but no completed OAuth login yet) — checking only `tokens` would
+// let a wrong key pass boot undetected in that case. Skipped only when none
+// of those tables have an encrypted row yet — a fresh install, which also
+// means neither log line below appears.
+export function verifyEncryptionKeyAgainstExistingData(): void {
+  const sensitiveKeys = [...SENSITIVE_INSTANCE_KEYS]
+  const row =
+    (db.prepare('SELECT access_token AS value FROM tokens WHERE access_token LIKE ? ORDER BY created_at DESC LIMIT 1')
+      .get(`${ENC_PREFIX}%`) as { value: string } | undefined) ??
+    (db.prepare('SELECT client_secret AS value FROM instances WHERE client_secret LIKE ? ORDER BY created_at DESC LIMIT 1')
+      .get(`${ENC_PREFIX}%`) as { value: string } | undefined) ??
+    (db.prepare(
+      `SELECT value FROM instance_settings WHERE key IN (${sensitiveKeys.map(() => '?').join(',')}) AND value LIKE ? LIMIT 1`
+    ).get(...sensitiveKeys, `${ENC_PREFIX}%`) as { value: string } | undefined)
+  if (!row) return
+  try {
+    decrypt(row.value)
+  } catch (err) {
+    throw new Error(
+      '[encryption] Resolved key failed to decrypt existing data — this is not the key that encrypted ' +
+      `production rows. Refusing to start. (${err instanceof Error ? err.message : String(err)})`,
+      { cause: err }
+    )
+  }
+  console.log('[encryption] Canary passed — resolved key decrypts existing data')
+}
+
+// The bot scanner's effective token: preferred if still valid, else latest.
+export function getLatestTokenForInstance(instanceId: string): Token | null {
+  const config = db
+    .prepare('SELECT preferred_token_id FROM bot_scanner_config WHERE instance_id = ?')
+    .get(instanceId) as { preferred_token_id: string | null } | undefined
+  return resolvePreferredOrLatestToken(instanceId, config?.preferred_token_id ?? null)
+}
+
+export function getTokensForInstance(instanceId: string): TokenSummary[] {
   return db
     .prepare('SELECT id, username, display_name, created_at, scope FROM tokens WHERE instance_id = ? ORDER BY created_at DESC')
     .all(instanceId) as TokenSummary[]
 }
 
-// Atomically remove a token and any sessions referencing it. Used by the
-// ephemeral-mode logout path and by /auth/downgrade so a "log out" leaves
-// no usable credential behind on this instance.
+// Features that pin a token via a `preferred_token_id` column, plus how to
+// tell whether that feature is live enough to also protect its unpinned
+// "latest" fallback token (see getProtectedTokenIdsForInstance). One list
+// drives clearPreferredTokenReferences and getProtectedTokenIdsForInstance,
+// so a new pinnable feature needs only one new entry here.
+interface PinnableFeature {
+  table: string
+  isActive(instanceId: string): boolean
+}
+
+function isEnabledColumnSet(table: string, instanceId: string): boolean {
+  const row = db.prepare(`SELECT enabled FROM ${table} WHERE instance_id = ?`).get(instanceId) as { enabled: number } | undefined
+  return Boolean(row?.enabled)
+}
+
+const PINNABLE_FEATURES: ReadonlyArray<PinnableFeature> = [
+  { table: 'bot_scanner_config', isActive: (id) => isEnabledColumnSet('bot_scanner_config', id) },
+  { table: 'onboarding_config', isActive: (id) => isEnabledColumnSet('onboarding_config', id) },
+  {
+    // IFTAS activity lives per-list in iftas_subscriptions, not as a
+    // single column on iftas_instance_config.
+    table: 'iftas_instance_config',
+    isActive: (id) => db.prepare('SELECT 1 FROM iftas_subscriptions WHERE instance_id = ? AND enabled = 1 LIMIT 1').get(id) !== undefined,
+  },
+]
+
+function clearPreferredTokenReferences(tokenId: string): void {
+  for (const { table } of PINNABLE_FEATURES) {
+    db.prepare(`UPDATE ${table} SET preferred_token_id = NULL WHERE preferred_token_id = ?`).run(tokenId)
+  }
+}
+
+// Every token id that's protected for this instance: an explicit pin always
+// counts, even while its feature is toggled off. Absent a pin, the unpinned
+// "latest" fallback token is protected while its feature is active — most
+// instances never visit a token picker and rely on that fallback, so
+// treating "unpinned" as "unused" would break their live scans or posts at
+// next logout. Scoped to instanceId's own config rows rather than checking
+// preferred_token_id globally, since a feature can only ever pin a token
+// belonging to its own instance.
+export function getProtectedTokenIdsForInstance(instanceId: string): Set<string> {
+  const ids = new Set<string>()
+  for (const feature of PINNABLE_FEATURES) {
+    const row = db.prepare(`SELECT preferred_token_id FROM ${feature.table} WHERE instance_id = ?`)
+      .get(instanceId) as { preferred_token_id: string | null } | undefined
+    const preferredId = row?.preferred_token_id ?? null
+    if (preferredId) ids.add(preferredId)
+    if (feature.isActive(instanceId)) {
+      const resolved = resolvePreferredOrLatestTokenId(instanceId, preferredId)
+      if (resolved) ids.add(resolved)
+    }
+  }
+  return ids
+}
+
+// True when deleting this token would break a live feature (auth.ts's
+// non-ephemeral logout path — a single check, unlike the SSE fan-out that
+// getProtectedTokenIdsForInstance's caller optimizes for).
+export function isTokenInUseByAnyFeature(instanceId: string, tokenId: string): boolean {
+  return getProtectedTokenIdsForInstance(instanceId).has(tokenId)
+}
+
+// Atomically remove a token and its sessions. Used by ephemeral logout
+// and /auth/downgrade so "log out" leaves no usable credential behind.
 //
-// Clears bot_scanner_config.preferred_token_id if it references this token
-// — otherwise the FK constraint (preferred_token_id → tokens(id)) blocks
-// the delete when a user has self-pinned as the scanner's preferred token.
-// scanner_user_handle is intentionally preserved: it's the persistent intent
-// signal that /auth/callback uses to auto-elevate the same user on re-login,
-// even after their token row has been deleted.
-export function deleteToken(tokenId: number): void {
+// Clears every PINNABLE_FEATURES reference first, or the FK blocks the
+// delete when the user has pinned themselves as the sending
+// account. scanner_user_handle is preserved: /auth/callback uses it to
+// auto-elevate the same user on re-login even after the token's gone.
+export function deleteToken(tokenId: string): void {
   db.transaction(() => {
-    db.prepare('UPDATE bot_scanner_config SET preferred_token_id = NULL WHERE preferred_token_id = ?').run(tokenId)
+    clearPreferredTokenReferences(tokenId)
     db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
     db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
   })()
 }
 
-// "Orphan" = a token whose owning session(s) all expired without an explicit
-// logout. In ephemeral mode this is the leak we surface to the user, since
-// the whole point is that no token should outlive its session.
-//
-// A token is an orphan when no session row pointing at it is still within
-// the SESSION_MAX_AGE_SECONDS window. We match getSessionById's freshness
-// check exactly so what we count here matches what the auth layer treats
-// as a usable session.
-export function countOrphanTokensForInstance(instanceId: number): number {
+// Used by /auth/downgrade only. Mastodon has no "reduce scope in place"
+// API, but deleting the row like deleteToken would sever the
+// (instance_id, username) -> app_user_id link, making the next
+// /auth/login look like a stranger signing up under invite-only
+// signup_mode. Clearing scope instead keeps existingRole lookups working
+// while still blocking self-heal auto-elevate (which checks scope).
+// preferred_token_id is nulled too: a downgraded token can't do write, so
+// each feature should fall back to another admin's token.
+export function downgradeToken(tokenId: string): void {
+  db.transaction(() => {
+    clearPreferredTokenReferences(tokenId)
+    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+    db.prepare('UPDATE tokens SET scope = NULL WHERE id = ?').run(tokenId)
+  })()
+}
+
+// "Orphan" = a token whose sessions all expired without explicit logout —
+// the leak ephemeral mode surfaces, since no token should outlive its
+// session. Matches getSessionById's SESSION_MAX_AGE_SECONDS freshness check.
+export function countOrphanTokensForInstance(instanceId: string): number {
   const row = db.prepare(`
     SELECT COUNT(*) AS n FROM tokens t
     WHERE t.instance_id = ?
       AND NOT EXISTS (
         SELECT 1 FROM sessions s
         WHERE s.token_id = t.id
-          AND s.last_used_at > unixepoch() - ?
+          AND s.last_used_at > ?
       )
-  `).get(instanceId, SESSION_MAX_AGE_SECONDS) as { n: number }
+  `).get(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { n: number }
   return row.n
 }
 
-// Deletes every orphan token for this instance (and any sessions still
-// pointing at them, even expired ones — saves the lazy DB sweep later).
-// `exceptTokenId` is for the session-bound clear endpoint: we never want the
-// caller's current token to be reaped out from under them, even if some race
-// or clock skew made it briefly look orphaned.
-export function clearOrphanTokensForInstance(instanceId: number, exceptTokenId?: number): number {
+// Deletes every orphan token for this instance and any sessions still
+// pointing at them. `exceptTokenId` protects the caller's own current
+// token from being reaped if a race briefly made it look orphaned.
+export function clearOrphanTokensForInstance(instanceId: string, exceptTokenId?: string): number {
   return db.transaction(() => {
     const exclusion = exceptTokenId != null ? ' AND t.id != ?' : ''
+    const cutoff = nowUnix() - SESSION_MAX_AGE_SECONDS
     const params: unknown[] = exceptTokenId != null
-      ? [instanceId, SESSION_MAX_AGE_SECONDS, exceptTokenId]
-      : [instanceId, SESSION_MAX_AGE_SECONDS]
+      ? [instanceId, cutoff, exceptTokenId]
+      : [instanceId, cutoff]
     const rows = db.prepare(`
       SELECT t.id FROM tokens t
       WHERE t.instance_id = ?
         AND NOT EXISTS (
           SELECT 1 FROM sessions s
           WHERE s.token_id = t.id
-            AND s.last_used_at > unixepoch() - ?
+            AND s.last_used_at > ?
         )${exclusion}
     `).all(...params) as Array<{ id: number }>
     if (rows.length === 0) return 0
@@ -110,19 +233,16 @@ export function clearOrphanTokensForInstance(instanceId: number, exceptTokenId?:
   })()
 }
 
-// Pinning a token also anoints that user's handle as the scanner's expected
-// identity. The handle outlives the token (it survives /auth/downgrade
-// deleting the row), so /auth/callback can recognize the same user on next
-// login and auto-elevate if the scanner needs write scope.
+// Pinning a token also anoints that user's handle as the scanner's
+// expected identity. The handle outlives the token, so /auth/callback can
+// recognize the same user next login and auto-elevate if needed.
 //
-// Asymmetry with deleteToken: an EXPLICIT unpin here clears the handle
-// because the operator is deliberately removing the scanner's identity.
-// In contrast, deleteToken (called by ephemeral logout / downgrade) leaves
-// the handle in place — the user is just churning credentials, not opting
-// out of being the scanner. That's what makes "log out, log back in,
-// scanner is still bound to me" possible without re-pinning.
-export function setScannerPreferredToken(instanceId: number, tokenId: number | null): void {
-  db.prepare('INSERT OR IGNORE INTO bot_scanner_config (instance_id) VALUES (?)').run(instanceId)
+// An explicit unpin here clears the handle (the operator is removing the
+// identity), but deleteToken (ephemeral logout) leaves it in place — the
+// user is just churning credentials — so "log out, log back in, scanner
+// still bound to me" works without re-pinning.
+export function setScannerPreferredToken(instanceId: string, tokenId: string | null): void {
+  ensureScannerConfigRow(instanceId)
   const handle = tokenId !== null
     ? (db.prepare('SELECT username FROM tokens WHERE id = ? AND instance_id = ?')
         .get(tokenId, instanceId) as { username: string | null } | undefined)?.username ?? null
@@ -131,9 +251,9 @@ export function setScannerPreferredToken(instanceId: number, tokenId: number | n
     .run(tokenId, handle, instanceId)
 }
 
-export function getScannerPreferredTokenId(instanceId: number): number | null {
+export function getScannerPreferredTokenId(instanceId: string): string | null {
   const row = db
     .prepare('SELECT preferred_token_id FROM bot_scanner_config WHERE instance_id = ?')
-    .get(instanceId) as { preferred_token_id: number | null } | undefined
+    .get(instanceId) as { preferred_token_id: string | null } | undefined
   return row?.preferred_token_id ?? null
 }

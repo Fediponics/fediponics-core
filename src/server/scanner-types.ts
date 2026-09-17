@@ -1,3 +1,8 @@
+import type { ScoredSignal } from '../shared/scanner-action-types.js'
+import type { CustomKeywordGroupTargets } from '../shared/scanner-defaults.js'
+import type { CompiledKeywordPattern } from '../shared/scanner-regex.js'
+export type { ScoredSignal }
+
 export interface AdminAccount {
   id: string
   username: string
@@ -11,6 +16,7 @@ export interface AdminAccount {
   silenced: boolean
   disabled: boolean
   approved: boolean
+  locale?: string | null
   invite_request: string | null
   invited_by_account: { id: string; username: string; domain: string | null; acct: string } | null
   account: {
@@ -35,20 +41,26 @@ export interface MastodonStatus {
   created_at: string
   reblog: unknown | null
   language: string | null
+  in_reply_to_id: string | null
+  in_reply_to_account_id: string | null
 }
 
 export interface ScoreResult {
   score: number
   raw_score: number
   reasons: string[]
-  // Zero-point informational lines (e.g. full IPQS payload summary) for the
-  // preview UI. Not persisted to the action log — only `reasons` is.
-  info: string[]
+  // Machine-readable form of the fired signals, parallel to `reasons`. Persisted
+  // to the action log as scan_signals so stats can group by signal key.
+  signals: ScoredSignal[]
   ipqs_api_calls: number
   ipqs_cache_hits: number
   service_errors?: string[]
   ip_country_code: string | null
   dns: DomainDnsResult | null
+  // Full vendor payloads for the preview UI's reputation cards. Not persisted
+  // to the action log — only the scored `reasons` are.
+  ip_reputation: IpReputationResult | null
+  email_reputation: IpqsEmailResult | null
 }
 
 import type { DomainDnsResult, MxRecord, DomainRdapData } from '../shared/scanner-dns-types.js'
@@ -62,6 +74,9 @@ export interface InstanceScannerState {
   isScanning: boolean
   isDryRunning: boolean
   rateLimitedUntil: Date | null
+  // Consecutive real runs with a token-scope error; reset by a clean run.
+  // See SCOPE_ERROR_STREAK_THRESHOLD in scanner.ts.
+  scopeErrorStreak: number
 }
 
 export interface DryRunEntry {
@@ -90,6 +105,8 @@ export interface DryRunEntry {
   statuses_count: number
   last_status_at: string | null
   dns: DomainDnsResult | null
+  ip_reputation: IpReputationResult | null
+  email_reputation: IpqsEmailResult | null
 }
 
 export interface ScanRunResult {
@@ -110,9 +127,12 @@ export interface ScanRunResult {
   error?: string
 }
 
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, FraudBand } from '../shared/scanner-defaults.js'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, FraudBand, UnconfirmedEmailBand, DecorativeBand, MxProviderEntry } from '../shared/scanner-defaults.js'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
+export type { IpqsEmailResult, IpqsIpResult }
+import type { IpReputationResult, EmailReputationResult } from '../shared/scanner-reputation-types.js'
+export type { IpReputationResult, EmailReputationResult }
 
 // Snapshot of all external API responses for a single account.
 // When present in ScoringOptions, scoreAccount skips all live HTTP calls.
@@ -129,45 +149,16 @@ export interface PrefetchedResponses {
   first_following: { acct: string } | null
 }
 
-export interface TestAccount {
-  label: 'flag' | 'pass' | null
-  note?: string
-  account: AdminAccount
-  cached: PrefetchedResponses
-  age_offset_seconds: number | null
-}
-
-export interface TestSuiteAccountResult {
-  account_id: string
-  username: string
-  email: string | null
-  label: 'flag' | 'pass' | null
-  note?: string
-  default_score: number
-  default_reasons: string[]
-  default_action: 'none' | 'silenced' | 'frozen' | 'suspended'
-  current_score: number
-  current_reasons: string[]
-  current_action: 'none' | 'silenced' | 'frozen' | 'suspended'
-  default_correct: boolean | null
-  current_correct: boolean | null
-}
-
-export interface TestSuiteMetrics {
-  tp: number; fp: number; tn: number; fn: number
-  precision: number; recall: number; f1: number
-}
-
-export interface TestSuiteResult {
-  accounts: TestSuiteAccountResult[]
-  default_metrics: TestSuiteMetrics
-  current_metrics: TestSuiteMetrics
-}
 
 export interface ScoringOptions {
   suspiciousTlds?: { enabled: boolean; tlds?: Set<string>; score: number }
   commonTlds?: { enabled: boolean; tlds?: Set<string>; score: number }
   notCommonProviderDomains?: Set<string>
+  disposableCustomDomains?: Set<string>
+  knownVpsHostKeywords?: string[]
+  // Autonomous System Numbers to treat as VPS/hosting networks (feeds knownVpsHost).
+  // Opt-in: undefined/empty means no ASN is blocked.
+  asnBlocklist?: number[]
   subdomain?: { enabled: boolean; score: number }
   nightSignup?: { enabled: boolean; score: number }
   languageCheck?: { enabled: boolean; score: number }
@@ -182,6 +173,7 @@ export interface ScoringOptions {
   customKeywordGroups?: CustomKeywordGroupConfig[]
   ipqsApiKey?: string
   ipVendor?: 'ipqs' | 'abuseipdb'
+  sfsRegion?: 'global' | 'eu'
   // fraudScore.bands MUST be sorted by threshold descending — buildScoringOptions
   // does this once per scan so per-account scorers can short-circuit on first match.
   ipqsEmail?: {
@@ -198,7 +190,7 @@ export interface ScoringOptions {
     proxy: { enabled: boolean; score: number }
     vpn: { enabled: boolean; score: number }
     recentAbuse: { enabled: boolean; score: number }
-    country: { enabled: boolean; entries: import('../shared/scanner-defaults.js').CountryEntry[] }
+    country: { enabled: boolean; entries: import('../shared/scanner-defaults.js').CountryEntry[]; defaultScore: number | null }
   }
   usernameSignals?: UsernameSignalsConfig
   emailSignals?: EmailSignalsConfig
@@ -212,7 +204,10 @@ export interface ScoringOptions {
     paymentRe: RegExp | null
     commercialRe: RegExp | null
     kwPatterns: Array<{ label: string; score: number; pattern: RegExp }>
-    customGroupPatterns: Array<{ label: string; score: number; pattern: RegExp }>
+    customGroupPatterns: Array<{ label: string; score: number; pattern: CompiledKeywordPattern; targets: CustomKeywordGroupTargets }>
   }
   inviteChain?: { enabled: boolean; score: number; actionedInviterIds?: Set<string> }
+  unconfirmedEmail?: { enabled: boolean; bands: UnconfirmedEmailBand[] }
+  decorativeScript?: { enabled: boolean; bands: DecorativeBand[] }
+  mxCustomProviders?: { enabled: boolean; entries: MxProviderEntry[] }
 }

@@ -1,0 +1,30 @@
+import type { AuthStatus } from '../auth-types.ts'
+
+export interface DashboardTabDef {
+  id: string
+  label: string
+  icon: string
+  // Show the colored border + hostname badge (InstanceChrome) around this
+  // tab's content even though it isn't one of the URL-nested INSTANCE_TABS —
+  // for a tab whose content is instance-specific (e.g. SaaS billing status on
+  // the Pricing tab) but that stays a flat top-level route.
+  showInstanceChrome?: boolean
+  // Hides this tab from the sidebar's normal nav list until its parent tab
+  // (by id) is the active one — for a tab that's only relevant once you've
+  // navigated into the feature it belongs to, rather than a permanent
+  // top-level destination.
+  parentId?: string
+}
+
+export interface RenderAppTabCtx {
+  activeTab: string
+  detailSegment: string | undefined
+  thirdSegment: string | undefined
+  auth: AuthStatus
+}
+
+// OSS defaults: no operator tabs, no-op renderer.
+// The SaaS override (src/saas/client/lib/appTabs.tsx) supplies the real values.
+export const appTabs: DashboardTabDef[] = []
+export const footerTabs: DashboardTabDef[] = []
+export function renderAppTab(_ctx: RenderAppTabCtx): null { return null }

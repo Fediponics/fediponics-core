@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import crypto from 'node:crypto'
 
 process.env.DB_PATH = ':memory:'
 
@@ -9,38 +10,39 @@ async function getDb() {
 
 describe('sessions', () => {
   let db: Awaited<ReturnType<typeof getDb>>
-  let tokenId: number
+  let tokenId: string
 
   beforeEach(async () => {
     db = await getDb()
-    const rawDb = (await import('./index.js')).default
-    const inst = rawDb.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://sess.social', 'cid2', 'csec2')
-    const tok = rawDb.prepare(
-      'INSERT INTO tokens (instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?)'
-    ).run(inst.lastInsertRowid, 'tok123', 'Bearer', 'read')
-    tokenId = tok.lastInsertRowid as number
+    const rawDb = db.default
+    const instanceId = db.newId()
+    rawDb.prepare(
+      'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
+    ).run(instanceId, 'https://sess.social', 'cid2', 'csec2')
+    tokenId = db.newId()
+    rawDb.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)'
+    ).run(tokenId, instanceId, 'tok123', 'Bearer', 'read')
   })
 
-  it('creates a session and retrieves it', () => {
-    const sessionId = db.createSession(tokenId)
-    const session = db.getSessionById(sessionId)
+  it('creates a session and retrieves it', async () => {
+    const sessionId = await db.createSession(tokenId)
+    const session = await db.getSessionById(sessionId)
     expect(session).not.toBeNull()
     expect(session!.token.access_token).toBe('tok123')
     expect(session!.instance.instance_url).toBe('https://sess.social')
   })
 
-  it('returns null for unknown session id', () => {
-    expect(db.getSessionById('no-such-session')).toBeNull()
+  it('returns null for unknown session id', async () => {
+    expect(await db.getSessionById('no-such-session')).toBeNull()
   })
 
 it('deleteToken removes the token and any sessions referencing it', async () => {
-    const sessionA = db.createSession(tokenId)
-    const sessionB = db.createSession(tokenId)
+    const sessionA = await db.createSession(tokenId)
+    const sessionB = await db.createSession(tokenId)
     db.deleteToken(tokenId)
-    expect(db.getSessionById(sessionA)).toBeNull()
-    expect(db.getSessionById(sessionB)).toBeNull()
+    expect(await db.getSessionById(sessionA)).toBeNull()
+    expect(await db.getSessionById(sessionB)).toBeNull()
     const rawDb = (await import('./index.js')).default
     const tokenRow = rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)
     expect(tokenRow).toBeUndefined()
@@ -49,30 +51,32 @@ it('deleteToken removes the token and any sessions referencing it', async () => 
 
 describe('setTokenColor ownership', () => {
   let db: Awaited<ReturnType<typeof getDb>>
-  let userA: number
-  let userB: number
-  let tokenA: number
-  let tokenB: number
+  let userA: string
+  let userB: string
+  let tokenA: string
+  let tokenB: string
 
   beforeEach(async () => {
     db = await getDb()
-    const rawDb = (await import('./index.js')).default
-    const inst = rawDb.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://color.social', 'cid_color', 'csec_color')
-    const instanceId = inst.lastInsertRowid as number
-    userA = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run().lastInsertRowid as number
-    userB = rawDb.prepare('INSERT INTO app_users DEFAULT VALUES').run().lastInsertRowid as number
-    tokenA = rawDb.prepare(
-      'INSERT INTO tokens (instance_id, access_token, token_type, scope, app_user_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(instanceId, 'tokA', 'Bearer', 'read', userA).lastInsertRowid as number
-    tokenB = rawDb.prepare(
-      'INSERT INTO tokens (instance_id, access_token, token_type, scope, app_user_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(instanceId, 'tokB', 'Bearer', 'read', userB).lastInsertRowid as number
+    const { default: rawDb, newId } = await import('./index.js')
+    const instanceId = newId()
+    rawDb.prepare(
+      'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
+    ).run(instanceId, 'https://color.social', 'cid_color', 'csec_color')
+    userA = newId(); rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(userA)
+    userB = newId(); rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(userB)
+    tokenA = newId()
+    rawDb.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, app_user_id) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(tokenA, instanceId, 'tokA', 'Bearer', 'read', userA)
+    tokenB = newId()
+    rawDb.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, app_user_id) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(tokenB, instanceId, 'tokB', 'Bearer', 'read', userB)
   })
 
   it('updates the color when the caller owns the token', async () => {
-    expect(db.setTokenColor(tokenA, userA, '#abcdef')).toBe(true)
+    expect(await db.setTokenColor(tokenA, userA, '#abcdef')).toBe(true)
     const rawDb = (await import('./index.js')).default
     const row = rawDb.prepare('SELECT color FROM tokens WHERE id = ?').get(tokenA) as { color: string | null }
     expect(row.color).toBe('#abcdef')
@@ -83,7 +87,7 @@ describe('setTokenColor ownership', () => {
     const rawDb = (await import('./index.js')).default
     rawDb.prepare('UPDATE tokens SET color = ? WHERE id = ?').run('#111111', tokenB)
 
-    expect(db.setTokenColor(tokenB, userA, '#abcdef')).toBe(false)
+    expect(await db.setTokenColor(tokenB, userA, '#abcdef')).toBe(false)
 
     const row = rawDb.prepare('SELECT color FROM tokens WHERE id = ?').get(tokenB) as { color: string | null }
     expect(row.color).toBe('#111111')
@@ -92,27 +96,27 @@ describe('setTokenColor ownership', () => {
   it('accepts null to clear a stored color', async () => {
     const rawDb = (await import('./index.js')).default
     rawDb.prepare('UPDATE tokens SET color = ? WHERE id = ?').run('#abcdef', tokenA)
-    expect(db.setTokenColor(tokenA, userA, null)).toBe(true)
+    expect(await db.setTokenColor(tokenA, userA, null)).toBe(true)
     const row = rawDb.prepare('SELECT color FROM tokens WHERE id = ?').get(tokenA) as { color: string | null }
     expect(row.color).toBeNull()
   })
 
-  it('returns false for a non-existent token id', () => {
-    expect(db.setTokenColor(999999, userA, '#abcdef')).toBe(false)
+  it('returns false for a non-existent token id', async () => {
+    expect(await db.setTokenColor('no-such-token', userA, '#abcdef')).toBe(false)
   })
 })
 
 describe('orphan tokens', () => {
   let db: Awaited<ReturnType<typeof getDb>>
-  let instanceId: number
+  let instanceId: string
 
   // Insert a token under the test instance and (optionally) attach a session
   // whose last_used_at can be backdated to simulate expiry. Returns the token id.
   function addToken(rawDb: ReturnType<typeof Object>, opts: { sessionAgeSeconds?: number | null } = {}) {
-    const tok = (rawDb as { prepare: (sql: string) => { run: (...args: unknown[]) => { lastInsertRowid: number | bigint } } }).prepare(
-      'INSERT INTO tokens (instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?)'
-    ).run(instanceId, `tok-${Math.random()}`, 'Bearer', 'read')
-    const id = tok.lastInsertRowid as number
+    const id = crypto.randomUUID()
+    ;(rawDb as { prepare: (sql: string) => { run: (...args: unknown[]) => { lastInsertRowid: number | bigint } } }).prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)'
+    ).run(id, instanceId, `tok-${Math.random()}`, 'Bearer', 'read')
     if (opts.sessionAgeSeconds !== undefined && opts.sessionAgeSeconds !== null) {
       const lastUsedAt = Math.floor(Date.now() / 1000) - opts.sessionAgeSeconds
       ;(rawDb as { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } }).prepare(
@@ -125,10 +129,10 @@ describe('orphan tokens', () => {
   beforeEach(async () => {
     db = await getDb()
     const rawDb = (await import('./index.js')).default
-    const inst = rawDb.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://orphan.social', 'cid3', 'csec3')
-    instanceId = inst.lastInsertRowid as number
+    instanceId = crypto.randomUUID()
+    rawDb.prepare(
+      'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
+    ).run(instanceId, 'https://orphan.social', 'cid3', 'csec3')
   })
 
   it('returns 0 when no tokens exist for the instance', () => {
@@ -192,13 +196,14 @@ describe('orphan tokens', () => {
 
     // Set up a second instance with its own orphan token. If the helper ever
     // drops the instance_id filter, this token gets miscounted or wrongly deleted.
-    const otherInstance = rawDb.prepare(
-      'INSERT INTO instances (instance_url, client_id, client_secret) VALUES (?, ?, ?)'
-    ).run('https://other.social', 'cid4', 'csec4')
-    const otherInstanceId = otherInstance.lastInsertRowid as number
-    const otherOrphan = rawDb.prepare(
-      'INSERT INTO tokens (instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?)'
-    ).run(otherInstanceId, 'tok-other', 'Bearer', 'read').lastInsertRowid as number
+    const otherInstanceId = crypto.randomUUID()
+    rawDb.prepare(
+      'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
+    ).run(otherInstanceId, 'https://other.social', 'cid4', 'csec4')
+    const otherOrphan = crypto.randomUUID()
+    rawDb.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)'
+    ).run(otherOrphan, otherInstanceId, 'tok-other', 'Bearer', 'read')
 
     // Count for our instance sees only our orphan
     expect(db.countOrphanTokensForInstance(instanceId)).toBe(1)

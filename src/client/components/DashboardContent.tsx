@@ -1,0 +1,122 @@
+import type { ReactNode } from 'react'
+import type { AuthStatus } from '../auth-types.ts'
+import InstanceChrome from './InstanceChrome.tsx'
+import AccountsTab from './AccountsTab.tsx'
+import ReportsTab from './ReportsTab.tsx'
+import FederationTab from './FederationTab.tsx'
+import EmailDomainBlocksTab from './EmailDomainBlocksTab.tsx'
+import IpBlocksTab from './IpBlocksTab.tsx'
+import BotScannerTab from './BotScannerTab.tsx'
+import BotScannerApiAccessTab from './BotScannerApiAccessTab.tsx'
+import OnboardingTab from './OnboardingTab.tsx'
+import OnboardingActivityTab from './OnboardingActivityTab.tsx'
+import FeatureUpsell, { type UpsellFeature } from './FeatureUpsell.tsx'
+import SettingsTab from 'saas_else_core/components/SettingsTab'
+import ScannerActionsTab from './ScannerActionsTab.tsx'
+import NotificationsTab from './NotificationsTab.tsx'
+import ScannerStatsTab from './ScannerStatsTab.tsx'
+import AccountDetailTab from './AccountDetailTab.tsx'
+import ReportDetailTab from './ReportDetailTab.tsx'
+import ReviewLogTab from './ReviewLogTab.tsx'
+import AppSettingsTab from 'saas_else_core/components/AppSettingsTab'
+import AppUsersTab from 'saas_else_core/components/AppUsersTab'
+import AppStatsTab from './AppStatsTab.tsx'
+import CacheAdminTab from './CacheAdminTab.tsx'
+import OverviewTab from './OverviewTab.tsx'
+import OverviewBillboard from 'saas_else_core/components/OverviewBillboard'
+import { renderAppTab } from 'saas_else_core/lib/appTabs'
+
+// Shows real tab content, or the upsell, based on plan entitlement.
+function GatedTab({ locked, feature, children }: { locked: boolean; feature: UpsellFeature; children: ReactNode }) {
+  return locked ? <FeatureUpsell feature={feature} /> : children
+}
+
+const CORE_RENDERED_IDS = new Set([
+  'overview', 'bot_scanner', 'onboarding', 'onboarding_activity', 'review_log', 'scanner_actions', 'scanner_stats', 'accounts', 'federation',
+  'email_domain_blocks', 'ip_blocks', 'reports', 'settings',
+  'app_settings', 'app_users', 'app_stats', 'cache',
+])
+
+interface DashboardContentProps {
+  auth: AuthStatus
+  activeTab: string
+  isCurrentAuthedHost: boolean
+  showInstanceChrome: boolean
+  instanceColor: string | null
+  instanceHost: string | undefined
+  segments: string[]
+  botScannerApiAccess: boolean
+  scannerActionsNotifications: boolean
+  accountDetailId: string | null
+  reportDetailId: string | null
+  detailSegment: string | undefined
+  thirdSegment: string | undefined
+  onSetActiveTab: (tab: string) => void
+  onLogout: () => void
+  onRefresh: () => void
+}
+
+export default function DashboardContent({
+  auth, activeTab, isCurrentAuthedHost, showInstanceChrome, instanceColor, instanceHost,
+  segments, botScannerApiAccess, scannerActionsNotifications, accountDetailId, reportDetailId,
+  detailSegment, thirdSegment, onSetActiveTab, onLogout, onRefresh,
+}: DashboardContentProps) {
+  return (
+    <main className="flex-1 overflow-y-auto sm:p-6">
+      {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard />}
+      <InstanceChrome active={showInstanceChrome} color={instanceColor} host={instanceHost ?? null}>
+        {!isCurrentAuthedHost && (
+          <div className="flex flex-col items-center justify-center py-20 text-center">
+            <p className="text-4xl mb-4">404</p>
+            <p className="text-gray-500 mb-6">Instance <span className="font-mono text-gray-700">{segments[0]}</span> not found.</p>
+            <button onClick={() => onSetActiveTab('overview')} className="text-sm text-indigo-600 hover:underline">Go home</button>
+          </div>
+        )}
+        {isCurrentAuthedHost && activeTab === 'overview' && <OverviewTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
+        {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} /> : <AccountsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />)}
+        {isCurrentAuthedHost && activeTab === 'reports' && (
+          <GatedTab locked={auth.entitlements?.reports === false} feature="reports">
+            {reportDetailId ? <ReportDetailTab reportId={reportDetailId} instanceUrl={auth.instance_url ?? ''} /> : <ReportsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
+          </GatedTab>
+        )}
+        {isCurrentAuthedHost && activeTab === 'federation' && <FederationTab key={auth.instance_url} />}
+        {isCurrentAuthedHost && activeTab === 'email_domain_blocks' && <EmailDomainBlocksTab key={auth.instance_url} />}
+        {isCurrentAuthedHost && activeTab === 'ip_blocks' && <IpBlocksTab key={auth.instance_url} />}
+        {isCurrentAuthedHost && activeTab === 'bot_scanner' && (
+          botScannerApiAccess
+            ? <BotScannerApiAccessTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />
+            : <BotScannerTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} currentUsername={auth.username ?? null} entitlements={auth.entitlements} />
+        )}
+        {isCurrentAuthedHost && activeTab === 'onboarding' && (
+          <GatedTab locked={auth.entitlements?.onboarding === false} feature="onboarding">
+            <OnboardingTab key={auth.instance_url} />
+          </GatedTab>
+        )}
+        {isCurrentAuthedHost && activeTab === 'onboarding_activity' && (
+          <GatedTab locked={auth.entitlements?.onboarding === false} feature="onboarding">
+            <OnboardingActivityTab key={auth.instance_url} />
+          </GatedTab>
+        )}
+        {isCurrentAuthedHost && activeTab === 'settings' && <SettingsTab key={auth.instance_url} auth={auth} onLogout={onLogout} onRefresh={onRefresh} />}
+        {isCurrentAuthedHost && activeTab === 'review_log' && <ReviewLogTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
+        {isCurrentAuthedHost && activeTab === 'scanner_actions' && (
+          scannerActionsNotifications
+            ? <NotificationsTab key={auth.instance_url} instanceHost={instanceHost} />
+            : <ScannerActionsTab key={auth.instance_url} instanceHost={instanceHost} />
+        )}
+        {isCurrentAuthedHost && activeTab === 'scanner_stats' && (
+          <GatedTab locked={auth.entitlements?.scannerStats === false} feature="scanner_stats">
+            <ScannerStatsTab key={auth.instance_url} />
+          </GatedTab>
+        )}
+        {isCurrentAuthedHost && activeTab === 'app_settings' && <AppSettingsTab myAppRole={auth.app_role ?? 'user'} />}
+        {isCurrentAuthedHost && activeTab === 'app_users' && <AppUsersTab myAppRole={auth.app_role ?? 'user'} />}
+        {isCurrentAuthedHost && activeTab === 'app_stats' && <AppStatsTab />}
+        {isCurrentAuthedHost && activeTab === 'cache' && <CacheAdminTab detailSegment={detailSegment} />}
+        {isCurrentAuthedHost && !CORE_RENDERED_IDS.has(activeTab) && renderAppTab(
+          { activeTab, detailSegment, thirdSegment, auth }
+        )}
+      </InstanceChrome>
+    </main>
+  )
+}

@@ -2,10 +2,15 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
 import { countryFlag } from '../lib/countryFlag.ts'
+import { formatDateTime } from '../lib/formatDate.ts'
 import type { AccountScanResult } from './scanner/types.ts'
 import { ScoreBadge, AccountStatusBadges } from './scanner/Badges.tsx'
 import { DnsDetailsPanel } from './scanner/DnsDetailsPanel.tsx'
+import { IpReputationPanel, EmailReputationPanel } from './scanner/VendorReputationPanel.tsx'
+import { fetchAccountIps } from './scanner/fetchAccountIps.ts'
 import { fetchLiveAccountStatuses, mergeLiveStatus } from './scanner/lastScanLive.ts'
+import { CopyResultsButton } from './CopyResultsButton.tsx'
+import { formatScanResultMarkdown } from '../lib/scanResultMarkdown.ts'
 
 type ActionType = 'silence' | 'disable' | 'suspend'
 type ReverseAction = 'unsuspend' | 'unsilence'
@@ -50,6 +55,25 @@ function sortResults(results: AccountScanResult[], key: SortKey, dir: SortDir): 
       return 0
     }
   })
+}
+
+function HowReviewLogWorks() {
+  return (
+    <ul className="space-y-2 text-sm text-gray-600">
+      <li className="flex gap-2.5">
+        <span className="mt-0.5 text-gray-400 shrink-0">1.</span>
+        <span>After each scan, accounts the scanner scored but didn't automatically action appear here.</span>
+      </li>
+      <li className="flex gap-2.5">
+        <span className="mt-0.5 text-gray-400 shrink-0">2.</span>
+        <span>Expand a row to see why it was flagged, then silence, freeze, suspend, approve, or reject the account manually.</span>
+      </li>
+      <li className="flex gap-2.5">
+        <span className="mt-0.5 text-gray-400 shrink-0">3.</span>
+        <span>This list updates automatically when a scan completes.</span>
+      </li>
+    </ul>
+  )
 }
 
 interface Props {
@@ -104,14 +128,14 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
         apiFetch('/api/scanner/scan-results'),
         fetchLiveAccountStatuses(),
       ])
-      if (token !== loadTokenRef.current) return
+      if (token !== loadTokenRef.current) return  // nosemgrep: ajinabraham.njsscan.crypto.timing_attack_node.node_timing_attack
       if (!scanRes.ok) { setLoadError(true); return }
       const scanResults = await scanRes.json() as AccountScanResult[]
-      if (token !== loadTokenRef.current) return
+      if (token !== loadTokenRef.current) return  // nosemgrep: ajinabraham.njsscan.crypto.timing_attack_node.node_timing_attack
       setLoadError(false)
       setResults(mergeLiveStatus(scanResults, liveById))
     } catch (err) {
-      if (token !== loadTokenRef.current) return
+      if (token !== loadTokenRef.current) return  // nosemgrep: ajinabraham.njsscan.crypto.timing_attack_node.node_timing_attack
       console.warn('ReviewLogTab: load failed', err)
       setLoadError(true)
     }
@@ -229,7 +253,7 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
         <h2 className="text-xl font-bold text-gray-900">Review Log</h2>
         {results !== null && noActionResults.length > 0 && latestScannedAt > 0 && (
           <p className="text-xs text-gray-500 mt-0.5">
-            Last scan · updated {new Date(latestScannedAt * 1000).toLocaleString()}
+            Last scan · updated {formatDateTime(new Date(latestScannedAt * 1000))}
           </p>
         )}
       </div>
@@ -247,23 +271,20 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
           </div>
           <div className="border-t border-gray-100 pt-5 space-y-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-gray-400">How Review Log works</p>
-            <ul className="space-y-2 text-sm text-gray-600">
-              <li className="flex gap-2.5">
-                <span className="mt-0.5 text-gray-400 shrink-0">1.</span>
-                <span>After each scan, accounts the scanner scored but didn't automatically action appear here.</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="mt-0.5 text-gray-400 shrink-0">2.</span>
-                <span>Expand a row to see why it was flagged, then silence, freeze, suspend, approve, or reject the account manually.</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="mt-0.5 text-gray-400 shrink-0">3.</span>
-                <span>This list updates automatically when a scan completes.</span>
-              </li>
-            </ul>
+            <HowReviewLogWorks />
           </div>
         </div>
       ) : (
+        <div className="space-y-4">
+        <details className="bg-white border border-gray-200 rounded-xl px-4 py-3 group">
+          <summary className="text-xs font-semibold uppercase tracking-wide text-gray-400 cursor-pointer select-none marker:content-none flex items-center gap-2">
+            <span className="text-gray-400 transition-transform group-open:rotate-90">▸</span>
+            How Review Log works
+          </summary>
+          <div className="pt-3">
+            <HowReviewLogWorks />
+          </div>
+        </details>
         <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
           <div className="px-4 py-3 flex items-center gap-3 border-b border-gray-100 bg-gray-50">
             {(ipqsApiCalls || ipqsCacheHits) && (
@@ -321,22 +342,49 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
                         <AccountStatusBadges status={r.account_status} hideActive />
                       </td>
                       <td className="px-4 py-2.5 text-gray-500 whitespace-nowrap text-xs">
-                        {new Date(r.scanned_at * 1000).toLocaleString(undefined, {
-                          month: 'short', day: 'numeric', year: 'numeric',
-                          hour: 'numeric', minute: '2-digit',
-                        })}
+                        {formatDateTime(new Date(r.scanned_at * 1000))}
                       </td>
                     </tr>
+                    {r.invite_request && (
+                      <tr key={`${r.account_id}-invite`} className="bg-gray-50">
+                        <td colSpan={4} className="px-4 pt-1 pb-2">
+                          <div className="relative mt-1">
+                            <div className="absolute -top-2 left-4 w-0 h-0" style={{ borderLeft: '7px solid transparent', borderRight: '7px solid transparent', borderBottom: '8px solid #e5e7eb' }} />
+                            <div className="absolute left-[19px] w-0 h-0" style={{ top: '-5px', borderLeft: '6px solid transparent', borderRight: '6px solid transparent', borderBottom: '7px solid #ffffff' }} />
+                            <div className="bg-white border border-gray-200 rounded-xl text-xs text-gray-600 italic px-3 py-2 whitespace-pre-wrap">
+                              {r.invite_request}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
                     {isOpen && (
                       <tr key={`${r.account_id}-details`} className="bg-gray-50">
                         <td colSpan={4} className="px-4 pb-3 pt-1">
                           <div className="flex flex-col gap-2">
-                            <Link
-                              to={`/${hostname}/accounts/${r.account_id}`}
-                              className="text-xs text-indigo-600 hover:text-indigo-700"
-                            >
-                              View full account profile →
-                            </Link>
+                            <div className="flex items-center justify-between gap-2">
+                              <Link
+                                to={`/${hostname}/accounts/${r.account_id}`}
+                                className="text-xs text-indigo-600 hover:text-indigo-700"
+                              >
+                                View full account profile →
+                              </Link>
+                              <CopyResultsButton
+                                getText={() => formatScanResultMarkdown({
+                                  username: r.username,
+                                  accountId: r.account_id,
+                                  score: r.score,
+                                  rawScore: r.raw_score,
+                                  reasons: r.reasons,
+                                  ipCountry: r.scan_ip_country,
+                                  status: r.account_status,
+                                  timestamp: r.scanned_at,
+                                  ipReputation: r.ip_reputation,
+                                  emailReputation: r.email_reputation,
+                                  dns: r.dns,
+                                })}
+                              />
+                            </div>
                             {(r.scan_ip_country || r.raw_score !== r.score) && (
                               <div className="flex flex-wrap gap-x-4 gap-y-0.5">
                                 {r.scan_ip_country && (
@@ -358,6 +406,8 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
                                 ))}
                               </ul>
                             )}
+                            <IpReputationPanel reputation={r.ip_reputation} fetchAccountIps={() => fetchAccountIps(r.account_id)} compact />
+                            <EmailReputationPanel reputation={r.email_reputation} compact />
                             {r.dns && <DnsDetailsPanel dns={r.dns} compact />}
                             <div>
                               <p className="text-[10px] uppercase tracking-wide text-gray-500 font-semibold mb-1.5">Actions</p>
@@ -457,6 +507,7 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
               </div>
             </div>
           )}
+        </div>
         </div>
       )}
     </div>

@@ -154,29 +154,14 @@ describe('POST /api/scanner/config — elevation_required gating', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  it('rejects enabling welcome_post_enabled when scanner token lacks write:statuses', async () => {
+  it('rejects enabling auto-action (silence_enabled) + the scanner master toggle when the token lacks admin:write', async () => {
     const { cookie } = await env.seedSession({ scope: 'read admin:read' })
 
     const res = await request(env.app)
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ welcome_post_enabled: true })
-
-    expect(res.status).toBe(403)
-    expect(res.body.error).toBe('elevation_required')
-    expect(res.body.needed).toBe('write:statuses')
-    expect(res.body.code).toBe('missing_write_statuses_scope')
-  })
-
-  it('rejects enabling auto-action (silence_enabled) when scanner token lacks admin:write', async () => {
-    const { cookie } = await env.seedSession({ scope: 'read admin:read' })
-
-    const res = await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ silence_enabled: true })
+      .send({ silence_enabled: true, enabled: true })
 
     expect(res.status).toBe(403)
     expect(res.body.error).toBe('elevation_required')
@@ -191,35 +176,170 @@ describe('POST /api/scanner/config — elevation_required gating', () => {
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
+      .send({ silence_enabled: true, enabled: true })
+
+    expect(res.status).toBe(200)
+  })
+
+  // The guard only matters once the scanner can actually run unattended
+  // (scheduled or webhook — both gated by `enabled`). Saving auto-action
+  // toggles while the scanner stays off doesn't need admin:write: nothing
+  // will try to act without a human present, and a scan run without scope
+  // already degrades to a skip-and-warn (scanner-run-helpers.ts) rather
+  // than failing outright.
+  it('accepts turning on an auto-action while the scanner master toggle stays off, without admin:write', async () => {
+    const { cookie } = await env.seedSession({ scope: 'read admin:read' })
+
+    const res = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
       .send({ silence_enabled: true })
 
     expect(res.status).toBe(200)
+    expect(res.body.config.enabled).toBe(false)
   })
 
-  it('accepts welcome_post_enabled when the scanner token has write:statuses', async () => {
-    const { cookie } = await env.seedSession({ scope: 'read write:statuses admin:read admin:write' })
+  it('rejects toggling an auto-action on without admin:write when the scanner was already enabled', async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+    env.db.updateScannerConfig(instanceId, { enabled: true, freeze_enabled: false })
 
     const res = await request(env.app)
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ welcome_post_enabled: true })
+      .send({ freeze_enabled: true })
 
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(403)
+    expect(res.body.error).toBe('elevation_required')
   })
 
-  it('accepts welcome_post_enabled when the scanner token has the write catch-all (parent of write:statuses)', async () => {
-    // Regression guard for fix #3: the guard previously used .includes('write:statuses')
-    // which rejected a token with the `write` parent scope. tokenHasScope correctly
-    // accepts it because Mastodon's `write` covers all write:* subscopes.
-    const { cookie } = await env.seedSession({ scope: 'read write admin:read admin:write' })
+  // Regression: a caller could otherwise dodge the gate by splitting it
+  // across two requests — enable the auto-action while the scanner is off
+  // (unguarded, since nothing runs yet), then flip `enabled` alone in a
+  // later request that never re-sends the auto-action field, so a
+  // body-only check would see nothing to gate.
+  it('rejects turning the scanner on in a later request that does not re-send an already-enabled auto-action, without admin:write', async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+
+    const first = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ freeze_enabled: true })
+    expect(first.status).toBe(200)
+    expect(env.db.getOrCreateScannerConfig(instanceId).freeze_enabled).toBe(true)
+
+    const second = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ enabled: true })
+
+    expect(second.status).toBe(403)
+    expect(second.body.error).toBe('elevation_required')
+    expect(env.db.getOrCreateScannerConfig(instanceId).enabled).toBe(false)
+  })
+
+  // Regression: silence_enabled/freeze_enabled default to true, and the
+  // client always resubmits the whole form on save. A user with a
+  // read-only token turning on "Ephemeral — API only" (which doesn't
+  // itself need admin:write — scans run via a caller-supplied BYO token,
+  // not the session's stored one) was getting rejected because the
+  // still-true defaults tripped the auto-action scope guard.
+  it('accepts enabling ephemeral_token_mode alongside default (true) auto-action toggles, without admin:write', async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+    // Simulate the scanner already being live — ephemeral mode should
+    // suppress the guard regardless, since it forces `enabled` off anyway.
+    env.db.updateScannerConfig(instanceId, { enabled: true })
 
     const res = await request(env.app)
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ welcome_post_enabled: true })
+      .send({ ephemeral_token_mode: true, silence_enabled: true, freeze_enabled: true })
 
     expect(res.status).toBe(200)
+    expect(res.body.config.ephemeral_token_mode).toBe(true)
+  })
+
+  it('still rejects enabling an auto-action without admin:write when turning ephemeral off and enabling the scanner', async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true, silence_enabled: false })
+
+    const res = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ ephemeral_token_mode: false, silence_enabled: true, enabled: true })
+
+    expect(res.status).toBe(403)
+    expect(res.body.error).toBe('elevation_required')
+  })
+
+})
+
+// Authoring onboarding posts (and toggling them on) is intentionally NOT
+// scope-gated — a read-only admin can fully configure onboarding. Whether a
+// post actually gets sent depends on which token is selected via
+// /api/onboarding/config (see below), not on the session's own scope.
+describe('POST /api/onboarding/posts — no scope gating', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  it('accepts creating an enabled post with a read-only session token', async () => {
+    const { cookie } = await env.seedSession({ scope: 'read admin:read' })
+
+    const res = await request(env.app)
+      .post('/api/onboarding/posts')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ template: 'Welcome!', visibility: 'unlisted', delay_minutes: 0 })
+
+    expect(res.status).toBe(200)
+    expect(res.body.post.enabled).toBe(true)
+  })
+
+  it('accepts creating a disabled post with a read-only session token', async () => {
+    const { cookie } = await env.seedSession({ scope: 'read admin:read' })
+
+    const res = await request(env.app)
+      .post('/api/onboarding/posts')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ template: 'Welcome!', visibility: 'unlisted', delay_minutes: 0, enabled: false })
+
+    expect(res.status).toBe(200)
+    expect(res.body.post.enabled).toBe(false)
+  })
+})
+
+describe('POST /api/onboarding/config — no scope gating on the master toggle', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  it('accepts turning onboarding on with a read-only session token', async () => {
+    const { cookie } = await env.seedSession({ scope: 'read admin:read' })
+
+    const res = await request(env.app)
+      .post('/api/onboarding/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ enabled: true })
+
+    expect(res.status).toBe(200)
+    expect(res.body.enabled).toBe(true)
+  })
+
+  it('lists a read-only token as disabled (not selectable) in the available list', async () => {
+    const { cookie } = await env.seedSession({ scope: 'read admin:read' })
+
+    const res = await request(env.app)
+      .get('/api/onboarding/config')
+      .set('Cookie', cookie)
+
+    expect(res.status).toBe(200)
+    expect(res.body.available).toHaveLength(1)
+    expect(res.body.available[0].scope).toBe('read admin:read')
   })
 })

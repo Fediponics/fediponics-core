@@ -1,4 +1,5 @@
-import db from './client.js'
+import { dbClient } from './client.js'
+import { nowUnix } from './time.js'
 import type { DomainRdapData } from '../../shared/scanner-dns-types.js'
 
 const HIT_TTL_SECONDS = 30 * 86400
@@ -22,14 +23,14 @@ export interface DomainRdapCacheStats {
   max_rows: number
 }
 
-export function getDomainRdapCacheEntry(domain: string): { data: DomainRdapData | null } | null {
+export async function getDomainRdapCacheEntry(domain: string): Promise<{ data: DomainRdapData | null } | null> {
   const key = domain.toLowerCase()
-  const row = db.prepare(
-    'SELECT rdap_data, fetched_at FROM domain_rdap_cache WHERE domain = ?'
-  ).get(key) as { rdap_data: string | null; fetched_at: number } | undefined
+  const row = await dbClient.get<{ rdap_data: string | null; fetched_at: number }>(
+    'SELECT rdap_data, fetched_at FROM domain_rdap_cache WHERE domain = ?', [key]
+  )
   if (!row) return null
 
-  const ageSeconds = Math.floor(Date.now() / 1000) - row.fetched_at
+  const ageSeconds = nowUnix() - row.fetched_at
   const ttl = row.rdap_data ? HIT_TTL_SECONDS : MISS_TTL_SECONDS
   if (ageSeconds > ttl) return null
 
@@ -38,29 +39,33 @@ export function getDomainRdapCacheEntry(domain: string): { data: DomainRdapData 
   }
 }
 
-export function setDomainRdapCacheEntry(domain: string, data: DomainRdapData | null): void {
+export async function setDomainRdapCacheEntry(domain: string, data: DomainRdapData | null): Promise<void> {
   const key = domain.toLowerCase()
-  db.prepare(
-    'INSERT OR REPLACE INTO domain_rdap_cache (domain, rdap_data, fetched_at) VALUES (?, ?, unixepoch())'
-  ).run(key, data ? JSON.stringify(data) : null)
+  await dbClient.run(
+    `INSERT INTO domain_rdap_cache (domain, rdap_data, fetched_at) VALUES (?, ?, ?)
+     ON CONFLICT (domain) DO UPDATE SET rdap_data = excluded.rdap_data, fetched_at = excluded.fetched_at`,
+    [key, data ? JSON.stringify(data) : null, nowUnix()]
+  )
   // Pruning is two DELETEs + a COUNT — too heavy to run on every write. Skim
   // ~2% of writes which still keeps the table bounded over time.
-  if (Math.random() < 0.02) pruneDomainRdapCache()
+  if (Math.random() < 0.02) await pruneDomainRdapCache()  // nosemgrep: ajinabraham.njsscan.crypto.crypto_node.node_insecure_random_generator
 }
 
-function pruneDomainRdapCache(): void {
-  db.prepare('DELETE FROM domain_rdap_cache WHERE rdap_data IS NULL AND fetched_at < unixepoch() - ?').run(MISS_TTL_SECONDS)
-  db.prepare('DELETE FROM domain_rdap_cache WHERE rdap_data IS NOT NULL AND fetched_at < unixepoch() - ?').run(HIT_TTL_SECONDS)
-  const { c } = db.prepare('SELECT COUNT(*) as c FROM domain_rdap_cache').get() as { c: number }
+async function pruneDomainRdapCache(): Promise<void> {
+  const now = nowUnix()
+  await dbClient.run('DELETE FROM domain_rdap_cache WHERE rdap_data IS NULL AND fetched_at < ?', [now - MISS_TTL_SECONDS])
+  await dbClient.run('DELETE FROM domain_rdap_cache WHERE rdap_data IS NOT NULL AND fetched_at < ?', [now - HIT_TTL_SECONDS])
+  const { c } = (await dbClient.get<{ c: number }>('SELECT COUNT(*) as c FROM domain_rdap_cache'))!
   if (c > MAX_ROWS) {
-    db.prepare(
-      'DELETE FROM domain_rdap_cache WHERE domain IN (SELECT domain FROM domain_rdap_cache ORDER BY fetched_at ASC LIMIT ?)'
-    ).run(c - MAX_ROWS)
+    await dbClient.run(
+      'DELETE FROM domain_rdap_cache WHERE domain IN (SELECT domain FROM domain_rdap_cache ORDER BY fetched_at ASC LIMIT ?)',
+      [c - MAX_ROWS]
+    )
   }
 }
 
-export function getDomainRdapCacheStats(): DomainRdapCacheStats {
-  const row = db.prepare(`
+export async function getDomainRdapCacheStats(): Promise<DomainRdapCacheStats> {
+  const row = (await dbClient.get<{ total: number; hits: number | null; misses: number | null; oldest: number | null; newest: number | null }>(`
     SELECT
       COUNT(*) as total,
       SUM(CASE WHEN rdap_data IS NOT NULL THEN 1 ELSE 0 END) as hits,
@@ -68,7 +73,7 @@ export function getDomainRdapCacheStats(): DomainRdapCacheStats {
       MIN(fetched_at) as oldest,
       MAX(fetched_at) as newest
     FROM domain_rdap_cache
-  `).get() as { total: number; hits: number | null; misses: number | null; oldest: number | null; newest: number | null }
+  `))!
 
   return {
     total: row.total,
@@ -82,12 +87,12 @@ export function getDomainRdapCacheStats(): DomainRdapCacheStats {
   }
 }
 
-export function purgeDomainRdapCache(): number {
-  return db.prepare('DELETE FROM domain_rdap_cache').run().changes
+export async function purgeDomainRdapCache(): Promise<number> {
+  return (await dbClient.run('DELETE FROM domain_rdap_cache')).changes
 }
 
 // Used to retry transient RDAP failures (rate limits, 5xx) without waiting
 // for the 1-day miss TTL. Successful lookups are kept since they're stable.
-export function purgeDomainRdapCacheMisses(): number {
-  return db.prepare('DELETE FROM domain_rdap_cache WHERE rdap_data IS NULL').run().changes
+export async function purgeDomainRdapCacheMisses(): Promise<number> {
+  return (await dbClient.run('DELETE FROM domain_rdap_cache WHERE rdap_data IS NULL')).changes
 }

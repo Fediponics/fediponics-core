@@ -9,16 +9,36 @@ import {
   updateNotificationChannel,
   deleteNotificationChannel,
   getNotificationChannel,
+  mergeMatrixChannelConfig,
   ChannelLimitError,
+  MatrixConfigPatchError,
   type NotificationChannelKind,
+  type MatrixConfig,
 } from './db/notification-channels.js'
 import './db/sessions.js'
 import { sendTest } from './notifications/index.js'
+import { NOTIFY_EVENT_KINDS, type NotifyEventKind } from './notifications/types.js'
 
 const router = Router()
 
-const VALID_KINDS = new Set<NotificationChannelKind>(['slack', 'discord', 'zulip'])
+const VALID_KINDS = new Set<NotificationChannelKind>(['slack', 'discord', 'zulip', 'matrix'])
+
+// Parses the request's `events` field into a valid, non-empty NotifyEventKind[],
+// or returns an error message. `events` is optional on both create and patch —
+// omitting it means "leave as-is" on patch and "default" on create.
+function parseEventsField(value: unknown): { events: NotifyEventKind[] } | { error: string } {
+  if (!Array.isArray(value) || value.length === 0) {
+    return { error: `events must be a non-empty array of: ${NOTIFY_EVENT_KINDS.join(', ')}` }
+  }
+  const events = value.filter((v): v is NotifyEventKind => typeof v === 'string' && (NOTIFY_EVENT_KINDS as string[]).includes(v))
+  if (events.length !== value.length || events.length === 0) {
+    return { error: `events must only contain: ${NOTIFY_EVENT_KINDS.join(', ')}` }
+  }
+  return { events }
+}
 const MAX_LABEL_LENGTH = 80
+const MAX_ROOM_LENGTH = 255
+const MAX_TOKEN_LENGTH = 2048
 
 function isHttpsUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false
@@ -27,6 +47,18 @@ function isHttpsUrl(value: unknown): value is string {
   } catch {
     return false
   }
+}
+
+// Matrix room IDs are `!opaque:server.name`. We don't resolve `#alias` forms —
+// they need an extra homeserver round-trip — so require the raw ID.
+// % is rejected to prevent double-encoding when encodeURIComponent is applied
+// at dispatch time (a pre-encoded room ID would encode % → %25).
+function isValidRoom(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('!') && value.includes(':') && !value.includes('%') && value.length > 1 && value.length <= MAX_ROOM_LENGTH
+}
+
+function isValidToken(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_TOKEN_LENGTH
 }
 
 function validId(param: string | string[]): number | null {
@@ -45,39 +77,60 @@ const testRateLimit = rateLimit({
   message: { error: 'Too many test requests, please slow down' },
 })
 
-router.get('/channels', (req: Request, res: Response) => {
+router.get('/channels', async (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
-  res.json({ channels: listNotificationChannels(instanceId) })
+  res.json({ channels: await listNotificationChannels(instanceId) })
 })
 
 // Per-channel fetch that returns the decrypted webhook_url to the authenticated
 // owner — used by the edit form. Kept separate from the list so GET /channels
 // doesn't hand every credential to every list render.
-router.get('/channels/:id', (req: Request, res: Response) => {
+router.get('/channels/:id', async (req: Request, res: Response) => {
   const id = validId(req.params.id)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const instanceId = req.session!.instance.id
-  const channel = getNotificationChannel(id, instanceId)
+  const channel = await getNotificationChannel(id, instanceId)
   if (!channel) { res.status(404).json({ error: 'Channel not found' }); return }
   res.json({ channel })
 })
 
-router.post('/channels', (req: Request, res: Response) => {
+router.post('/channels', async (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
-  const { kind, label, webhook_url } = req.body as { kind?: unknown; label?: unknown; webhook_url?: unknown }
+  const { kind, label, webhook_url, room, token, events } = req.body as {
+    kind?: unknown; label?: unknown; webhook_url?: unknown; room?: unknown; token?: unknown; events?: unknown
+  }
 
   if (typeof kind !== 'string' || !VALID_KINDS.has(kind as NotificationChannelKind)) {
-    res.status(400).json({ error: 'kind must be one of: slack, discord, zulip' }); return
+    res.status(400).json({ error: 'kind must be one of: slack, discord, zulip, matrix' }); return
   }
   if (typeof label !== 'string' || label.trim().length === 0 || label.length > MAX_LABEL_LENGTH) {
     res.status(400).json({ error: `label is required (1–${MAX_LABEL_LENGTH} characters)` }); return
   }
+  // For Matrix, webhook_url is the homeserver base URL; room + token complete it.
   if (!isHttpsUrl(webhook_url)) {
-    res.status(400).json({ error: 'webhook_url must be a valid https:// URL' }); return
+    res.status(400).json({ error: kind === 'matrix' ? 'homeserver must be a valid https:// URL' : 'webhook_url must be a valid https:// URL' }); return
+  }
+
+  let config: MatrixConfig | null = null
+  if (kind === 'matrix') {
+    if (!isValidRoom(room)) {
+      res.status(400).json({ error: 'room must be a Matrix room ID starting with ! (not a #alias)' }); return
+    }
+    if (!isValidToken(token)) {
+      res.status(400).json({ error: 'token (Matrix bot access token) is required' }); return
+    }
+    config = { room: room.trim(), token: token.trim() }
+  }
+
+  let eventKinds: NotifyEventKind[] | undefined
+  if (events !== undefined) {
+    const parsed = parseEventsField(events)
+    if ('error' in parsed) { res.status(400).json({ error: parsed.error }); return }
+    eventKinds = parsed.events
   }
 
   try {
-    const channel = addNotificationChannel(instanceId, kind as NotificationChannelKind, label.trim(), webhook_url)
+    const channel = await addNotificationChannel(instanceId, kind as NotificationChannelKind, label.trim(), webhook_url, config, eventKinds)
     res.json({ channel })
   } catch (err) {
     if (err instanceof ChannelLimitError) { res.status(400).json({ error: err.message }); return }
@@ -85,13 +138,19 @@ router.post('/channels', (req: Request, res: Response) => {
   }
 })
 
-router.patch('/channels/:id', (req: Request, res: Response) => {
+router.patch('/channels/:id', async (req: Request, res: Response) => {
   const id = validId(req.params.id)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const instanceId = req.session!.instance.id
 
   const body = req.body as Record<string, unknown>
-  const patch: { label?: string; webhook_url?: string; enabled?: boolean } = {}
+  const patch: { label?: string; webhook_url?: string; enabled?: boolean; events?: NotifyEventKind[] } = {}
+
+  if ('events' in body) {
+    const parsed = parseEventsField(body.events)
+    if ('error' in parsed) { res.status(400).json({ error: parsed.error }); return }
+    patch.events = parsed.events
+  }
 
   if ('label' in body) {
     if (typeof body.label !== 'string' || body.label.trim().length === 0 || body.label.length > MAX_LABEL_LENGTH) {
@@ -112,16 +171,40 @@ router.patch('/channels/:id', (req: Request, res: Response) => {
     patch.enabled = body.enabled
   }
 
-  const channel = updateNotificationChannel(id, instanceId, patch)
+  // Matrix room/token: merge partial config atomically with any other patch
+  // fields in a single transaction to prevent concurrent PATCHes from losing
+  // one field's update.
+  if ('room' in body || 'token' in body) {
+    const partial: { room?: string; token?: string } = {}
+    if ('room' in body) {
+      if (!isValidRoom(body.room)) { res.status(400).json({ error: 'room must be a Matrix room ID starting with ! (not a #alias)' }); return }
+      partial.room = (body.room as string).trim()
+    }
+    if ('token' in body) {
+      if (!isValidToken(body.token)) { res.status(400).json({ error: 'token (Matrix bot access token) is required' }); return }
+      partial.token = (body.token as string).trim()
+    }
+    let channel: Awaited<ReturnType<typeof mergeMatrixChannelConfig>>
+    try {
+      channel = await mergeMatrixChannelConfig(id, instanceId, partial, patch)
+    } catch (err) {
+      if (err instanceof MatrixConfigPatchError) { res.status(400).json({ error: err.message }); return }
+      res.status(500).json({ error: 'Failed to read channel data' }); return
+    }
+    if (!channel) { res.status(404).json({ error: 'Channel not found' }); return }
+    res.json({ channel }); return
+  }
+
+  const channel = await updateNotificationChannel(id, instanceId, patch)
   if (!channel) { res.status(404).json({ error: 'Channel not found' }); return }
   res.json({ channel })
 })
 
-router.delete('/channels/:id', (req: Request, res: Response) => {
+router.delete('/channels/:id', async (req: Request, res: Response) => {
   const id = validId(req.params.id)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const instanceId = req.session!.instance.id
-  const ok = deleteNotificationChannel(id, instanceId)
+  const ok = await deleteNotificationChannel(id, instanceId)
   if (!ok) { res.status(404).json({ error: 'Channel not found' }); return }
   res.json({ ok: true })
 })
@@ -132,7 +215,7 @@ router.post('/channels/:id/test', testRateLimit, async (req: Request, res: Respo
   const instanceId = req.session!.instance.id
   const instanceUrl = req.session!.instance.instance_url
 
-  const channel = getNotificationChannel(id, instanceId)
+  const channel = await getNotificationChannel(id, instanceId)
   if (!channel) { res.status(404).json({ error: 'Channel not found' }); return }
 
   const result = await sendTest(channel, instanceUrl)

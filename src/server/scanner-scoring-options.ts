@@ -4,8 +4,12 @@ import { getInstanceSetting } from './db/index.js'
 import {
   DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS,
   DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
+  DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
 } from '../shared/scanner-signal-configs.js'
-import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS, DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS } from '../shared/scanner-defaults.js'
+import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS } from '../shared/scanner-defaults.js'
+import type { FraudBand } from '../shared/scanner-defaults.js'
+import { buildKeywordPattern } from '../shared/scanner-text-normalize.js'
+import { compileRegexGroup, type CompiledKeywordPattern } from '../shared/scanner-regex.js'
 
 export const DEFAULT_THRESHOLDS = {
   silence_threshold: 70,
@@ -17,50 +21,36 @@ export const DEFAULT_THRESHOLDS = {
 } as const
 
 export const DEFAULT_SCORING_OPTIONS: ScoringOptions = {
-  suspiciousTlds: { enabled: true, score: 30 },
-  commonTlds: { enabled: true, score: 30 },
-  subdomain: { enabled: true, score: 25 },
-  nightSignup: { enabled: true, score: 35 },
-  languageCheck: { enabled: true, score: 30 },
-  noAvatar: { enabled: false, score: 10 },
-  emptyBio: { enabled: false, score: 8 },
-  noHeader: { enabled: false, score: 5 },
-  noPosts: { enabled: false, score: 5 },
-  paymentDomains: { enabled: true, score: 20 },
-  commercialDomains: { enabled: true, score: 8 },
-  ipqsEmail: {
-    honeypot: { enabled: true, score: 50 },
-    spamTrap: { enabled: true, score: 40 },
-    disposable: { enabled: true, score: 35 },
-    fraudScore: { enabled: true, bands: DEFAULT_EMAIL_FRAUD_BANDS },
-    recentAbuse: { enabled: true, score: 20 },
-    leaked: { enabled: true, score: 2 },
-  },
-  ipqsIp: {
-    bot: { enabled: true, score: 35 },
-    fraudScore: { enabled: true, bands: DEFAULT_IP_FRAUD_BANDS },
-    proxy: { enabled: true, score: 15 },
-    vpn: { enabled: true, score: 10 },
-    recentAbuse: { enabled: true, score: 15 },
-    country: { enabled: false, entries: [] },
-  },
+  suspiciousTlds: DEFAULT_MISC_SIGNALS.suspiciousTlds,
+  commonTlds: DEFAULT_MISC_SIGNALS.commonTlds,
+  subdomain: DEFAULT_MISC_SIGNALS.subdomain,
+  nightSignup: DEFAULT_MISC_SIGNALS.nightSignup,
+  languageCheck: DEFAULT_MISC_SIGNALS.languageCheck,
+  homoglyphMatching: DEFAULT_MISC_SIGNALS.homoglyphMatching,
+  noAvatar: DEFAULT_MISC_SIGNALS.noAvatar,
+  emptyBio: DEFAULT_MISC_SIGNALS.emptyBio,
+  noHeader: DEFAULT_MISC_SIGNALS.noHeader,
+  noPosts: DEFAULT_MISC_SIGNALS.noPosts,
+  paymentDomains: DEFAULT_MISC_SIGNALS.paymentDomains,
+  commercialDomains: DEFAULT_MISC_SIGNALS.commercialDomains,
+  ipqsEmail: DEFAULT_IPQS_EMAIL_SIGNALS,
+  ipqsIp: DEFAULT_IPQS_IP_SIGNALS,
   usernameSignals: DEFAULT_USERNAME_SIGNALS,
   emailSignals: DEFAULT_EMAIL_SIGNALS,
   accountSignals: DEFAULT_ACCOUNT_SIGNALS,
   activitySignals: DEFAULT_ACTIVITY_SIGNALS,
   postSignals: DEFAULT_POST_SIGNALS,
   ipSignals: DEFAULT_IP_SIGNALS,
-  inviteChain: { enabled: true, score: 20 },
+  inviteChain: DEFAULT_MISC_SIGNALS.inviteChain,
+  unconfirmedEmail: DEFAULT_MISC_SIGNALS.unconfirmedEmail,
+  decorativeScript: DEFAULT_MISC_SIGNALS.decorativeScript,
+  mxCustomProviders: DEFAULT_MISC_SIGNALS.mxCustomProviders,
 }
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-// Builds a hostname-anchored regex from a list of domains. Returns null for an empty list
-// (callers must treat null as "never matches" — see #scanner-scoring review for the empty-list bug).
-// The leading/trailing guards mean "paypal.com" matches "paypal.com" and "https://paypal.com/foo"
-// but not "thepaypal.com" or "paypal.com.evil.com".
+// Builds a hostname-anchored regex from a list of domains. Returns null
+// for an empty list (callers must treat null as "never matches"). Guards
+// mean "paypal.com" matches "paypal.com"/"https://paypal.com/foo" but not
+// "thepaypal.com".
 function buildDomainRegex(domains: readonly string[]): RegExp | null {
   if (!domains.length) return null
   const escaped = domains.map((d) => d.replace(/\./g, '\\.'))
@@ -81,24 +71,29 @@ function buildCompiledRegexes(config: ScannerConfig): NonNullable<ScoringOptions
     const words = list.custom ?? defaultDef?.words ?? []
     if (!words.length) continue
     const wordBoundary = defaultDef?.wordBoundary ?? true
-    const escaped = words.map(escapeRegex)
     kwPatterns.push({
       label: list.label,
       score: list.score,
-      pattern: wordBoundary
-        ? new RegExp(`\\b(${escaped.join('|')})\\b`, 'gi')
-        : new RegExp(escaped.join('|'), 'gi'),
+      pattern: buildKeywordPattern(words, wordBoundary),
     })
   }
 
   const customGroupPatterns: NonNullable<ScoringOptions['compiledRegexes']>['customGroupPatterns'] = []
   for (const g of (config.custom_keyword_groups ?? [])) {
     if (!g.enabled || !g.words.length) continue
-    const escaped = g.words.map(escapeRegex)
+    let pattern: CompiledKeywordPattern
+    if (g.useRegex) {
+      const re2 = compileRegexGroup(g.words)
+      if (!re2) continue  // every line invalid/too large — nothing to match
+      pattern = { kind: 're2', value: re2 }
+    } else {
+      pattern = { kind: 'native', value: buildKeywordPattern(g.words, g.wordBoundary ?? true) }
+    }
     customGroupPatterns.push({
       label: g.label,
       score: g.score,
-      pattern: new RegExp(`\\b(${escaped.join('|')})\\b`, 'gi'),
+      pattern,
+      targets: g.targets ?? { displayName: true, bio: true, posts: true },
     })
   }
 
@@ -110,56 +105,59 @@ function buildCompiledRegexes(config: ScannerConfig): NonNullable<ScoringOptions
   }
 }
 
-export function buildScoringOptions(config: ScannerConfig, ipqsApiKey?: string, ipVendor?: 'ipqs' | 'abuseipdb'): ScoringOptions {
+// Fraud-band arrays are stored in whatever order the client last saved them;
+// scoring wants highest threshold first so it can early-out on the first match.
+const byThresholdDesc = (bands: FraudBand[]): FraudBand[] => [...bands].sort((a, b) => b.threshold - a.threshold)
+
+export function buildScoringOptions(
+  config: ScannerConfig, ipqsApiKey?: string, ipVendor?: 'ipqs' | 'abuseipdb', sfsRegion?: 'global' | 'eu'
+): ScoringOptions {
+  const misc = config.misc_signals
   return {
     suspiciousTlds: {
-      enabled: config.suspicious_tlds_enabled,
+      ...misc.suspiciousTlds,
       tlds: config.suspicious_tlds_custom ? new Set(config.suspicious_tlds_custom) : undefined,
-      score: config.suspicious_tlds_score,
     },
     notCommonProviderDomains: config.not_common_provider_custom ? new Set(config.not_common_provider_custom) : undefined,
+    disposableCustomDomains: config.disposable_custom ? new Set(config.disposable_custom) : undefined,
+    knownVpsHostKeywords: config.known_vps_host_keywords_custom ?? undefined,
+    // Stored as strings (reusing the custom-list machinery); parse to positive
+    // integers here so a stray non-numeric entry can never match a real ASN.
+    asnBlocklist: config.asn_blocklist_custom
+      ? config.asn_blocklist_custom.map((s) => Number(String(s).trim().replace(/^as/i, '').trim())).filter((n) => Number.isInteger(n) && n > 0)
+      : undefined,
     commonTlds: {
-      enabled: config.common_tlds_enabled,
+      ...misc.commonTlds,
       tlds: config.common_tlds_custom ? new Set(config.common_tlds_custom) : undefined,
-      score: config.common_tlds_score,
     },
-    subdomain: { enabled: config.subdomain_enabled, score: config.subdomain_score },
-    nightSignup: { enabled: config.night_signup_enabled, score: config.night_signup_score },
-    languageCheck: { enabled: config.language_check_enabled, score: config.language_check_score },
-    homoglyphMatching: { enabled: config.homoglyph_matching_enabled },
-    noAvatar: { enabled: config.no_avatar_enabled, score: config.no_avatar_score },
-    emptyBio: { enabled: config.empty_bio_enabled, score: config.empty_bio_score },
-    noHeader: { enabled: config.no_header_enabled, score: config.no_header_score },
-    noPosts: { enabled: config.no_posts_enabled, score: config.no_posts_score },
+    subdomain: misc.subdomain,
+    nightSignup: misc.nightSignup,
+    languageCheck: misc.languageCheck,
+    homoglyphMatching: misc.homoglyphMatching,
+    noAvatar: misc.noAvatar,
+    emptyBio: misc.emptyBio,
+    noHeader: misc.noHeader,
+    noPosts: misc.noPosts,
     paymentDomains: {
-      enabled: config.payment_domains_enabled,
+      ...misc.paymentDomains,
       domains: config.payment_domains_custom ? new Set(config.payment_domains_custom) : undefined,
-      score: config.payment_domains_score,
     },
     commercialDomains: {
-      enabled: config.commercial_domains_enabled,
+      ...misc.commercialDomains,
       domains: config.commercial_domains_custom ? new Set(config.commercial_domains_custom) : undefined,
-      score: config.commercial_domains_score,
     },
     commercialKeywordLists: config.commercial_keyword_lists ?? undefined,
     customKeywordGroups: config.custom_keyword_groups ?? undefined,
     ipqsApiKey,
     ipVendor,
+    sfsRegion,
     ipqsEmail: {
-      honeypot: { enabled: config.ipqs_email_honeypot_enabled, score: config.ipqs_email_honeypot_score },
-      spamTrap: { enabled: config.ipqs_email_spam_trap_enabled, score: config.ipqs_email_spam_trap_score },
-      disposable: { enabled: config.ipqs_email_disposable_enabled, score: config.ipqs_email_disposable_score },
-      fraudScore: { enabled: config.ipqs_email_fraud_enabled, bands: [...config.ipqs_email_fraud_bands].sort((a, b) => b.threshold - a.threshold) },
-      recentAbuse: { enabled: config.ipqs_email_recent_abuse_enabled, score: config.ipqs_email_recent_abuse_score },
-      leaked: { enabled: config.ipqs_email_leaked_enabled, score: config.ipqs_email_leaked_score },
+      ...config.ipqs_email_signals,
+      fraudScore: { ...config.ipqs_email_signals.fraudScore, bands: byThresholdDesc(config.ipqs_email_signals.fraudScore.bands) },
     },
     ipqsIp: {
-      bot: { enabled: config.ipqs_ip_bot_enabled, score: config.ipqs_ip_bot_score },
-      fraudScore: { enabled: config.ipqs_ip_fraud_enabled, bands: [...config.ipqs_ip_fraud_bands].sort((a, b) => b.threshold - a.threshold) },
-      proxy: { enabled: config.ipqs_ip_proxy_enabled, score: config.ipqs_ip_proxy_score },
-      vpn: { enabled: config.ipqs_ip_vpn_enabled, score: config.ipqs_ip_vpn_score },
-      recentAbuse: { enabled: config.ipqs_ip_recent_abuse_enabled, score: config.ipqs_ip_recent_abuse_score },
-      country: { enabled: config.ipqs_ip_country_enabled, entries: config.ipqs_ip_country_entries ?? [] },
+      ...config.ipqs_ip_signals,
+      fraudScore: { ...config.ipqs_ip_signals.fraudScore, bands: byThresholdDesc(config.ipqs_ip_signals.fraudScore.bands) },
     },
     usernameSignals: config.username_signals,
     emailSignals: config.email_signals,
@@ -168,7 +166,19 @@ export function buildScoringOptions(config: ScannerConfig, ipqsApiKey?: string, 
     postSignals: config.post_signals,
     ipSignals: config.ip_signals,
     compiledRegexes: buildCompiledRegexes(config),
-    inviteChain: { enabled: config.invite_chain_enabled, score: config.invite_chain_score },
+    inviteChain: misc.inviteChain,
+    unconfirmedEmail: {
+      ...misc.unconfirmedEmail,
+      bands: [...misc.unconfirmedEmail.bands].sort((a, b) => b.hours - a.hours),
+    },
+    decorativeScript: {
+      ...misc.decorativeScript,
+      // Sort by threshold descending so the first match is the highest tier;
+      // break ties on score descending so a duplicate % deterministically awards
+      // the higher score rather than whichever happened to be listed first.
+      bands: [...misc.decorativeScript.bands].sort((a, b) => b.threshold - a.threshold || b.score - a.score),
+    },
+    mxCustomProviders: misc.mxCustomProviders,
   }
 }
 
@@ -195,4 +205,8 @@ export function getActiveIpReputationConfig(instanceUrl: string): { apiKey: stri
   const key = getInstanceSetting(instanceUrl, 'ipqs_api_key')
   const apiKey = enabled && key ? key : undefined
   return { apiKey, vendor: apiKey ? 'ipqs' : undefined }
+}
+
+export function getSfsRegion(instanceUrl: string): 'global' | 'eu' {
+  return getInstanceSetting(instanceUrl, 'sfs_region') === 'eu' ? 'eu' : 'global'
 }
