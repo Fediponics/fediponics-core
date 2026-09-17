@@ -43,7 +43,7 @@ function ValueBadge({ value }: { value: boolean | number }) {
   )
 }
 
-export default function ScannerPublicProfile() {
+export default function ScannerPublicProfile({ aboutPath }: { aboutPath?: string }) {
   const { hostname } = useParams<{ hostname: string }>()
   const [profile, setProfile] = useState<PublicScannerProfile | null>(null)
   const [loading, setLoading] = useState(true)
@@ -165,7 +165,11 @@ export default function ScannerPublicProfile() {
 
         <p className="text-center text-xs text-gray-400 pb-2">
           Powered by{' '}
-          <Link to="/about" className="text-indigo-400 hover:text-indigo-600">Fediponics</Link>
+          {aboutPath ? (
+            <Link to={aboutPath} className="text-indigo-400 hover:text-indigo-600">Fediponics</Link>
+          ) : (
+            <span className="text-indigo-400">Fediponics</span>
+          )}
         </p>
       </div>
     </div>

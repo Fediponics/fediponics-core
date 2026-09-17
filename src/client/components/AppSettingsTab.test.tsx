@@ -55,9 +55,16 @@ describe('AppSettingsTab — signup mode', () => {
     expect(screen.getByText('Anyone with a staff role on a Mastodon instance can sign in.')).toBeInTheDocument()
   })
 
-  it('renders extra signup modes when provided', async () => {
+  it('renders extra signup modes, labels, and descriptions when provided', async () => {
     vi.stubGlobal('fetch', defaultFetch())
-    render(<AppSettingsTab myAppRole="owner" extraSignupModes={['invite_only']} />)
+    render(
+      <AppSettingsTab
+        myAppRole="owner"
+        extraSignupModes={['invite_only']}
+        extraSignupModeLabels={{ invite_only: 'Invite only' }}
+        extraSignupModeDescriptions={{ invite_only: 'New users need an invite token to sign in.' }}
+      />
+    )
     await screen.findByText('Signup Mode')
     expect(screen.getByRole('button', { name: 'Invite only' })).toBeInTheDocument()
   })

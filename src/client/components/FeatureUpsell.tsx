@@ -1,37 +1,17 @@
 // Rendered in place of a gated tab's real content (see DashboardContent.tsx).
-// A real marketing pitch, not a bare lock icon — a Basic customer who's
-// never seen this feature should understand what they'd be unlocking.
-const FEATURE_COPY = {
-  onboarding: {
-    title: 'Guided Onboarding',
-    description: 'Automatically reach out to new members with a friendly, customizable welcome flow the moment they join.',
-    bullets: ['Trigger on new signups via webhook', 'Editable message templates', 'Track sends and engagement'],
-  },
-  reports: {
-    title: 'Moderation Reports Inbox',
-    description: 'Review and resolve member-submitted reports directly from your dashboard, without switching to Mastodon’s admin UI.',
-    bullets: ['See report details and history', 'Resolve or reopen in one click', 'Stay in one unified admin surface'],
-  },
-  scanner_stats: {
-    title: 'Scanner Stats',
-    description: 'See how the bot scanner is performing over time: daily and monthly trends, and a breakdown of which signals are actually catching spam.',
-    bullets: ['Daily and monthly action charts', 'Signal-by-signal breakdown', 'Spot trends before they become a problem'],
-  },
-} as const
+// Core has no plan/entitlement concept — auth.entitlements is always
+// undefined here, so `locked` is never true and this never actually renders.
+// A generic fallback (not per-feature marketing copy, which is SaaS-only) is
+// what ships here so it stays harmless if that ever changes. The SaaS layer
+// overrides this via saas_else_core/components/FeatureUpsell with the real,
+// feature-specific pitch.
+export type UpsellFeature = 'onboarding' | 'reports' | 'scanner_stats'
 
-export type UpsellFeature = keyof typeof FEATURE_COPY
-
-export default function FeatureUpsell({ feature }: { feature: UpsellFeature }) {
-  const copy = FEATURE_COPY[feature]
+export default function FeatureUpsell({ feature: _feature }: { feature: UpsellFeature }) {
   return (
     <div className="max-w-xl mx-auto py-16 text-center">
-      <p className="text-4xl mb-4">✨</p>
-      <h2 className="text-xl font-semibold text-gray-900 mb-2">{copy.title}</h2>
-      <p className="text-gray-600 mb-4">{copy.description}</p>
-      <ul className="text-sm text-gray-500 mb-6 space-y-1">
-        {copy.bullets.map(b => <li key={b}>{b}</li>)}
-      </ul>
-      <p className="text-sm font-medium text-gray-700">Upgrade your plan to unlock this feature.</p>
+      <p className="text-4xl mb-4">🔒</p>
+      <p className="text-sm font-medium text-gray-700">This feature requires a plan upgrade.</p>
     </div>
   )
 }

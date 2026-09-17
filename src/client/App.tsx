@@ -24,9 +24,12 @@ interface AppProps {
   // deployments). SaaS overrides this with a marketing homepage; the login form
   // remains reachable at /signin.
   loggedOutHome?: ReactNode
+  // Route the "Powered by Fediponics" link on public scanner pages points to.
+  // Undefined in core (no About page exists there); SaaS passes "/about".
+  aboutPath?: string
 }
 
-export default function App({ onAuthChange, extraRoutes, children, loggedOutHome }: AppProps = {}) {
+export default function App({ onAuthChange, extraRoutes, children, loggedOutHome, aboutPath }: AppProps = {}) {
   const { auth, checkAuth } = useAuthState(onAuthChange)
   const { updateAvailable, applyUpdate } = useVersionCheck()
 
@@ -56,7 +59,7 @@ export default function App({ onAuthChange, extraRoutes, children, loggedOutHome
           element={auth.authenticated ? <Navigate to={homeRedirect} replace /> : <Login onLogin={checkAuth} forceSignIn />}
         />
         {extraRoutes}
-        <Route path="/scanner/:hostname" element={<ScannerPublicProfile />} />
+        <Route path="/scanner/:hostname" element={<ScannerPublicProfile aboutPath={aboutPath} />} />
         <Route
           path="/*"
           element={

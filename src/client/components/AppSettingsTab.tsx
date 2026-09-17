@@ -5,13 +5,11 @@ import { isAdminOrOwner as checkAdminOrOwner } from '../lib/appRole.ts'
 const SIGNUP_MODE_LABELS: Record<string, string> = {
   open: 'Open',
   closed: 'Closed',
-  invite_only: 'Invite only',
 }
 
 const SIGNUP_MODE_DESCRIPTIONS: Record<string, string> = {
   open: 'Anyone with a staff role on a Mastodon instance can sign in.',
   closed: 'No new users can sign in.',
-  invite_only: 'New users need an invite token to sign in.',
 }
 
 const CORE_SIGNUP_MODES = ['open', 'closed']
@@ -19,11 +17,17 @@ const CORE_SIGNUP_MODES = ['open', 'closed']
 export default function AppSettingsTab({
   myAppRole,
   extraSignupModes = [],
+  extraSignupModeLabels = {},
+  extraSignupModeDescriptions = {},
 }: {
   myAppRole: 'owner' | 'admin' | 'user'
   extraSignupModes?: string[]
+  extraSignupModeLabels?: Record<string, string>
+  extraSignupModeDescriptions?: Record<string, string>
 }) {
   const signupModes = [...CORE_SIGNUP_MODES, ...extraSignupModes]
+  const signupModeLabels = { ...SIGNUP_MODE_LABELS, ...extraSignupModeLabels }
+  const signupModeDescriptions = { ...SIGNUP_MODE_DESCRIPTIONS, ...extraSignupModeDescriptions }
   const [signupMode, setSignupModeState] = useState<string>('open')
   const [botScannerDisabled, setBotScannerDisabled] = useState(false)
   const [botScannerMessage, setBotScannerMessage] = useState('')
@@ -114,11 +118,11 @@ export default function AppSettingsTab({
                     : 'bg-white text-gray-700 border-gray-300 hover:border-indigo-400'
                 }`}
               >
-                {SIGNUP_MODE_LABELS[m]}
+                {signupModeLabels[m]}
               </button>
             ))}
           </div>
-          <p className="text-xs text-gray-500">{SIGNUP_MODE_DESCRIPTIONS[signupMode]}</p>
+          <p className="text-xs text-gray-500">{signupModeDescriptions[signupMode]}</p>
         </div>
       </div>
 
