@@ -18,17 +18,17 @@ jobs:
 
       - name: Semgrep scan (diff-aware against the PR base on pull requests)
         run: |
-          ARGS=(
-            --config p/owasp-top-ten --config p/javascript --config p/typescript
-            --config p/react --config p/nodejsscan
-            --exclude node_modules --exclude dist
-            --exclude '*.test.ts' --exclude '*.test.tsx'
-            --severity ERROR --severity WARNING --error
-          )
+          BASELINE=""
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            ARGS+=(--baseline-commit "${{ github.event.pull_request.base.sha }}")
+            BASELINE="--baseline-commit ${{ github.event.pull_request.base.sha }}"
           fi
-          semgrep scan "${ARGS[@]}"
+          semgrep scan \
+            --config p/owasp-top-ten --config p/javascript --config p/typescript \
+            --config p/react --config p/nodejsscan \
+            --exclude node_modules --exclude dist \
+            --exclude '*.test.ts' --exclude '*.test.tsx' \
+            --severity ERROR --severity WARNING --error \
+            $BASELINE
 
   test:
     runs-on: ubuntu-latest
