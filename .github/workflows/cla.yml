@@ -26,6 +26,6 @@ jobs:
           PERSONAL_ACCESS_TOKEN: ${{ secrets.CLA_BOT_TOKEN }}
         with:
           path-to-signatures: .github/cla-signatures.json
-          path-to-document: https://github.com/<owner>/fediponics-core/blob/main/CLA.md
+          path-to-document: https://github.com/Fediponics/fediponics-core/blob/main/CLA.md
           branch: cla-signatures
           allowlist: bot*
