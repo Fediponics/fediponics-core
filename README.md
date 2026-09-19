@@ -161,7 +161,7 @@ scanner and interactive use get independent 300-req budgets.
 
 ## License
 
-[PolyForm Perimeter License 1.0.0](./LICENSE). You're free to self-host,
+[PolyForm Perimeter License 1.0.1](./LICENSE). You're free to self-host,
 fork, and modify this code. What it doesn't allow is giving it to others in
 any form that competes with it — hosted service, downloadable product,
 whatever — even for free. Want to do that? Get in touch about a commercial
