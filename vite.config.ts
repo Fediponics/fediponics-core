@@ -56,7 +56,13 @@ export default defineConfig({
     outDir: 'dist/client',
   },
   server: {
-    port: 5173,
+    port: parseInt(process.env.VITE_PORT ?? '5173', 10),
+    // Only strict when VITE_PORT is explicitly set (the e2e harness in
+    // playwright.config.ts, which hardcodes baseURL to that port): a silent
+    // fallback there would run tests against the wrong origin, surfacing as
+    // confusing timeouts instead of a clear "address already in use". Plain
+    // `pnpm dev` keeps Vite's normal behavior of trying the next free port.
+    strictPort: !!process.env.VITE_PORT,
     host: '::',
     proxy: {
       '/auth': EXPRESS_TARGET,

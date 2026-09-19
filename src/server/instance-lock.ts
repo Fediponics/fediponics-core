@@ -2,22 +2,46 @@
 // and the instance-creation guard. Core (OSS) locks to INSTANCE_DOMAIN;
 // SaaS passes multiTenant=true to disable the lock entirely.
 
-// Normalize a domain or URL to a bare lowercase hostname, or null if
-// unparseable. Tests for the scheme itself, not a bare "http" prefix, so
-// a host like http2.example.com still gets https:// prepended.
-export function normalizeDomain(raw: string | null | undefined): string | null {
+// Shared by normalizeDomain/normalizeDomainWithPort below. Tests for the
+// scheme itself, not a bare "http" prefix, so a host like http2.example.com
+// still gets https:// prepended.
+function parseConfiguredHost(raw: string | null | undefined): URL | null {
   if (!raw) return null
   const trimmed = raw.trim().toLowerCase()
   if (!trimmed) return null
   try {
-    return new URL(/^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`).hostname
+    return new URL(/^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`)
   } catch {
     return null
   }
+}
+
+// Normalize a domain or URL to a bare lowercase hostname, or null if
+// unparseable.
+export function normalizeDomain(raw: string | null | undefined): string | null {
+  return parseConfiguredHost(raw)?.hostname ?? null
 }
 
 // The configured single-instance host, or null when the lock is disabled —
 // multi-tenant mode, or single-instance mode that hasn't been configured yet.
 export function getLockedDomain(multiTenant: boolean): string | null {
   return multiTenant ? null : normalizeDomain(process.env.INSTANCE_DOMAIN)
+}
+
+// Same normalization as normalizeDomain, but keeps an explicit port
+// (URL.host rather than .hostname) when INSTANCE_DOMAIN has one. Real
+// deployments never set a port here, so this is identical to
+// normalizeDomain/getLockedDomain in production — it only matters for
+// pointing local tooling (e.g. an e2e mock Mastodon server) at a
+// non-default port. Never use this for a security comparison: the
+// single-instance lock and the ALLOW_TEST_INSTANCES exemption both compare
+// hostnames only, via normalizeDomain/getLockedDomain above.
+export function normalizeDomainWithPort(raw: string | null | undefined): string | null {
+  return parseConfiguredHost(raw)?.host ?? null
+}
+
+// The value the client should submit to /auth/login for the configured
+// instance — see normalizeDomainWithPort.
+export function getLockedDomainWithPort(multiTenant: boolean): string | null {
+  return multiTenant ? null : normalizeDomainWithPort(process.env.INSTANCE_DOMAIN)
 }

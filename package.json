@@ -13,12 +13,15 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently \"vite\" \"NODE_ENV=development tsx watch src/server/index.ts\"",
+    "predev:e2e": "node scripts/free-e2e-ports.mjs 3097 5174",
+    "dev:e2e": "concurrently \"wait-on tcp:${PORT:-3097} && vite\" \"NODE_ENV=development tsx watch src/server/index.ts\"",
     "build": "vite build && tsc -p tsconfig.server.json && cp -r src/server/blocklists dist/server/",
     "start": "node dist/server/index.js",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:e2e": "node scripts/free-e2e-ports.mjs 3097 5174 && playwright test",
     "lint": "eslint src"
   },
   "dependencies": {
@@ -42,6 +45,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.61.0",
     "@tailwindcss/postcss": "^4.3.1",
     "@tailwindcss/typography": "^0.5.20",
     "@testing-library/jest-dom": "^6.9.1",
@@ -68,7 +72,8 @@
     "typescript-eslint": "^8.59.3",
     "vite": "^8.0.14",
     "vite-plugin-pwa": "^1.3.0",
-    "vitest": "^4.1.7"
+    "vitest": "^4.1.7",
+    "wait-on": "^9.1.0"
   },
   "engines": {
     "node": ">=24"

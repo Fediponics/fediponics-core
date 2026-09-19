@@ -5,7 +5,7 @@ import { setSessionCookie } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
 import { tokenHasScope } from '../shared/scope.js'
-import { getLockedDomain, normalizeDomain } from './instance-lock.js'
+import { getLockedDomain, getLockedDomainWithPort, normalizeDomain } from './instance-lock.js'
 
 export interface AuthHooks {
   onLoginToken?: (state: string, token: string) => void | Promise<void>
@@ -52,6 +52,10 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   // a full URL or scheme-less domain both work in the env var).
   const multiTenant = hooks.multiTenant ?? false
   const INSTANCE_DOMAIN = getLockedDomain(multiTenant)
+  // Usually identical to INSTANCE_DOMAIN — differs only when INSTANCE_DOMAIN
+  // has an explicit port (never true for a real deployment), e.g. a local
+  // e2e mock Mastodon server. See getLockedDomainWithPort.
+  const INSTANCE_LOGIN_TARGET = getLockedDomainWithPort(multiTenant)
   // No domain configured in single-instance mode: refuse all logins.
   const singleInstanceUnconfigured = !multiTenant && INSTANCE_DOMAIN == null
   if (singleInstanceUnconfigured) {
@@ -126,6 +130,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       // that hasn't been configured yet. instance_domain_required distinguishes
       // the two for the login UI: required + null => show a misconfig notice.
       instance_domain: INSTANCE_DOMAIN,
+      // What the client should submit to /auth/login — see INSTANCE_LOGIN_TARGET above.
+      instance_login_target: INSTANCE_LOGIN_TARGET,
       instance_domain_required: !multiTenant,
     })
   })
