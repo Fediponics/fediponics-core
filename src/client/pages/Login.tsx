@@ -35,11 +35,14 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
       try {
         const res = await fetch('/auth/signup-mode')
         if (res.ok) {
-          const data = await res.json() as { mode: string; instance_domain?: string | null }
+          const data = await res.json() as { mode: string; instance_domain?: string | null; instance_login_target?: string | null }
           // The lock applies regardless of forceSignIn — a single-instance deploy
           // must pin the host on every login surface, including /signin.
           setInstanceDomain(data.instance_domain ?? null)
-          if (data.instance_domain) setInstance(data.instance_domain)
+          // instance_login_target is usually identical to instance_domain — it
+          // only differs when INSTANCE_DOMAIN has an explicit port (a local e2e
+          // mock Mastodon server; never true for a real deployment).
+          if (data.instance_domain) setInstance(data.instance_login_target ?? data.instance_domain)
           if (!forceSignIn && data.mode === 'closed') setSignupClosed(true)
         }
       } catch { /* ignore */ }
