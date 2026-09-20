@@ -5,6 +5,7 @@ import { migration as migration003 } from './003-iftas-denylists.js'
 import { migration as migration004 } from './004-iftas-action-block-flags.js'
 import { migration as migration005 } from './005-blocked-app-users-text-id.js'
 import { migration as migration006 } from './006-iftas-pending-retractions.js'
+import { migration as migration007 } from './007-token-instance-admin.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -13,4 +14,5 @@ export const migrations: IMigration[] = [
   migration004,
   migration005,
   migration006,
+  migration007,
 ]

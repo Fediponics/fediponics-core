@@ -13,6 +13,11 @@ export interface AuthHooks {
   // Must stay synchronous: called from inside a db.transaction() callback
   // (better-sqlite3 requirement) in deleteInstanceData below.
   onDeleteInstance?: (instanceId: string) => void
+  // Post-commit counterpart to onDeleteInstance, for cleanup that can't run
+  // inside that transaction — anything async, or that talks to an external
+  // service. Best-effort: the data is already deleted by the time it runs, so
+  // a failure here is reported, not surfaced as a failed deletion.
+  onInstanceDeleted?: (instanceId: string) => void | Promise<void>
   // SaaS mode: any Mastodon instance may sign in. OSS default (false): the
   // app is locked to INSTANCE_DOMAIN and refuses logins until it's set.
   multiTenant?: boolean
@@ -473,9 +478,15 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       db.prepare('UPDATE tokens SET app_user_id = ? WHERE id = ?').run(appUserId, currentSession.token.id)
     }
   
+    // Mastodon's Administrator permission is bit 0 of the role bitmask (see
+    // https://docs.joinmastodon.org/entities/Role/). Recorded from the
+    // bitmask rather than account.role.name, which instances can rename or
+    // define freely and so can't be matched on. `perms` is already parsed
+    // above to reject non-staff accounts.
+    const isInstanceAdmin = (perms & 0x1n) !== 0n
     const tokenId = await upsertToken(
       instance.id, username, tokenData.access_token, tokenData.token_type, tokenData.scope,
-      account.display_name ?? null, account.role?.name ?? null, appUserId
+      account.display_name ?? null, account.role?.name ?? null, appUserId, isInstanceAdmin
     )
   
     // Self-heal scanner state for the anointed user: (1) re-pin if the
@@ -680,7 +691,24 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     db.prepare('DELETE FROM pending_oauth_states WHERE instance_id = ?').run(instance_id)
     db.prepare('DELETE FROM instances WHERE id = ?').run(instance_id)
   })
-  
+
+  // Runs onInstanceDeleted once the deletion above has committed. Never
+  // rethrows: the instance is already gone, so reporting a 500 here would
+  // tell the caller their deletion failed when it didn't.
+  //
+  // Deliberately awaited before the response, despite possibly putting a
+  // network call on a user-facing DELETE. Backgrounding the hook would mean a
+  // crash or deploy in the gap silently skips its cleanup. A bounded wait on
+  // an action the user explicitly confirmed is the better trade; hook
+  // implementations should enforce their own timeouts.
+  const afterInstanceDeleted = async (instance_id: string) => {
+    try {
+      await hooks.onInstanceDeleted?.(instance_id)
+    } catch (err) {
+      Sentry.captureException(err)
+    }
+  }
+
   // DELETE /auth/credentials/instance — delete all data for the current session's Mastodon instance
   router.delete('/credentials/instance', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
@@ -694,6 +722,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   
     deleteInstanceData(session.token.instance_id, session.instance.instance_url)
+    await afterInstanceDeleted(session.token.instance_id)
     res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
     res.json({ ok: true })
   })
@@ -722,7 +751,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!target) { res.status(404).json({ error: 'Token not found' }); return }
   
     deleteInstanceData(target.instance_id, target.instance_url)
-  
+    await afterInstanceDeleted(target.instance_id)
+
     const isCurrentInstance = target.instance_id === session.token.instance_id
     if (isCurrentInstance) res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
     res.json({ ok: true, logged_out: isCurrentInstance })
