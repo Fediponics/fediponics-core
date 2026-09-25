@@ -712,6 +712,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           useCustomCommonProviders={form.useCustomCommonProviders} setUseCustomCommonProviders={form.setUseCustomCommonProviders}
           commonProviderListText={form.commonProviderListText} setCommonProviderListText={form.setCommonProviderListText}
           customDisposableListText={form.customDisposableListText} setCustomDisposableListText={form.setCustomDisposableListText}
+          domainAgeEnabled={form.domainAgeEnabled} setDomainAgeEnabled={form.setDomainAgeEnabled}
+          domainAgeBands={form.domainAgeBands} setDomainAgeBands={form.setDomainAgeBands}
           mxCustomProvidersEnabled={form.mxCustomProvidersEnabled} setMxCustomProvidersEnabled={form.setMxCustomProvidersEnabled}
           mxCustomProviderEntries={form.mxCustomProviderEntries} setMxCustomProviderEntries={form.setMxCustomProviderEntries}
           useCustomVpsHostKeywords={form.useCustomVpsHostKeywords} setUseCustomVpsHostKeywords={form.setUseCustomVpsHostKeywords}

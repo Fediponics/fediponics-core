@@ -115,6 +115,31 @@ export function isUnconfirmedEmailBandArray(v: unknown): v is UnconfirmedEmailBa
   )
 }
 
+export interface DomainAgeBand {
+  days: number  // email domain age in days; award score if the domain is younger than this
+  score: number
+}
+
+// Younger domains score higher. The scorer picks the tightest tier the domain
+// still falls under (see buildScoringOptions, which sorts ascending by days).
+export const DEFAULT_DOMAIN_AGE_BANDS: DomainAgeBand[] = [
+  { days: 30, score: 25 },
+  { days: 180, score: 10 },
+]
+
+export const MAX_DOMAIN_AGE_BANDS = 10
+export const MAX_DOMAIN_AGE_DAYS = 3650
+
+export function isDomainAgeBandArray(v: unknown): v is DomainAgeBand[] {
+  return Array.isArray(v) && v.length <= MAX_DOMAIN_AGE_BANDS && v.every((b) =>
+    b !== null && typeof b === 'object' &&
+    typeof (b as DomainAgeBand).days === 'number' &&
+    typeof (b as DomainAgeBand).score === 'number' &&
+    (b as DomainAgeBand).days >= 1 && (b as DomainAgeBand).days <= MAX_DOMAIN_AGE_DAYS &&
+    (b as DomainAgeBand).score >= 1 && (b as DomainAgeBand).score <= 100
+  )
+}
+
 export interface DecorativeBand {
   threshold: number  // % of letters that are decorative (1–100); award score if actual >= this
   score: number

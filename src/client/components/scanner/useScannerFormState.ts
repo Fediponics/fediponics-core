@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { DEFAULT_COMMON_TLDS, DEFAULT_SUSPICIOUS_TLDS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS, DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_UNCONFIRMED_EMAIL_BANDS, DEFAULT_DECORATIVE_BANDS, DEFAULT_COMMON_PROVIDERS, DEFAULT_VPS_HOST_KEYWORDS, DEFAULT_ACTION_MESSAGES, COUNTRY_SCORE_MIN, COUNTRY_SCORE_MAX } from '../../../shared/scanner-defaults.ts'
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, UnconfirmedEmailBand, DecorativeBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
+import { DEFAULT_COMMON_TLDS, DEFAULT_SUSPICIOUS_TLDS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS, DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_UNCONFIRMED_EMAIL_BANDS, DEFAULT_DECORATIVE_BANDS, DEFAULT_DOMAIN_AGE_BANDS, DEFAULT_COMMON_PROVIDERS, DEFAULT_VPS_HOST_KEYWORDS, DEFAULT_ACTION_MESSAGES, COUNTRY_SCORE_MIN, COUNTRY_SCORE_MAX } from '../../../shared/scanner-defaults.ts'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../../../shared/scanner-signal-configs.ts'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import type { ScannerConfig, IpqsEmailState, IpqsIpState } from './types.ts'
@@ -67,6 +67,8 @@ export function useScannerFormState() {
   const [unconfirmedEmailBands, setUnconfirmedEmailBands] = useState<UnconfirmedEmailBand[]>(DEFAULT_UNCONFIRMED_EMAIL_BANDS)
   const [decorativeScriptEnabled, setDecorativeScriptEnabled] = useState(true)
   const [decorativeScriptBands, setDecorativeScriptBands] = useState<DecorativeBand[]>(DEFAULT_DECORATIVE_BANDS)
+  const [domainAgeEnabled, setDomainAgeEnabled] = useState(false)
+  const [domainAgeBands, setDomainAgeBands] = useState<DomainAgeBand[]>(DEFAULT_DOMAIN_AGE_BANDS)
   const [mxCustomProvidersEnabled, setMxCustomProvidersEnabled] = useState(false)
   const [mxCustomProviderEntries, setMxCustomProviderEntries] = useState<MxProviderEntry[]>([])
   const [paymentDomainsEnabled, setPaymentDomainsEnabled] = useState(true)
@@ -170,6 +172,8 @@ export function useScannerFormState() {
     setUnconfirmedEmailBands(data.misc_signals.unconfirmedEmail.bands)
     setDecorativeScriptEnabled(data.misc_signals.decorativeScript.enabled)
     setDecorativeScriptBands(data.misc_signals.decorativeScript.bands)
+    setDomainAgeEnabled(data.misc_signals.domainAge.enabled)
+    setDomainAgeBands(data.misc_signals.domainAge.bands)
     setMxCustomProvidersEnabled(data.misc_signals.mxCustomProviders.enabled)
     setMxCustomProviderEntries(data.misc_signals.mxCustomProviders.entries ?? [])
     setPaymentDomainsEnabled(data.misc_signals.paymentDomains.enabled)
@@ -296,6 +300,8 @@ export function useScannerFormState() {
     JSON.stringify(unconfirmedEmailBands) !== JSON.stringify(config.misc_signals.unconfirmedEmail.bands) ||
     decorativeScriptEnabled !== config.misc_signals.decorativeScript.enabled ||
     JSON.stringify(decorativeScriptBands) !== JSON.stringify(config.misc_signals.decorativeScript.bands) ||
+    domainAgeEnabled !== config.misc_signals.domainAge.enabled ||
+    JSON.stringify(domainAgeBands) !== JSON.stringify(config.misc_signals.domainAge.bands) ||
     mxCustomProvidersEnabled !== config.misc_signals.mxCustomProviders.enabled ||
     JSON.stringify(normalizeMxProviderEntries(mxCustomProviderEntries)) !== JSON.stringify(config.misc_signals.mxCustomProviders.entries ?? []) ||
     paymentDomainsEnabled !== config.misc_signals.paymentDomains.enabled ||
@@ -394,6 +400,7 @@ export function useScannerFormState() {
       inviteChain: { enabled: inviteChainEnabled, score: inviteChainScore },
       unconfirmedEmail: { enabled: unconfirmedEmailEnabled, bands: unconfirmedEmailBands },
       decorativeScript: { enabled: decorativeScriptEnabled, bands: decorativeScriptBands },
+      domainAge: { enabled: domainAgeEnabled, bands: domainAgeBands },
       mxCustomProviders: { enabled: mxCustomProvidersEnabled, entries: normalizeMxProviderEntries(mxCustomProviderEntries) },
     },
     ipqs_email_signals: {
@@ -477,6 +484,8 @@ export function useScannerFormState() {
     unconfirmedEmailBands, setUnconfirmedEmailBands,
     decorativeScriptEnabled, setDecorativeScriptEnabled,
     decorativeScriptBands, setDecorativeScriptBands,
+    domainAgeEnabled, setDomainAgeEnabled,
+    domainAgeBands, setDomainAgeBands,
     mxCustomProvidersEnabled, setMxCustomProvidersEnabled,
     mxCustomProviderEntries, setMxCustomProviderEntries,
     paymentDomainsEnabled, setPaymentDomainsEnabled,

@@ -22,7 +22,7 @@ export function scoreEmailSignals(params: {
   email: string
   ipqsEmail: IpqsEmailResult | null
   dnsResult: [boolean, DomainDnsResult, number, boolean] | null
-  opts: Pick<ScoringOptions, 'suspiciousTlds' | 'commonTlds' | 'subdomain' | 'ipqsEmail' | 'notCommonProviderDomains' | 'disposableCustomDomains' | 'mxCustomProviders'>
+  opts: Pick<ScoringOptions, 'suspiciousTlds' | 'commonTlds' | 'subdomain' | 'ipqsEmail' | 'notCommonProviderDomains' | 'disposableCustomDomains' | 'mxCustomProviders' | 'domainAge'>
   emailSignalConfig: EmailSignalsConfig
 }): { score: number; reasons: string[]; signals: ScoredSignal[] } {
   // Callers must pass a pre-normalized email (via normalizeEmail) so that
@@ -168,6 +168,19 @@ export function scoreEmailSignals(params: {
           const pts = bestMatch.entry.score; score += pts
           sig('mxCustomProvider', pts, bestMatch.entry.host)
           reasons.push(`Email domain's MX matches custom provider list entry "${bestMatch.entry.host}" (${bestMatch.exchange}) (+${pts})`)
+        }
+      }
+      // RDAP is skipped for top email domains and some registries omit the
+      // creation date, so "unknown age" must never score.
+      const domainAgeCfg = opts.domainAge
+      const registeredAt = dnsResult[1].rdap?.registration_date ? Date.parse(dnsResult[1].rdap.registration_date) : NaN
+      if (domainAgeCfg?.enabled && Number.isFinite(registeredAt) && registeredAt <= Date.now()) {
+        const ageDays = Math.floor((Date.now() - registeredAt) / 86_400_000)
+        const hit = domainAgeCfg.bands.find((b) => ageDays < b.days)
+        if (hit) {
+          score += hit.score
+          sig('domainAge', hit.score, `${ageDays}d`)
+          reasons.push(`Email domain registered ${ageDays} day${ageDays === 1 ? '' : 's'} ago (under ${hit.days}d): ${domainLower} (+${hit.score})`)
         }
       }
       const sfsListed = isInStopForumSpam > 0 && (isInStopForumSpam !== 255 || emailSignalConfig.stopForumSpam.useBlacklist)

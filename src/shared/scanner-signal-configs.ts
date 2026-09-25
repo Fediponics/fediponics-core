@@ -1,7 +1,7 @@
-import type { FraudBand, CountryEntry, UnconfirmedEmailBand, DecorativeBand, MxProviderEntry } from './scanner-defaults.js'
+import type { FraudBand, CountryEntry, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from './scanner-defaults.js'
 import {
-  DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_UNCONFIRMED_EMAIL_BANDS, DEFAULT_DECORATIVE_BANDS,
-  isFraudBandArray, isCountryEntryArray, isUnconfirmedEmailBandArray, isDecorativeBandArray, isMxProviderEntryArray,
+  DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_UNCONFIRMED_EMAIL_BANDS, DEFAULT_DECORATIVE_BANDS, DEFAULT_DOMAIN_AGE_BANDS,
+  isFraudBandArray, isCountryEntryArray, isUnconfirmedEmailBandArray, isDecorativeBandArray, isDomainAgeBandArray, isMxProviderEntryArray,
   COUNTRY_SCORE_MIN, COUNTRY_SCORE_MAX,
 } from './scanner-defaults.js'
 
@@ -145,6 +145,8 @@ export interface MiscSignalsConfig {
   unconfirmedEmail: { enabled: boolean; bands: UnconfirmedEmailBand[] }
   // display name or bio/posts mostly written in a decorative Unicode font, scored by how decorative
   decorativeScript: { enabled: boolean; bands: DecorativeBand[] }
+  // email domain registration age (from RDAP, when available); younger domains score higher
+  domainAge: { enabled: boolean; bands: DomainAgeBand[] }
   // admin-defined list of MX exchange hosts (e.g. transactional/bulk senders like Mailgun)
   // each with their own score, matched against the email domain's resolved MX records
   mxCustomProviders: { enabled: boolean; entries: MxProviderEntry[] }
@@ -271,6 +273,7 @@ export const DEFAULT_MISC_SIGNALS: MiscSignalsConfig = {
   inviteChain: { enabled: true, score: 20 },
   unconfirmedEmail: { enabled: false, bands: DEFAULT_UNCONFIRMED_EMAIL_BANDS },
   decorativeScript: { enabled: true, bands: DEFAULT_DECORATIVE_BANDS },
+  domainAge: { enabled: false, bands: DEFAULT_DOMAIN_AGE_BANDS },
   mxCustomProviders: { enabled: false, entries: [] },
 }
 
@@ -418,6 +421,13 @@ export function sanitizeMiscSignals(v: unknown): Partial<MiscSignalsConfig> {
     if ('enabled' in do_ && typeof do_.enabled === 'boolean') decorativeScript.enabled = do_.enabled
     if ('bands' in do_ && isDecorativeBandArray(do_.bands)) decorativeScript.bands = do_.bands
     includeIfNonEmpty(out, 'decorativeScript', decorativeScript)
+  }
+  if ('domainAge' in o && typeof o.domainAge === 'object' && o.domainAge !== null && !Array.isArray(o.domainAge)) {
+    const dao = o.domainAge as Record<string, unknown>
+    const domainAge: Record<string, unknown> = {}
+    if ('enabled' in dao && typeof dao.enabled === 'boolean') domainAge.enabled = dao.enabled
+    if ('bands' in dao && isDomainAgeBandArray(dao.bands)) domainAge.bands = dao.bands
+    includeIfNonEmpty(out, 'domainAge', domainAge)
   }
   if ('mxCustomProviders' in o && typeof o.mxCustomProviders === 'object' && o.mxCustomProviders !== null && !Array.isArray(o.mxCustomProviders)) {
     const mo = o.mxCustomProviders as Record<string, unknown>

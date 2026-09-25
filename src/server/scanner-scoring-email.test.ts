@@ -164,14 +164,20 @@ function makeDns(overrides: {
   dmarc?: 'missing' | 'none' | 'weak' | 'strict'
   isInStopForumSpam?: number
   hasGravatar?: boolean
+  registrationDate?: string | null
 } = {}): DnsResult {
   const {
     domainReachable = true, hasMx = true, delegatesToDisposable = false,
-    records = [], spf = 'strict', dmarc = 'strict', isInStopForumSpam = 0, hasGravatar = false,
+    records = [], spf = 'strict', dmarc = 'strict', isInStopForumSpam = 0, hasGravatar = false, registrationDate,
   } = overrides
   return [
     domainReachable,
-    { domain: 'example.com', hasMx, delegatesToDisposable, records, spf, dmarc, rdap: null },
+    { domain: 'example.com', hasMx, delegatesToDisposable, records, spf, dmarc,
+      rdap: registrationDate === undefined ? null : {
+        registration_date: registrationDate, expiration_date: null, last_changed_date: null,
+        registrar: null, status: [], dnssec: false,
+      },
+    },
     isInStopForumSpam,
     hasGravatar,
   ]
@@ -702,5 +708,48 @@ describe('scoreEmailSignals — IPQS disposable double-flag guard', () => {
     )
     expect(signals.some(s => s.key === 'ipqsDisposable')).toBe(false)
     expect(signals.some(s => s.key === 'disposableCustom')).toBe(true)
+  })
+})
+
+describe('scoreEmailSignals — domainAge', () => {
+  const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString()
+  // buildScoringOptions hands the scorer bands sorted ascending by days.
+  const domainAge = { enabled: true, bands: [{ days: 30, score: 25 }, { days: 180, score: 10 }] }
+  const run = (registrationDate: string | null | undefined, cfg = domainAge) =>
+    runEmailDns('user@example.com', {}, makeDns({ registrationDate }), { domainAge: cfg })
+
+  it('awards the tightest tier a young domain falls under', () => {
+    const { score, signals, reasons } = run(daysAgo(5))
+    expect(score).toBe(25)
+    expect(signals.some(s => s.key === 'domainAge' && s.score === 25 && s.detail === '5d')).toBe(true)
+    expect(reasons.some(r => r.includes('registered 5 days ago'))).toBe(true)
+  })
+
+  it('falls through to a looser tier for an older domain', () => {
+    expect(run(daysAgo(100)).score).toBe(10)
+  })
+
+  it('does not score a domain older than every tier', () => {
+    const { score, signals } = run(daysAgo(400))
+    expect(score).toBe(0)
+    expect(signals.some(s => s.key === 'domainAge')).toBe(false)
+  })
+
+  it('treats a domain exactly at a tier boundary as outside that tier', () => {
+    expect(run(daysAgo(30)).score).toBe(10)
+  })
+
+  it('never scores when the registration date is unknown', () => {
+    expect(run(null).score).toBe(0)
+    expect(run(undefined).score).toBe(0) // rdap itself null (skipped/failed lookup)
+  })
+
+  it('ignores an unparseable or future registration date', () => {
+    expect(run('not-a-date').score).toBe(0)
+    expect(run(daysAgo(-10)).score).toBe(0)
+  })
+
+  it('does nothing when disabled', () => {
+    expect(run(daysAgo(5), { ...domainAge, enabled: false }).score).toBe(0)
   })
 })

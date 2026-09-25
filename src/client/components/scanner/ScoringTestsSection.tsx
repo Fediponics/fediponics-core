@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, UnconfirmedEmailBand, DecorativeBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { Toggle, SignalRow, signalAccessor, CollapsibleSection, Highlight } from './ScoringPrimitives.tsx'
 import { CustomGroupRow, AddGroupForm } from './CustomKeywordGroups.tsx'
@@ -14,7 +14,7 @@ import { IpSignalsSection } from './IpSignalsSection.tsx'
 import { LockableSection } from './LockableSection.tsx'
 import {
   HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, EMAIL_TLD_SIGS, ACCOUNT_SIGNUP_SIGS, COMMERCIAL_STATIC_SIGS,
-  USERNAME_SIGS, DISPOSABLE_EMAIL_SIGS, EMAIL_DOMAIN_SIGS, ACCOUNT_PROFILE_SIGS,
+  USERNAME_SIGS, DISPOSABLE_EMAIL_SIGS, EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG, ACCOUNT_PROFILE_SIGS,
   ACTIVITY_SIGS, POST_SIGS, IP_SIGS, SECTION_TITLES, ALL_STATIC_SIGS,
 } from './scoring-signal-defs.ts'
 
@@ -77,6 +77,8 @@ interface Props {
   useCustomCommonProviders: boolean; setUseCustomCommonProviders: (v: boolean) => void
   commonProviderListText: string; setCommonProviderListText: (v: string) => void
   customDisposableListText: string; setCustomDisposableListText: (v: string) => void
+  domainAgeEnabled: boolean; setDomainAgeEnabled: (v: boolean) => void
+  domainAgeBands: DomainAgeBand[]; setDomainAgeBands: (v: DomainAgeBand[]) => void
   mxCustomProvidersEnabled: boolean; setMxCustomProvidersEnabled: (v: boolean) => void
   mxCustomProviderEntries: MxProviderEntry[]; setMxCustomProviderEntries: (v: MxProviderEntry[]) => void
   useCustomVpsHostKeywords: boolean; setUseCustomVpsHostKeywords: (v: boolean) => void
@@ -275,11 +277,13 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Email domain signals */}
-      <CollapsibleSection title="Email domain signals" count={EMAIL_DOMAIN_SIGS.length} filterText={filterText} signals={EMAIL_DOMAIN_SIGS}>
+      <CollapsibleSection title="Email domain signals" count={EMAIL_DOMAIN_SIGS.length + 1} filterText={filterText} signals={[...EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG]}>
         <EmailDomainSection
           emailSignals={p.emailSignals} setEmailSignals={p.setEmailSignals}
           useCustomCommonProviders={p.useCustomCommonProviders} setUseCustomCommonProviders={p.setUseCustomCommonProviders}
           commonProviderListText={p.commonProviderListText} setCommonProviderListText={p.setCommonProviderListText}
+          domainAgeEnabled={p.domainAgeEnabled} setDomainAgeEnabled={p.setDomainAgeEnabled}
+          domainAgeBands={p.domainAgeBands} setDomainAgeBands={p.setDomainAgeBands}
           sfsRegion={p.sfsRegion} setSfsRegion={p.setSfsRegion}
           filterText={filterText}
           customListsLocked={p.customListsLocked}
