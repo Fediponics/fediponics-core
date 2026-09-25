@@ -85,6 +85,7 @@ export interface CoreAppHooks {
   onLoginToken?: AuthHooks['onLoginToken']
   validateSignup?: AuthHooks['validateSignup']
   onDeleteInstance?: AuthHooks['onDeleteInstance']
+  onInstanceDeleted?: AuthHooks['onInstanceDeleted']
   // SaaS mode: allow any Mastodon instance to sign in. Omitted = locked
   // to process.env.INSTANCE_DOMAIN.
   multiTenant?: AuthHooks['multiTenant']
@@ -373,6 +374,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     onLoginToken: hooks.onLoginToken,
     validateSignup: hooks.validateSignup,
     onDeleteInstance: hooks.onDeleteInstance,
+    onInstanceDeleted: hooks.onInstanceDeleted,
     multiTenant: hooks.multiTenant,
   }))
   for (const r of hooks.authRouters ?? []) app.use('/auth', r)

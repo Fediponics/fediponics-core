@@ -44,6 +44,7 @@ export function resolvePreferredOrLatestToken(instanceId: string, preferredId: s
     display_name: row.display_name as string | null,
     color: row.color as string | null,
     app_user_id: row.app_user_id as string | null,
+    is_instance_admin: row.is_instance_admin as number | null,
   }
 }
 

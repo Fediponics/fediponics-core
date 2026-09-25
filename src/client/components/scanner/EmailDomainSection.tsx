@@ -1,13 +1,16 @@
-import { DEFAULT_COMMON_PROVIDERS } from '../../../shared/scanner-defaults.ts'
+import { DEFAULT_COMMON_PROVIDERS, type DomainAgeBand } from '../../../shared/scanner-defaults.ts'
 import type { EmailSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { Toggle, SignalRow, signalAccessor } from './ScoringPrimitives.tsx'
-import { EMAIL_DOMAIN_SIGS } from './scoring-signal-defs.ts'
+import { EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG } from './scoring-signal-defs.ts'
+import { DomainAgeRow } from './DomainAgeBands.tsx'
 import { CustomListOverride } from './CustomListOverride.tsx'
 
 interface Props {
   emailSignals: EmailSignalsConfig; setEmailSignals: (v: EmailSignalsConfig) => void
   useCustomCommonProviders: boolean; setUseCustomCommonProviders: (v: boolean) => void
   commonProviderListText: string; setCommonProviderListText: (v: string) => void
+  domainAgeEnabled: boolean; setDomainAgeEnabled: (v: boolean) => void
+  domainAgeBands: DomainAgeBand[]; setDomainAgeBands: (v: DomainAgeBand[]) => void
   sfsRegion: 'global' | 'eu'; setSfsRegion: (v: 'global' | 'eu') => void
   filterText: string
   // Locks only notCommonProvider's custom allowlist; its toggle and
@@ -83,6 +86,11 @@ export function EmailDomainSection(p: Props) {
           />
         )
       })}
+      <DomainAgeRow
+        label={DOMAIN_AGE_SIG.label} desc={DOMAIN_AGE_SIG.desc} filterText={p.filterText}
+        enabled={p.domainAgeEnabled} onToggle={() => p.setDomainAgeEnabled(!p.domainAgeEnabled)}
+        bands={p.domainAgeBands} onChange={p.setDomainAgeBands}
+      />
     </>
   )
 }

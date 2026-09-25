@@ -16,7 +16,7 @@ async function load() {
 
 function makeSession(appUserId: string | null) {
   return {
-    token: { id: 't1', instance_id: 'i1', access_token: 'tok', token_type: 'Bearer', scope: 'read', username: 'alice', display_name: null, color: null, app_user_id: appUserId },
+    token: { id: 't1', instance_id: 'i1', access_token: 'tok', token_type: 'Bearer', scope: 'read', username: 'alice', display_name: null, color: null, app_user_id: appUserId, is_instance_admin: null },
     instance: { id: 'i1', instance_url: 'https://test.social', client_id: 'cid', client_secret: 'sec', oauth_state: null, registered_scope: null },
   }
 }

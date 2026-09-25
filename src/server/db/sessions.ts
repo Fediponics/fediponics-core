@@ -15,6 +15,10 @@ export interface Token {
   display_name: string | null
   color: string | null
   app_user_id: string | null
+  // 1 when the account held Mastodon's Administrator permission at login,
+  // 0 when it did not, NULL for a session predating the column. NULL means
+  // unknown — never treat it as "not an administrator". See migration 007.
+  is_instance_admin: number | null
 }
 
 export interface ActiveSession {
@@ -42,7 +46,7 @@ export async function createSession(tokenId: string): Promise<string> {
 export async function getSessionById(sessionId: string): Promise<ActiveSession | null> {
   const now = nowUnix()
   const row = await dbClient.get<Record<string, unknown>>(
-    `SELECT t.id as token_id, t.instance_id, t.access_token, t.token_type, t.scope, t.username, t.display_name, t.color, t.app_user_id,
+    `SELECT t.id as token_id, t.instance_id, t.access_token, t.token_type, t.scope, t.username, t.display_name, t.color, t.app_user_id, t.is_instance_admin,
             i.instance_url, i.client_id, i.client_secret, i.oauth_state, i.registered_scope
      FROM sessions s
      JOIN tokens t ON s.token_id = t.id
@@ -66,6 +70,7 @@ export async function getSessionById(sessionId: string): Promise<ActiveSession |
       display_name: row.display_name as string | null,
       color: row.color as string | null,
       app_user_id: row.app_user_id as string | null,
+      is_instance_admin: row.is_instance_admin as number | null,
     },
     instance: {
       id: row.instance_id as string,
@@ -99,7 +104,8 @@ export async function upsertToken(
   scope: string,
   displayName: string | null,
   role: string | null,
-  appUserId: string
+  appUserId: string,
+  isInstanceAdmin: boolean | null = null
 ): Promise<string> {
   const encryptedToken = encrypt(accessToken)
   const existing = await dbClient.get<{ id: string }>(
@@ -107,15 +113,15 @@ export async function upsertToken(
   )
   if (existing) {
     await dbClient.run(
-      'UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ? WHERE id = ?',
-      [encryptedToken, tokenType, scope, displayName, role, appUserId, existing.id]
+      'UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ?, is_instance_admin = ? WHERE id = ?',
+      [encryptedToken, tokenType, scope, displayName, role, appUserId, isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0), existing.id]
     )
     return existing.id
   }
   const id = newId()
   await dbClient.run(
-    'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, display_name, role, app_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [id, instanceId, encryptedToken, tokenType, scope, username, displayName, role, appUserId]
+    'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, display_name, role, app_user_id, is_instance_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [id, instanceId, encryptedToken, tokenType, scope, username, displayName, role, appUserId, isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0)]
   )
   return id
 }

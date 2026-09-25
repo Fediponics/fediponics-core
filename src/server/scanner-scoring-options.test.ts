@@ -167,6 +167,16 @@ describe('buildScoringOptions', () => {
     expect(hours).toEqual([168, 72, 6])
   })
 
+  it('sorts domain-age bands ascending by days so the tightest tier matches first', () => {
+    const bands = [
+      { days: 180, score: 10 },
+      { days: 30, score: 25 },
+      { days: 90, score: 15 },
+    ]
+    const result = opts.buildScoringOptions(makeConfig({ misc_signals: { ...DEFAULT_MISC_SIGNALS, domainAge: { enabled: true, bands } } }))
+    expect(result.domainAge?.bands?.map(b => b.days)).toEqual([30, 90, 180])
+  })
+
   it('passes username_signals through unchanged', () => {
     const result = opts.buildScoringOptions(makeConfig())
     expect(result.usernameSignals).toEqual(DEFAULT_USERNAME_SIGNALS)

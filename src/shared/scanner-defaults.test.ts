@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray, isUnconfirmedEmailBandArray, MAX_UNCONFIRMED_EMAIL_BANDS, formatSignedScore } from './scanner-defaults.js'
+import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray, isUnconfirmedEmailBandArray, MAX_UNCONFIRMED_EMAIL_BANDS, isDomainAgeBandArray, MAX_DOMAIN_AGE_BANDS, formatSignedScore } from './scanner-defaults.js'
 
 describe('interpolateActionMessage', () => {
   it('substitutes {{username}}', () => {
@@ -151,5 +151,24 @@ describe('isUnconfirmedEmailBandArray', () => {
   it('rejects an array over the max tier count', () => {
     const bands = Array.from({ length: MAX_UNCONFIRMED_EMAIL_BANDS + 1 }, (_, i) => ({ hours: i + 1, score: 10 }))
     expect(isUnconfirmedEmailBandArray(bands)).toBe(false)
+  })
+})
+
+describe('isDomainAgeBandArray', () => {
+  it('accepts valid bands and an empty list', () => {
+    expect(isDomainAgeBandArray([{ days: 30, score: 25 }])).toBe(true)
+    expect(isDomainAgeBandArray([])).toBe(true)
+  })
+  it('rejects non-arrays and out-of-range values', () => {
+    expect(isDomainAgeBandArray(null)).toBe(false)
+    expect(isDomainAgeBandArray([{ days: 0, score: 5 }])).toBe(false)
+    expect(isDomainAgeBandArray([{ days: 3651, score: 5 }])).toBe(false)
+    expect(isDomainAgeBandArray([{ days: 30, score: 0 }])).toBe(false)
+    expect(isDomainAgeBandArray([{ days: 30, score: 101 }])).toBe(false)
+    expect(isDomainAgeBandArray([{ days: '30', score: 5 }])).toBe(false)
+  })
+  it('caps the number of tiers', () => {
+    const bands = Array.from({ length: MAX_DOMAIN_AGE_BANDS + 1 }, (_, i) => ({ days: i + 1, score: 5 }))
+    expect(isDomainAgeBandArray(bands)).toBe(false)
   })
 })

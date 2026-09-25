@@ -241,6 +241,36 @@ describe('DELETE /auth/credentials/instance', () => {
     await request(env.app).delete('/auth/credentials/instance').set('Cookie', cookie).set('x-requested-with', 'test')
     expect(onDeleteInstance).toHaveBeenCalledWith(instanceId)
   })
+
+  it('invokes the onInstanceDeleted hook after the deletion commits', async () => {
+    const seenInstanceRows: number[] = []
+    // SaaS hangs billing teardown off this; it must run once the instance
+    // row is actually gone, not inside the deletion transaction.
+    const onInstanceDeleted = vi.fn((id: string) => {
+      const row = env.db.default.prepare('SELECT COUNT(*) AS c FROM instances WHERE id = ?').get(id) as { c: number }
+      seenInstanceRows.push(row.c)
+    })
+    env = await loadApp({ onInstanceDeleted })
+    const { cookie, instanceId, appUserId } = await env.seedSession()
+    await setRole(env.db, appUserId, 'owner')
+
+    await request(env.app).delete('/auth/credentials/instance').set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(onInstanceDeleted).toHaveBeenCalledWith(instanceId)
+    expect(seenInstanceRows).toEqual([0])
+  })
+
+  it('still reports a successful deletion when onInstanceDeleted fails', async () => {
+    // The data is already gone at that point — a billing hiccup must not
+    // tell the caller their deletion failed.
+    const onInstanceDeleted = vi.fn(async () => { throw new Error('billing provider down') })
+    env = await loadApp({ onInstanceDeleted })
+    const { cookie, appUserId } = await env.seedSession()
+    await setRole(env.db, appUserId, 'owner')
+
+    const res = await request(env.app).delete('/auth/credentials/instance').set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(200)
+    expect(onInstanceDeleted).toHaveBeenCalled()
+  })
 })
 
 describe('DELETE /auth/credentials/instance/:token_id', () => {

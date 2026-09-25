@@ -22,6 +22,11 @@ export const MX_CUSTOM_PROVIDERS_SIG: SigDef = {
   desc: 'Score by which MX exchange host the email domain resolves to, e.g. flag domains that route mail through a specific transactional/bulk sender (Mailgun, SendGrid…) or any other host you list. Each provider carries its own score; the highest match wins.',
 }
 
+export const DOMAIN_AGE_SIG: SigDef = {
+  label: 'Email domain age',
+  desc: 'Scores email domains registered recently, in tiers (younger = higher), using the registration date from RDAP. Skipped when the date is unavailable.',
+}
+
 export const EMAIL_TLD_SIGS: SigDef[] = [
   { label: 'Suspicious email TLD', desc: 'Flags accounts with email domains like .xyz, .tk, .top' },
   { label: 'Uncommon email TLD', desc: 'Adds score if the signup email TLD is not in the allowlist below' },
@@ -143,7 +148,7 @@ export const SECTION_TITLES = [
 ]
 
 export const ALL_STATIC_SIGS: SigDef[] = [
-  HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG,
+  HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, DOMAIN_AGE_SIG,
   ...EMAIL_TLD_SIGS, ...ACCOUNT_SIGNUP_SIGS, ...COMMERCIAL_STATIC_SIGS,
   ...USERNAME_SIGS, ...DISPOSABLE_EMAIL_SIGS, ...EMAIL_DOMAIN_SIGS, ...ACCOUNT_PROFILE_SIGS,
   ...ACTIVITY_SIGS, ...POST_SIGS, ...IP_SIGS,

@@ -34,6 +34,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   dmarcMissing: 'Email domain has no DMARC policy',
   dmarcPolicyNone: 'Email domain DMARC is p=none',
   domainUnreachable: 'Email domain does not respond on HTTPS',
+  domainAge: 'Email domain was registered recently',
   domainNumbers: 'Email domain contains numbers',
   subdomain: 'Email domain has subdomains',
   localDigits: 'Email local part has consecutive digits',

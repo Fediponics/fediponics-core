@@ -44,6 +44,7 @@ export const DEFAULT_SCORING_OPTIONS: ScoringOptions = {
   inviteChain: DEFAULT_MISC_SIGNALS.inviteChain,
   unconfirmedEmail: DEFAULT_MISC_SIGNALS.unconfirmedEmail,
   decorativeScript: DEFAULT_MISC_SIGNALS.decorativeScript,
+  domainAge: DEFAULT_MISC_SIGNALS.domainAge,
   mxCustomProviders: DEFAULT_MISC_SIGNALS.mxCustomProviders,
 }
 
@@ -177,6 +178,12 @@ export function buildScoringOptions(
       // break ties on score descending so a duplicate % deterministically awards
       // the higher score rather than whichever happened to be listed first.
       bands: [...misc.decorativeScript.bands].sort((a, b) => b.threshold - a.threshold || b.score - a.score),
+    },
+    domainAge: {
+      ...misc.domainAge,
+      // Ascending so the first match is the tightest tier the domain still
+      // falls under; break ties on score descending, as for decorativeScript.
+      bands: [...misc.domainAge.bands].sort((a, b) => a.days - b.days || b.score - a.score),
     },
     mxCustomProviders: misc.mxCustomProviders,
   }
