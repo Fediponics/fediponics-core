@@ -1,3 +1,4 @@
+import 'dotenv/config' // before vite-sse-proxy.mjs, which reads PORT at import time
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
@@ -56,7 +57,7 @@ export default defineConfig({
     outDir: 'dist/client',
   },
   server: {
-    port: parseInt(process.env.VITE_PORT ?? '5173', 10),
+    port: parseInt(process.env.VITE_PORT ?? '5180', 10),
     // Only strict when VITE_PORT is explicitly set (the e2e harness in
     // playwright.config.ts, which hardcodes baseURL to that port): a silent
     // fallback there would run tests against the wrong origin, surfacing as

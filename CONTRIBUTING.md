@@ -20,7 +20,7 @@ cp .env.example .env
 pnpm dev
 ```
 
-Starts the Vite dev server on port 5173 and the Express API server on port 3000 concurrently.
+Starts the Vite dev server on port 5180 and the Express API server on port 3100 concurrently.
 
 ## Project structure
 

@@ -61,7 +61,7 @@ describe('POST /auth/downgrade — re-login afterward must not be gated as a new
     // Re-login with NO cookie (downgrade cleared it) — same identity as before.
     scriptMastodon({ scope: 'read admin:read', username: 'stefan' })
     const state = env.db.createPendingOauthState(instanceId, 'read admin:read', null)
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
     expect(res.headers.location).not.toMatch(/error=/)
@@ -87,7 +87,7 @@ describe('POST /auth/downgrade — re-login afterward must not be gated as a new
 
     expect(res.headers['set-cookie'][0]).toMatch(/^session=;/)
     const rawDb = (await import('./db/index.js')).default
-    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
   })
 
   it('clears preferred_token_id when the downgraded token was pinned as scanner preferred', async () => {

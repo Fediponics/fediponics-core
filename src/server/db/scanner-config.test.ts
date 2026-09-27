@@ -752,6 +752,7 @@ describe('scanner config', () => {
       db.updateScannerConfig(instanceId, { enabled: true, interval_minutes: 5 })
       setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
+          externalScanApiEnabled: true,
       }))
       const [entry] = db.getScannerScheduleSnapshot()
       expect(entry.interval_minutes).toBe(60)

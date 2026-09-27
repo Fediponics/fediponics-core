@@ -4,9 +4,10 @@
 // actions only. Exception: `GET /feedback` lists feedback across ALL
 // instances and requires the app-admin role.
 import { Router, Request, Response } from 'express'
-import { getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getLatestTokenForInstance, getScannerPreferredTokenId, clearOrphanTokensForInstance } from './db/index.js'
+import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getLatestTokenForInstance, getScannerPreferredTokenId, clearOrphanTokensForInstance } from './db/index.js'
 import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState } from './scanner.js'
-import { registerSseClient } from './scanner-sse.js'
+import { registerSseClient, startSseHeartbeat } from './scanner-sse.js'
+import { getSessionIdFromRequest } from './auth.js'
 import { ACTION_MESSAGE_MAX_LENGTH } from '../shared/scanner-defaults.js'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig, MiscSignalsConfig } from '../shared/scanner-signal-configs.js'
 import { sparseSignalGroup, DEFAULT_MISC_SIGNALS } from '../shared/scanner-signal-configs.js'
@@ -56,9 +57,10 @@ router.get('/stream', (req: Request, res: Response) => {
   res.write(`data: ${JSON.stringify(withTokenFate(buildScannerStatePayload(instanceId), instanceId, req.session!.token.id))}\n\n`) // nosemgrep: ajinabraham.njsscan.xss.xss_node.express_xss
 
   const cleanup = registerSseClient(instanceId, res, req.session!.token.id)
-  const heartbeat = setInterval(() => { try { res.write(': keepalive\n\n') } catch { /* ignore */ } }, 25_000)
+  const sessionId = getSessionIdFromRequest(req)
+  const stopHeartbeat = startSseHeartbeat(res, async () => sessionId != null && await isSessionLive(sessionId))
 
-  req.on('close', () => { clearInterval(heartbeat); cleanup() })
+  req.on('close', () => { stopHeartbeat(); cleanup() })
 })
 
 // GET /api/scanner/config

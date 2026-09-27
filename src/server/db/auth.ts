@@ -39,28 +39,35 @@ export function setHomeSignupMode(mode: string): void {
 
 // Pending OAuth states — keyed by state token so concurrent flows for the same
 // instance do not overwrite each other.
-const OAUTH_STATE_TTL_SECONDS = 600
+export const OAUTH_STATE_TTL_SECONDS = 600
 
+// `linkAppUserId` is set only by POST /auth/link: the callback attaches the
+// new token to that app user, and only if the same app user still holds the
+// browser's session when it lands. Every other flow is a plain sign-in.
 export function createPendingOauthState(
   instanceId: string,
   requestedScope: string,
   returnTo: string | null = null,
+  linkAppUserId: string | null = null,
 ): string {
   const state = crypto.randomBytes(16).toString('hex')
   db.prepare(
-    'INSERT INTO pending_oauth_states (oauth_state, instance_id, requested_scope, return_to) VALUES (?, ?, ?, ?)'
-  ).run(state, instanceId, requestedScope, returnTo)
+    'INSERT INTO pending_oauth_states (oauth_state, instance_id, requested_scope, return_to, link_app_user_id) VALUES (?, ?, ?, ?, ?)'
+  ).run(state, instanceId, requestedScope, returnTo, linkAppUserId)
   return state
 }
 
-export function consumePendingOauthState(state: string): {
+export interface PendingOauthState {
   instance_id: string
   requested_scope: string | null
   return_to: string | null
-} | null {
+  link_app_user_id: string | null
+}
+
+export function consumePendingOauthState(state: string): PendingOauthState | null {
   const row = db
-    .prepare('SELECT instance_id, requested_scope, return_to FROM pending_oauth_states WHERE oauth_state = ? AND created_at > ?')
-    .get(state, nowUnix() - OAUTH_STATE_TTL_SECONDS) as { instance_id: string; requested_scope: string | null; return_to: string | null } | undefined
+    .prepare('SELECT instance_id, requested_scope, return_to, link_app_user_id FROM pending_oauth_states WHERE oauth_state = ? AND created_at > ?')
+    .get(state, nowUnix() - OAUTH_STATE_TTL_SECONDS) as PendingOauthState | undefined
   if (!row) return null
   db.prepare('DELETE FROM pending_oauth_states WHERE oauth_state = ?').run(state)
   return row
@@ -74,4 +81,25 @@ export function getAppRole(appUserId: string | null): string {
 
 export function sweepPendingOauth(): void {
   db.prepare('DELETE FROM pending_oauth_states WHERE created_at < ?').run(nowUnix() - OAUTH_STATE_TTL_SECONDS)
+}
+
+// True when `appUserId` is the earliest identity this app has ever had —
+// the only one that may become owner automatically or via claim-owner.
+// app_users rows are never deleted, so the answer never moves to anyone
+// else: an owner row going missing later (its holder disconnecting their
+// last instance drops it) never hands ownership to whoever signs in next.
+//
+// "Earliest", not "only": two first-ever sign-ins racing on a fresh install
+// both create their row before either checks, and a "sole user" rule would
+// then refuse both and leave the app with no owner at all. Every caller
+// agrees on the same earliest row, so exactly one of them wins. rowid breaks
+// ties within created_at's one-second resolution by insertion order.
+//
+// Legacy tokens predating app_users (NULL app_user_id) mean someone used
+// the app before any row here existed, so nobody is "first" by this rule.
+export function isFirstAppUser(appUserId: string): boolean {
+  const legacy = db.prepare('SELECT 1 FROM tokens WHERE app_user_id IS NULL LIMIT 1').get()
+  if (legacy) return false
+  const first = db.prepare('SELECT id FROM app_users ORDER BY created_at, rowid LIMIT 1').get() as { id: string } | undefined
+  return first?.id === appUserId
 }

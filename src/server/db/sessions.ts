@@ -37,27 +37,61 @@ declare global {
 
 export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60 // 30 days
 
+// sessions.id holds a SHA-256 of the cookie value, never the value itself,
+// so a leaked database or backup can't be replayed as live sessions (access
+// tokens are encrypted at rest for the same reason). The cookie value is a
+// random UUID, so an unsalted hash is enough. Every lookup or delete by
+// cookie value must go through this.
+export function hashSessionId(sessionId: string): string {
+  return crypto.createHash('sha256').update(sessionId).digest('hex')
+}
+
 export async function createSession(tokenId: string): Promise<string> {
   const id = crypto.randomUUID()
-  await dbClient.run('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, ?)', [id, tokenId, nowUnix()])
+  await dbClient.run('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, ?)', [hashSessionId(id), tokenId, nowUnix()])
   return id
+}
+
+// Blocking deletes sessions but keeps tokens, so anything that mints a
+// session from a stored token must check this too.
+export async function isAppUserBlocked(username: string | null, instanceUrl: string): Promise<boolean> {
+  if (username == null) return false
+  const row = await dbClient.get(
+    'SELECT 1 FROM blocked_app_users WHERE username = ? AND instance_url = ?', [username, instanceUrl]
+  )
+  return row !== undefined
+}
+
+export async function deleteSessionById(sessionId: string): Promise<void> {
+  await dbClient.run('DELETE FROM sessions WHERE id = ?', [hashSessionId(sessionId)])
+}
+
+// Read-only: unlike getSessionById, polling this doesn't keep a session alive.
+export async function isSessionLive(sessionId: string): Promise<boolean> {
+  const row = await dbClient.get(
+    'SELECT 1 FROM sessions WHERE id = ? AND last_used_at > ?',
+    [hashSessionId(sessionId), nowUnix() - SESSION_MAX_AGE_SECONDS]
+  )
+  return row !== undefined
 }
 
 export async function getSessionById(sessionId: string): Promise<ActiveSession | null> {
   const now = nowUnix()
+  const storedId = hashSessionId(sessionId)
   const row = await dbClient.get<Record<string, unknown>>(
     `SELECT t.id as token_id, t.instance_id, t.access_token, t.token_type, t.scope, t.username, t.display_name, t.color, t.app_user_id, t.is_instance_admin,
             i.instance_url, i.client_id, i.client_secret, i.oauth_state, i.registered_scope
      FROM sessions s
      JOIN tokens t ON s.token_id = t.id
      JOIN instances i ON t.instance_id = i.id
-     WHERE s.id = ? AND s.last_used_at > ?`,
-    [sessionId, now - SESSION_MAX_AGE_SECONDS]
+     WHERE s.id = ? AND s.last_used_at > ?
+       AND NOT EXISTS (SELECT 1 FROM blocked_app_users b WHERE b.username = t.username AND b.instance_url = i.instance_url)`,
+    [storedId, now - SESSION_MAX_AGE_SECONDS]
   )
 
   if (!row) return null
 
-  await dbClient.run('UPDATE sessions SET last_used_at = ? WHERE id = ? AND last_used_at < ?', [now, sessionId, now - 3600])
+  await dbClient.run('UPDATE sessions SET last_used_at = ? WHERE id = ? AND last_used_at < ?', [now, storedId, now - 3600])
 
   return {
     token: {
@@ -113,15 +147,19 @@ export async function upsertToken(
   )
   if (existing) {
     await dbClient.run(
-      'UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ?, is_instance_admin = ? WHERE id = ?',
-      [encryptedToken, tokenType, scope, displayName, role, appUserId, isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0), existing.id]
+      `UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ?,
+         is_instance_admin = ?, staff_verified_at = ?, staff_check_failures = 0, staff_check_next_at = NULL WHERE id = ?`,
+      [encryptedToken, tokenType, scope, displayName, role, appUserId, isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0), nowUnix(), existing.id]
     )
     return existing.id
   }
   const id = newId()
   await dbClient.run(
-    'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, display_name, role, app_user_id, is_instance_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [id, instanceId, encryptedToken, tokenType, scope, username, displayName, role, appUserId, isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0)]
+    `INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, display_name, role, app_user_id,
+                         is_instance_admin, staff_verified_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, instanceId, encryptedToken, tokenType, scope, username, displayName, role, appUserId,
+      isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0), nowUnix()]
   )
   return id
 }

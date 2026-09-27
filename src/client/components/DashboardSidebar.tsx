@@ -185,18 +185,24 @@ export default function DashboardSidebar({
                 style={{ position: 'fixed', top: adminFlyoutPos.top, left: adminFlyoutPos.left, maxHeight: 'calc(100vh - 16px)' }}
                 className="w-44 bg-white border border-gray-200 rounded-xl shadow-lg z-[9999] overflow-y-auto py-1"
               >
-                {appTabs.map(tab => (
-                  <button
-                    key={tab.id}
-                    onClick={() => { onSelectTab(tab.id); setAdminFlyoutOpen(false) }}
-                    className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
-                      activeTab === tab.id ? 'bg-indigo-50 text-indigo-700' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                    }`}
-                  >
-                    <span>{tab.icon}</span>
-                    <span>{tab.label}</span>
-                  </button>
-                ))}
+                {/* Child tabs (parentId) are reached through their parent's page,
+                    so they stay out of the list — but the parent still reads as
+                    active while one of them is open. */}
+                {appTabs.filter(tab => !tab.parentId).map(tab => {
+                  const active = activeTab === tab.id || appTabs.some(c => c.parentId === tab.id && c.id === activeTab)
+                  return (
+                    <button
+                      key={tab.id}
+                      onClick={() => { onSelectTab(tab.id); setAdminFlyoutOpen(false) }}
+                      className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
+                        active ? 'bg-indigo-50 text-indigo-700' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                      }`}
+                    >
+                      <span>{tab.icon}</span>
+                      <span>{tab.label}</span>
+                    </button>
+                  )
+                })}
                 <AdminLinks onClose={() => setAdminFlyoutOpen(false)} />
               </div>,
               document.body

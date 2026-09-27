@@ -34,6 +34,11 @@ describe('buildMatrixContent', () => {
     expect(html).toContain('Score: 95')
   })
 
+  it('declares no intentional mentions, so a quoted "@room" never pings the room', () => {
+    const c = buildMatrixContent(baseMsg({ reasons: ['Display name shared with another account in this scan batch ("@room") (+10)'] }))
+    expect(c['m.mentions']).toEqual({})
+  })
+
   it('HTML-escapes user-controlled strings to prevent injection', () => {
     const c = buildMatrixContent(baseMsg({
       title: 'Suspended @<img src=x> on example.social',

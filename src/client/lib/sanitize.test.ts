@@ -55,6 +55,14 @@ describe('sanitizeHtml', () => {
     }
   })
 
+  it('keeps only the class names Mastodon emits', () => {
+    const result = sanitizeHtml('<span class="h-card"><a class="u-url mention fixed inset-0 z-50" href="https://x.example">@a</a></span><p class="h-screen">x</p>')
+    expect(result).toContain('class="h-card"')
+    expect(result).toContain('class="u-url mention"')
+    expect(result).not.toMatch(/fixed|inset-0|z-50|h-screen/)
+    expect(result).toContain('<p>x</p>')
+  })
+
   it('handles empty input', () => {
     expect(sanitizeHtml('')).toBe('')
   })

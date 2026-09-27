@@ -29,7 +29,7 @@ describe('POST /auth/logout', () => {
 
     const rawDb = (await import('./db/index.js')).default
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
-    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
     expect(await env.db.getSessionById(sessionId)).toBeNull()
   })
 
@@ -47,7 +47,7 @@ describe('POST /auth/logout', () => {
 
     const rawDb = (await import('./db/index.js')).default
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
-    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
   })
 
   it('with ephemeral_token_mode=false and the token pinned for the bot scanner: preserves the token, deletes only the session', async () => {
@@ -63,7 +63,7 @@ describe('POST /auth/logout', () => {
 
     const rawDb = (await import('./db/index.js')).default
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
-    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
   })
 
   it('with ephemeral_token_mode=false and the token pinned for onboarding: preserves the token', async () => {
@@ -236,7 +236,7 @@ describe('POST /auth/logout', () => {
   })
 })
 
-describe('GET /auth/login — SSRF guards on user-supplied instance hostname', () => {
+describe('POST /auth/login — SSRF guards on user-supplied instance hostname', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   // Multi-tenant mode so arbitrary hostnames reach the SSRF guards rather than
   // being rejected first by the single-instance lock.
@@ -248,7 +248,7 @@ describe('GET /auth/login — SSRF guards on user-supplied instance hostname', (
       [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
     )
 
-    const res = await request(env.app).get('/auth/login?instance=https://internal.test')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://internal.test' })
 
     expect(res.status).toBe(400)
     expect(res.body).toEqual({ error: 'Invalid instance URL' })
@@ -273,7 +273,7 @@ describe('GET /auth/login — SSRF guards on user-supplied instance hostname', (
       }) as unknown as typeof dns.lookup,
     )
 
-    const res = await request(env.app).get('/auth/login?instance=https://rebind.test')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://rebind.test' })
 
     // The route awaits hardenedFetch with no try/catch; Express surfaces the
     // failure as a 500. The important assertion is that no credentials were
@@ -285,13 +285,56 @@ describe('GET /auth/login — SSRF guards on user-supplied instance hostname', (
   })
 })
 
-describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
+// Sign-in must not be startable from another site: a cross-site GET could
+// run the whole flow against an attacker-run Mastodon that approves
+// instantly, signing the victim into the attacker's account (login CSRF).
+describe('POST /auth/login — cross-site protection', () => {
+  const mastodon = 'read write:statuses admin:read admin:write'
+  afterEach(() => { delete process.env.INSTANCE_DOMAIN; vi.restoreAllMocks() })
+
+  async function setup() {
+    process.env.INSTANCE_DOMAIN = 'allowed.social'
+    const env = await loadApp()
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
+      .run(globalThis.crypto.randomUUID(), 'https://allowed.social', 'cid', 'csec', mastodon)
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '93.184.216.34', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const pendingCount = () => (rawDb.prepare('SELECT COUNT(*) AS n FROM pending_oauth_states').get() as { n: number }).n
+    return { env, pendingCount }
+  }
+
+  it('refuses a POST without the CSRF header and starts no flow', async () => {
+    const { env, pendingCount } = await setup()
+    const res = await request(env.app).post('/auth/login').send({ instance: 'https://allowed.social' })
+    expect(res.status).toBe(403)
+    expect(pendingCount()).toBe(0)
+  })
+
+  it('no longer starts a flow from a plain GET link', async () => {
+    const { env, pendingCount } = await setup()
+    const res = await request(env.app).get('/auth/login?instance=https://allowed.social')
+    expect(res.status).not.toBe(302)
+    expect(pendingCount()).toBe(0)
+  })
+
+  it('binds the started flow to this browser with a state cookie', async () => {
+    const { env } = await setup()
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://allowed.social' })
+    const state = new URL(res.body.url).searchParams.get('state')
+    const cookies = ([] as string[]).concat(res.headers['set-cookie'] as unknown as string[])
+    expect(cookies.some(c => c.startsWith(`oauth_state_${state}=1`))).toBe(true)
+  })
+})
+
+describe('POST /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
   afterEach(() => { delete process.env.INSTANCE_DOMAIN; vi.restoreAllMocks() })
 
   it('rejects a host other than INSTANCE_DOMAIN with instance_not_allowed', async () => {
     process.env.INSTANCE_DOMAIN = 'allowed.social'
     const env = await loadApp()
-    const res = await request(env.app).get('/auth/login?instance=https://other.social')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://other.social' })
     expect(res.status).toBe(400)
     expect(res.body).toEqual({ error: 'instance_not_allowed' })
   })
@@ -304,7 +347,7 @@ describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
       [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
     )
-    const res = await request(env.app).get('/auth/login?instance=https://allowed.social')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://allowed.social' })
     expect(res.status).toBe(400)
     expect(res.body).toEqual({ error: 'Invalid instance URL' })
   })
@@ -315,7 +358,7 @@ describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
       [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
     )
-    const res = await request(env.app).get('/auth/login?instance=allowed.social')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'allowed.social' })
     expect(res.status).toBe(400)
     expect(res.body).toEqual({ error: 'Invalid instance URL' })
   })
@@ -328,7 +371,7 @@ describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
       [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
     )
-    const res = await request(env.app).get('/auth/login?instance=http2.example.com')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'http2.example.com' })
     expect(res.status).toBe(400)
     expect(res.body).toEqual({ error: 'Invalid instance URL' })
   })
@@ -336,7 +379,7 @@ describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
   it('refuses all logins when INSTANCE_DOMAIN is unset (single-instance, unconfigured)', async () => {
     delete process.env.INSTANCE_DOMAIN
     const env = await loadApp()
-    const res = await request(env.app).get('/auth/login?instance=https://anything.social')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://anything.social' })
     expect(res.status).toBe(503)
     expect(res.body).toEqual({ error: 'instance_not_configured' })
   })
@@ -353,7 +396,7 @@ describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
       [{ address: '93.184.216.34', family: 4 }] as unknown as dns.LookupAddress,
     )
-    const res = await request(env.app).get('/auth/login?instance=https://allowed.social')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://allowed.social' })
     expect(res.status).toBe(409)
     expect(res.body).toEqual({ error: 'instance_already_configured' })
     // No new instance row was created.
@@ -366,16 +409,16 @@ describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     const env = await loadApp()
     const rawDb = (await import('./db/index.js')).default
     // The configured host is already registered with the full scope, so login skips
-    // re-registration (no network) and redirects to the instance's OAuth authorize.
-    // Reaching that redirect proves the second-instance guard did not fire.
+    // re-registration (no network) and returns the instance's OAuth authorize URL.
+    // Reaching that URL proves the second-instance guard did not fire.
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
       .run(globalThis.crypto.randomUUID(), 'https://allowed.social', 'cid', 'csec', 'read write:statuses admin:read admin:write')
     vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
       [{ address: '93.184.216.34', family: 4 }] as unknown as dns.LookupAddress,
     )
-    const res = await request(env.app).get('/auth/login?instance=https://allowed.social')
-    expect(res.status).toBe(302)
-    expect(res.headers.location).toContain('https://allowed.social/oauth/authorize')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://allowed.social' })
+    expect(res.status).toBe(200)
+    expect(res.body.url).toContain('https://allowed.social/oauth/authorize')
   })
 
   it('multi-tenant mode ignores INSTANCE_DOMAIN and allows any host', async () => {
@@ -384,7 +427,7 @@ describe('GET /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
       [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
     )
-    const res = await request(env.app).get('/auth/login?instance=https://other.social')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://other.social' })
     // Not instance_not_allowed: it passes the disabled lock and hits the SSRF guard.
     expect(res.body).toEqual({ error: 'Invalid instance URL' })
   })

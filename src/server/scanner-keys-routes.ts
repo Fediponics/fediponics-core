@@ -5,7 +5,7 @@
 // themselves live here; vendor selection and the per-vendor enabled flag are
 // staged through the main POST /config Save settings flow.
 import { Router, Request, Response } from 'express'
-import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getLatestTokenForInstance } from './db/index.js'
+import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getLatestTokenForInstance, tokenBelongsToInstance } from './db/index.js'
 import { broadcastState } from './scanner.js'
 
 const router = Router()
@@ -23,8 +23,8 @@ router.get('/token', (req: Request, res: Response) => {
 router.post('/token', (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const { token_id } = req.body as { token_id: string | null }
-  if (token_id !== null && typeof token_id !== 'string') {
-    res.status(400).json({ error: 'token_id must be a string or null' })
+  if (token_id !== null && (typeof token_id !== 'string' || !tokenBelongsToInstance(token_id, instanceId))) {
+    res.status(400).json({ error: 'token_id must be one of this instance\'s tokens, or null' })
     return
   }
   setScannerPreferredToken(instanceId, token_id)

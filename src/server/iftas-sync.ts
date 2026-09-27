@@ -13,6 +13,7 @@ import { mastodonFetch, mastodonRequest, getRateLimitForToken, RateLimitError, M
 import { notify } from './notifications/index.js'
 import { tokenHasScope } from '../shared/scope.js'
 import { broadcastConfig } from './scanner-sse.js'
+import { isBlockableDomain } from './iftas-csv.js'
 
 // Pushed over the same per-instance SSE connection the scanner already uses
 // (Dashboard.tsx and IftasDenylistsTab.tsx both listen for this _type on the
@@ -275,6 +276,10 @@ async function applyOneNewEntry(
   autoApplyByList: Map<string, boolean>,
 ): Promise<void> {
   const domain = entry.domain
+  // Rows cached before parse-time validation, or one naming this very server
+  // (or a parent of it), never reach Mastodon.
+  const ownHost = new URL(instanceUrl).hostname
+  if (!isBlockableDomain(domain) || ownHost === domain || ownHost.endsWith(`.${domain}`)) return
 
   const pending = getPendingIftasActionForDomain(instanceId, domain)
   if (pending && pending.kind === 'new') {

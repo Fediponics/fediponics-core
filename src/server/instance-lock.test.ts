@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeDomain } from './instance-lock.js'
+import { normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 
 describe('normalizeDomain', () => {
   it('returns null for null', () => expect(normalizeDomain(null)).toBeNull())
@@ -48,5 +48,23 @@ describe('normalizeDomain', () => {
   it('returns null for input that cannot be parsed as a URL', () => {
     // Spaces in hostname make new URL() throw
     expect(normalizeDomain('not a domain')).toBeNull()
+  })
+})
+
+describe('canonicalInstanceUrl', () => {
+  it.each([
+    ['mastodon.social', 'https://mastodon.social'],
+    ['https://Mastodon.Social/', 'https://mastodon.social'],
+    ['https://mastodon.social:443', 'https://mastodon.social'],
+    ['mastodon.social.', 'https://mastodon.social'],
+    ['https://mastodon.social:8443', 'https://mastodon.social:8443'],
+    ['http://localhost:3001', 'http://localhost:3001'],
+  ])('%s -> %s', (raw, expected) => {
+    expect(canonicalInstanceUrl(raw)).toBe(expected)
+  })
+
+  it.each(['https://user@mastodon.social', 'https://mastodon.social/foo', 'https://mastodon.social//',
+    'https://mastodon.social/?x=1', 'https://mastodon.social/#x', 'https://', '.'])('rejects %s', (raw) => {
+    expect(canonicalInstanceUrl(raw)).toBeNull()
   })
 })

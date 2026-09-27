@@ -120,6 +120,17 @@ describe('hardenedFetch — DNS-rebind protection at connect time', () => {
   })
 })
 
+describe('hardenedFetch — IP-literal hosts', () => {
+  // Node never calls `lookup` for an IP literal, so this is also what stops a
+  // public host redirecting to one (each redirect hop connects the same way).
+  it.each(['http://127.0.0.1:3000/', 'http://169.254.169.254/latest/meta-data', 'http://[::1]:3000/', 'http://10.0.0.1/'])(
+    'rejects %s at connect time', async (url) => {
+      const err = await hardenedFetch(url, { signal: AbortSignal.timeout(2_000) }).catch((e: unknown) => e)
+      expect(findSsrfInChain(err)).toBeInstanceOf(SsrfBlockedError)
+    },
+  )
+})
+
 describe('fetchPublicResource', () => {
   it('rejects non-http(s) schemes', async () => {
     await expect(fetchPublicResource('file:///etc/passwd'))
@@ -173,4 +184,46 @@ describe('scanner-mastodon — uses the hardened dispatcher', () => {
     expect(ssrf).toBeInstanceOf(SsrfBlockedError)
     expect(ssrf!.message).toMatch(/127\.0\.0\.1/)
   })
+})
+
+// WHATWG URL parsing canonicalises IPv6 literals — [::ffff:127.0.0.1]
+// becomes [::ffff:7f00:1] — and undici skips DNS (and so hardenedLookup)
+// for IP literals. The classifier is the only line of defence for these.
+describe('isPrivateHost — IPv6 spellings of private IPv4 after URL parsing', () => {
+  const hostOf = (url: string) => new URL(url).hostname
+
+  it.each([
+    'http://[::ffff:169.254.169.254]/',  // mapped, hex-normalised to ::ffff:a9fe:a9fe
+    'https://[::ffff:127.0.0.1]:3000/',
+    'http://[::ffff:10.0.0.1]/',
+    'http://[::127.0.0.1]/',             // IPv4-compatible
+    'http://[::ffff:0:127.0.0.1]/',      // SIIT
+    'http://[64:ff9b::169.254.169.254]/', // NAT64 well-known prefix
+    'http://[64:ff9b:1::1]/',            // local-use NAT64
+    'http://[2002:a9fe:a9fe::1]/',       // 6to4 of 169.254.169.254
+    'http://[2001:0:4136:e378::1]/',     // Teredo
+    'http://[fec0::1]/',                 // deprecated site-local
+    'http://[0:0:0:0:0:0:0:1]/',         // uncompressed loopback
+  ])('blocks %s', (url) => {
+    expect(isPrivateHost(hostOf(url))).toBe(true)
+  })
+
+  it.each([
+    'https://[::ffff:93.184.216.34]/',
+    'https://[64:ff9b::93.184.216.34]/',
+    'https://[2002:5db8:d822::1]/',       // 6to4 of 93.184.216.34
+    'https://[2606:2800:220:1:248:1893:25c8:1946]/',
+  ])('allows public %s', (url) => {
+    expect(isPrivateHost(hostOf(url))).toBe(false)
+  })
+})
+
+describe('isPrivateIp — reserved IPv4 ranges', () => {
+  it.each(['192.0.0.1', '192.0.2.1', '198.18.0.1', '198.19.255.255', '198.51.100.1', '203.0.113.1', '255.255.255.255'])(
+    'blocks %s', (ip) => { expect(isPrivateIp(ip)).toBe(true) },
+  )
+
+  it.each(['8.8.8.8', '198.20.0.1', '192.0.3.1', '203.0.114.1'])(
+    'allows %s', (ip) => { expect(isPrivateIp(ip)).toBe(false) },
+  )
 })

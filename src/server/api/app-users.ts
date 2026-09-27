@@ -1,17 +1,36 @@
 import { Router, Request, Response } from 'express'
-import db from '../db/index.js'
+import db, { isFirstAppUser, hashSessionId } from '../db/index.js'
 import { newId } from '../db/ids.js'
 import { getAppRole, requireAppAdminOrOwner } from '../auth-roles.js'
+import { getSessionIdFromRequest } from '../session-cookie.js'
 import { escapeLikePattern } from '../db/like-utils.js'
 import { nowUnix } from '../db/time.js'
 
 const router = Router()
 
+// Only an owner may act against an owner, so admins can't lock owners out.
+// Sends the 403 and returns false when refused.
+function mayActOnAppUsers(req: Request, res: Response, targetAppUserIds: (string | null)[]): boolean {
+  if (getAppRole(req.session!) === 'owner') return true
+  const ids = targetAppUserIds.filter((id): id is string => id != null)
+  const targetsOwner = ids.some(id =>
+    (db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(id) as { role: string } | undefined)?.role === 'owner')
+  if (targetsOwner) {
+    res.status(403).json({ error: 'Only an owner can do this to another owner' })
+    return false
+  }
+  return true
+}
+
+function appUserIdForToken(tokenId: string, instanceId: string): string | null {
+  const row = db.prepare('SELECT app_user_id FROM tokens WHERE id = ? AND instance_id = ?').get(tokenId, instanceId) as { app_user_id: string | null } | undefined
+  return row?.app_user_id ?? null
+}
+
 // --- App sessions (users who have signed into this app) ---
 router.get('/app/sessions', (req: Request, res: Response) => {
   if (!requireAppAdminOrOwner(req, res)) return
-  const cookieHeader = req.headers.cookie ?? ''
-  const ownSessionId = cookieHeader.split(';').map(s => s.trim()).find(s => s.startsWith('session='))?.slice(8)
+  const ownSessionId = getSessionIdFromRequest(req)
 
   const page = Math.max(0, parseInt(String(req.query.page ?? '0'), 10) || 0)
   const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit ?? '10'), 10) || 10))
@@ -74,13 +93,17 @@ router.get('/app/sessions', (req: Request, res: Response) => {
       WHERE COALESCE(t.app_user_id, 'token:' || t.id) IN (${placeholders})
       GROUP BY t.id
       ORDER BY MAX(s.last_used_at) DESC
-    `).all(ownSessionId ?? null, ...groupKeys.map(g => g.group_key)) as typeof rows
+    `).all(ownSessionId ? hashSessionId(ownSessionId) : null, ...groupKeys.map(g => g.group_key)) as typeof rows
   })()
 
   const hasOwner = !!db.prepare("SELECT 1 FROM app_user_roles WHERE role = 'owner'").get()
+  const selfAppUserId = req.session!.token.app_user_id
   res.json({
     sessions: rows.map(r => ({ ...r, is_self: !!r.is_self })),
     has_owner: hasOwner,
+    // Mirrors POST /app/claim-owner's rule so the UI never offers a claim
+    // the server will refuse.
+    can_claim_owner: !hasOwner && selfAppUserId != null && isFirstAppUser(selfAppUserId),
     total_groups,
     page,
     limit,
@@ -98,6 +121,7 @@ router.delete('/app/sessions/:tokenId', (req: Request, res: Response) => {
   }
   const token = db.prepare('SELECT id FROM tokens WHERE id = ? AND instance_id = ?').get(tokenId, self.instance.id)
   if (!token) { res.status(404).json({ error: 'Token not found' }); return }
+  if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId, self.instance.id)])) return
   db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
   res.json({ ok: true })
 })
@@ -112,6 +136,7 @@ router.delete('/app/tokens/:tokenId', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Cannot clear your own token' })
     return
   }
+  if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId, self.instance.id)])) return
   // Ownership is scoped inline via the subquery (not a separate SELECT), and
   // sessions are still deleted before the token row itself — deleting a token
   // that still has session rows referencing it violates the FK constraint.
@@ -142,6 +167,12 @@ router.post('/app/blocked', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Cannot block yourself' })
     return
   }
+  const targets = db.prepare(`
+    SELECT t.app_user_id FROM tokens t
+    JOIN instances i ON t.instance_id = i.id
+    WHERE t.username = ? AND i.instance_url = ?
+  `).all(username, instanceUrl) as { app_user_id: string | null }[]
+  if (!mayActOnAppUsers(req, res, targets.map(t => t.app_user_id))) return
   db.prepare(`
     DELETE FROM sessions WHERE token_id IN (
       SELECT t.id FROM tokens t
@@ -215,6 +246,14 @@ router.post('/app/claim-owner', (req: Request, res: Response) => {
   const ownerExists = db.prepare("SELECT 1 FROM app_user_roles WHERE role = 'owner'").get()
   if (ownerExists) {
     res.status(409).json({ error: 'An owner already exists' })
+    return
+  }
+  // Only the first person ever to use the app may claim — the same rule
+  // /auth/callback applies to automatic ownership. Otherwise an owner
+  // disconnecting their last instance (which drops their role row) would
+  // let any signed-in user take over the whole app.
+  if (!isFirstAppUser(self.token.app_user_id)) {
+    res.status(403).json({ error: 'Ownership can only be claimed by the first user of this app' })
     return
   }
   db.prepare('INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?) ON CONFLICT (app_user_id) DO UPDATE SET role = excluded.role').run(self.token.app_user_id, 'owner')

@@ -265,9 +265,9 @@ describe('POST /api/scanner/config recomputes write-intent flags on save', () =>
 })
 
 // /auth/callback auto-elevate path: when the anointed scanner user logs in
-// without write scope, the callback should bounce them through /auth/elevate
-// instead of completing into the app. This mocks Mastodon's OAuth + verify
-// endpoints via hardenedFetch so the flow stays hermetic.
+// without write scope, the callback should send them back to Mastodon to
+// consent to write scopes instead of completing into the app. This mocks
+// Mastodon's OAuth + verify endpoints via hardenedFetch so the flow stays hermetic.
 describe('GET /auth/callback — auto-elevate for anointed scanner user', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })
@@ -291,11 +291,20 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     })
   }
 
+  // Straight to the consent page for full scopes, with this browser's state cookie.
+  function expectReconsentRedirect(res: { headers: Record<string, string | string[] | undefined> }) {
+    const location = String(res.headers.location)
+    expect(location).toMatch(/^https:\/\/test\.social\/oauth\/authorize\?/)
+    expect(new URL(location).searchParams.get('scope')).toBe('read write:statuses admin:read admin:write')
+    const state = new URL(location).searchParams.get('state')
+    expect([res.headers['set-cookie'] ?? []].flat().join(';')).toContain(`oauth_state_${state}=1`)
+  }
+
   async function startOauthState(instanceId: string, requestedScope: string) {
     return env.db.createPendingOauthState(instanceId, requestedScope, null)
   }
 
-  it('redirects to /auth/elevate when scanner needs admin:write and granted scope lacks it', async () => {
+  it('sends the browser to re-consent for write scopes when scanner needs admin:write and granted scope lacks it', async () => {
     const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
     rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
@@ -306,13 +315,13 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).toMatch(/^\/auth\/elevate\?return_to=/)
+    expectReconsentRedirect(res)
   })
 
-  it('redirects to /auth/elevate when scanner needs write:statuses (onboarding posts) and granted scope lacks it', async () => {
+  it('sends the browser to re-consent for write scopes when scanner needs write:statuses (onboarding posts) and granted scope lacks it', async () => {
     const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
     rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
@@ -333,10 +342,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read admin:write', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read admin:write')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).toMatch(/^\/auth\/elevate/)
+    expectReconsentRedirect(res)
   })
 
   it('does NOT auto-elevate when both write-intent flags are false and previous token had no write scope', async () => {
@@ -352,10 +361,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).not.toMatch(/\/auth\/elevate/)
+    expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
   it('auto-elevates when previous token had write scope, even if write-intent flags are now false', async () => {
@@ -373,10 +382,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).toMatch(/^\/auth\/elevate\?return_to=/)
+    expectReconsentRedirect(res)
   })
 
   it('does NOT auto-elevate when the logging-in user is NOT the anointed scanner user', async () => {
@@ -388,10 +397,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'some-other-admin' })
     const state = await startOauthState(instanceId, 'read admin:read')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).not.toMatch(/\/auth\/elevate/)
+    expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
   it('matches the anointed handle case-insensitively', async () => {
@@ -404,8 +413,8 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
-    expect(res.headers.location).toMatch(/^\/auth\/elevate/)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+    expectReconsentRedirect(res)
   })
 
   it('does NOT auto-elevate when the scanner user already has full write scope', async () => {
@@ -417,10 +426,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read write:statuses admin:read admin:write', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read write:statuses admin:read admin:write')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).not.toMatch(/\/auth\/elevate/)
+    expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
   it('re-pins the anointed user to their new token row when the previous pin was cleared', async () => {
@@ -435,7 +444,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read write:statuses admin:read admin:write', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read write:statuses admin:read admin:write')
 
-    await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     const pin = env.db.getScannerPreferredTokenId(instanceId)
     expect(pin).not.toBeNull()
@@ -458,10 +467,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).toMatch(/^\/auth\/elevate/)
+    expectReconsentRedirect(res)
     expect(env.db.getScannerPreferredTokenId(instanceId)).not.toBeNull()
   })
 
@@ -481,7 +490,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     const res = await request(env.app)
       .get(`/auth/callback?code=fake&state=${state}`)
-      .set('Cookie', cookie)
+      .set('Cookie', `${cookie}; oauth_state_${state}=1`)
 
     expect(res.headers.location).not.toMatch(/elevation_account_mismatch/)
     expect(res.headers.location).toMatch(/\/dest$/)
@@ -497,7 +506,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     const res = await request(env.app)
       .get(`/auth/callback?code=fake&state=${state}`)
-      .set('Cookie', cookie)
+      .set('Cookie', `${cookie}; oauth_state_${state}=1`)
 
     expect(res.headers.location).not.toMatch(/elevation_account_mismatch/)
   })
@@ -512,7 +521,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     const res = await request(env.app)
       .get(`/auth/callback?code=fake&state=${state}`)
-      .set('Cookie', cookie)
+      .set('Cookie', `${cookie}; oauth_state_${state}=1`)
 
     expect(res.headers.location).toMatch(/elevation_account_mismatch/)
   })
@@ -532,7 +541,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     const res = await request(env.app)
       .get(`/auth/callback?code=fake&state=${state}`)
-      .set('Cookie', cookie)
+      .set('Cookie', `${cookie}; oauth_state_${state}=1`)
 
     expect(res.headers.location).toMatch(/elevation_account_mismatch/)
     expect(res.headers.location).not.toMatch(/insufficient_permissions/)
@@ -556,10 +565,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).not.toMatch(/\/auth\/elevate/)
+    expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
   it('does NOT auto-elevate during an elevation callback (return_to set)', async () => {
@@ -571,10 +580,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = env.db.createPendingOauthState(instanceId, 'read write:statuses admin:read admin:write', '/somewhere')
 
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
-    expect(res.headers.location).not.toMatch(/\/auth\/elevate/)
+    expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
   // Regression guard: previously a captured pre-elevation session cookie
@@ -595,15 +604,16 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     const res = await request(env.app)
       .get(`/auth/callback?code=fake&state=${state}`)
-      .set('Cookie', preElevationCookie)
+      .set('Cookie', `${preElevationCookie}; oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
     expect(res.headers.location).toMatch(/\/dest$/)
 
     const setCookie = res.headers['set-cookie'] as unknown as string[] | string
-    const cookieStr = Array.isArray(setCookie) ? setCookie.join(';') : setCookie
-    expect(cookieStr).toMatch(/^session=/)
-    expect(cookieStr).not.toContain(preElevationSessionId)
+    const cookies = Array.isArray(setCookie) ? setCookie : [setCookie]
+    const sessionCookie = cookies.find(c => c.startsWith('session='))
+    expect(sessionCookie).toBeDefined()
+    expect(sessionCookie).not.toContain(preElevationSessionId)
 
     expect(await env.db.getSessionById(preElevationSessionId)).toBeNull()
   })
@@ -620,7 +630,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     const res = await request(env.app)
       .get(`/auth/callback?code=fake&state=${state}`)
-      .set('Cookie', existingCookie)
+      .set('Cookie', `${existingCookie}; oauth_state_${state}=1`)
 
     expect(res.status).toBe(302)
     expect(await env.db.getSessionById(existingSessionId)).not.toBeNull()

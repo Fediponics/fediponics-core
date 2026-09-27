@@ -192,14 +192,25 @@ describe('AppUsersTab — role management', () => {
 })
 
 describe('AppUsersTab — no owner banner', () => {
-  it('shows a claim-ownership banner when there is no owner', async () => {
+  it('offers to claim ownership when there is no owner and the server allows it', async () => {
     const fetchMock = defaultFetch({
-      'GET /api/app/sessions?page=0&limit=10': () => sessionsResponse([], { has_owner: false }),
+      'GET /api/app/sessions?page=0&limit=10': () => sessionsResponse([], { has_owner: false, can_claim_owner: true }),
       'POST /api/app/claim-owner': () => jsonResponse({}),
     })
     vi.stubGlobal('fetch', fetchMock)
     render(<AppUsersTab myAppRole="user" />)
     expect(await screen.findByText(/No owner has been assigned/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Claim ownership' })).toBeInTheDocument()
+  })
+
+  it('hides the claim button when this user is not the first user of the app', async () => {
+    const fetchMock = defaultFetch({
+      'GET /api/app/sessions?page=0&limit=10': () => sessionsResponse([], { has_owner: false, can_claim_owner: false }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<AppUsersTab myAppRole="admin" />)
+    expect(await screen.findByText(/Only the first user of this app can claim ownership/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Claim ownership' })).not.toBeInTheDocument()
   })
 })
 

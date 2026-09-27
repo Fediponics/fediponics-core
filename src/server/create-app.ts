@@ -4,6 +4,7 @@ import path from 'path'
 import helmet from 'helmet'
 import { rateLimit } from 'express-rate-limit'
 import { createAuthRouter, getSessionIdFromRequest, type AuthHooks } from './auth.js'
+import { upgradeLegacySessionCookie } from './session-cookie.js'
 import mastodonProxyRouter from './api/mastodon-proxy.js'
 import appUsersRouter from './api/app-users.js'
 import { createAppAdminRouter } from './api/app-admin.js'
@@ -34,6 +35,7 @@ import type { ActiveSession } from './db/index.js'
 import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGloballyDisabled } from './scanner.js'
 import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
 import { startIftasTick } from './iftas-tick.js'
+import { startStaffReverifyTick } from './staff-reverify.js'
 import { notify } from './notifications/index.js'
 import { initEncryption } from './encryption.js'
 import { loadDisposableDomains, loadDisposableAltDomains } from './scanner-constants.js'
@@ -86,6 +88,7 @@ export interface CoreAppHooks {
   validateSignup?: AuthHooks['validateSignup']
   onDeleteInstance?: AuthHooks['onDeleteInstance']
   onInstanceDeleted?: AuthHooks['onInstanceDeleted']
+  onNewInstanceLinked?: AuthHooks['onNewInstanceLinked']
   // SaaS mode: allow any Mastodon instance to sign in. Omitted = locked
   // to process.env.INSTANCE_DOMAIN.
   multiTenant?: AuthHooks['multiTenant']
@@ -137,6 +140,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
     next()
   })
+  app.use(upgradeLegacySessionCookie)
 
   // Webhook receiver, mounted before json() and CSRF middleware; uses raw
   // body for HMAC verification. A single Mastodon-side subscription (one
@@ -178,8 +182,9 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       res.status(404).end()
       // Recorded for any known instance, even rejected — the only place
       // an admin sees Mastodon called at all, since a mismatch gets the
-      // same 404 Mastodon treats as "delivered, don't retry."
-      if (instance) {
+      // same 404 Mastodon treats as "delivered, don't retry." UUID only:
+      // guessable legacy ids would let anyone flush the capped log.
+      if (instance && instance.id === req.params.instanceId) {
         await recordWebhookDelivery(instance.id, {
           event: null,
           username: null,
@@ -322,6 +327,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use('/auth/login', authLimiter)
   app.use('/auth/callback', authLimiter)
   app.use('/auth/switch', authLimiter)
+  app.use('/auth/link', authLimiter)
   app.use('/auth/signup-mode', signupModeLimiter)
 
   for (const m of hooks.preAuthMounts ?? []) app.use(m.path, m.handler)
@@ -375,6 +381,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     validateSignup: hooks.validateSignup,
     onDeleteInstance: hooks.onDeleteInstance,
     onInstanceDeleted: hooks.onInstanceDeleted,
+    onNewInstanceLinked: hooks.onNewInstanceLinked,
     multiTenant: hooks.multiTenant,
   }))
   for (const r of hooks.authRouters ?? []) app.use('/auth', r)
@@ -522,7 +529,7 @@ export function reconcileSingleInstance(multiTenant: boolean): void {
 // Initialise encryption, run at-rest migration, start listening, boot
 // per-instance scanners, wire graceful shutdown. Shared by OSS and SaaS.
 export async function startServer(app: express.Express, options: StartServerOptions = {}): Promise<void> {
-  const PORT = process.env.PORT ?? 3000
+  const PORT = process.env.PORT ?? 3100
 
   await initializeEncryptionAtBoot(options.resolveEncryptionKey)
   migrateEncryptAtRest()
@@ -538,6 +545,7 @@ export async function startServer(app: express.Express, options: StartServerOpti
     }
     startOnboardingTick()
     startIftasTick()
+    startStaffReverifyTick()
     // Tells PM2 (wait_ready: true) the process is actually listening, so it
     // doesn't tear down the previous instance until this one is up.
     process.send?.('ready')

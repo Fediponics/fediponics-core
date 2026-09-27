@@ -259,6 +259,20 @@ describe('POST /webhooks/:instanceId', () => {
       expect(await env.db.listWebhookDeliveries('999999')).toEqual([])
     })
 
+    it('does not record rejected deliveries addressed by a guessable legacy numeric id', async () => {
+      env.db.default.prepare('INSERT INTO instance_legacy_ids (old_id, new_id) VALUES (?, ?)').run(7, instanceId)
+      const junk = Buffer.from(JSON.stringify({ event: 'account.created' }))
+      for (let i = 0; i < 3; i++) {
+        await request(env.app).post('/webhooks/7').set('x-hub-signature', 'sha256=deadbeef').type('application/octet-stream').send(junk)
+      }
+      expect(await env.db.listWebhookDeliveries(instanceId)).toEqual([])
+
+      // A genuine, correctly signed delivery by legacy id is still recorded.
+      const body = Buffer.from(JSON.stringify({ event: 'account.updated' }))
+      await request(env.app).post('/webhooks/7').set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
+      expect((await env.db.listWebhookDeliveries(instanceId)).map(r => r.outcome)).toEqual(['ignored_event'])
+    })
+
     it('records outcome missing_signature (not bad_signature) when no x-hub-signature header is sent', async () => {
       const body = Buffer.from(JSON.stringify({ event: 'account.created' }))
       await request(env.app).post(`/webhooks/${instanceId}`).type('application/octet-stream').send(body)
@@ -364,6 +378,7 @@ describe('POST /webhooks/:instanceId', () => {
       await env.db.setOnboardingEnabled(instanceId, true)
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: false,
+          externalScanApiEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify(fullPayload()))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -377,6 +392,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('does not trigger a scan when the caller\'s plan does not include webhook-driven scanning', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: true, onboardingEnabled: true,
+          externalScanApiEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -389,6 +405,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('still triggers a scan when webhookScanningEnabled is true', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
+          externalScanApiEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)

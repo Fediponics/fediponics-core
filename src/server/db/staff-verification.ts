@@ -1,0 +1,65 @@
+import { dbClient } from './client.js'
+import { decrypt } from '../encryption.js'
+import { nowUnix } from './time.js'
+import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
+
+export interface TokenDueForStaffReverify {
+  id: string
+  access_token: string
+  // Ciphertext as read. A re-sign-in rewrites it (random IV), so writes below
+  // only apply if the row still holds this token.
+  stored_token: string
+  username: string | null
+  instance_url: string
+}
+
+// Tokens with a live session, unverified since `verifiedBefore` and not backing
+// off; oldest first so a capped batch always progresses.
+export async function getTokensDueForStaffReverify(verifiedBefore: number, limit: number): Promise<TokenDueForStaffReverify[]> {
+  const now = nowUnix()
+  const rows = await dbClient.all<{ id: string; access_token: string; username: string | null; instance_url: string }>(
+    `SELECT t.id, t.access_token, t.username, i.instance_url
+     FROM tokens t
+     JOIN instances i ON i.id = t.instance_id
+     WHERE (t.staff_verified_at IS NULL OR t.staff_verified_at < ?)
+       AND (t.staff_check_next_at IS NULL OR t.staff_check_next_at <= ?)
+       AND EXISTS (SELECT 1 FROM sessions s WHERE s.token_id = t.id AND s.last_used_at > ?)
+     ORDER BY COALESCE(t.staff_verified_at, 0) ASC
+     LIMIT ?`,
+    [verifiedBefore, now, now - SESSION_MAX_AGE_SECONDS, limit]
+  )
+  return rows.map(r => ({ ...r, stored_token: r.access_token, access_token: decrypt(r.access_token) }))
+}
+
+// Also refreshes role fields, picking up admin/moderator changes.
+export async function markTokenStaffVerified(token: TokenDueForStaffReverify, roleName: string | null, isInstanceAdmin: boolean): Promise<void> {
+  await dbClient.run(
+    `UPDATE tokens SET staff_verified_at = ?, role = ?, is_instance_admin = ?, staff_check_failures = 0, staff_check_next_at = NULL
+     WHERE id = ? AND access_token = ?`,
+    [nowUnix(), roleName, isInstanceAdmin ? 1 : 0, token.id, token.stored_token]
+  )
+}
+
+// Schedules the next attempt; returns the consecutive-failure count.
+export async function recordStaffCheckFailure(token: TokenDueForStaffReverify, backoffSeconds: (failures: number) => number): Promise<number> {
+  const row = await dbClient.get<{ staff_check_failures: number }>(
+    'SELECT staff_check_failures FROM tokens WHERE id = ? AND access_token = ?', [token.id, token.stored_token]
+  )
+  if (!row) return 0
+  const failures = row.staff_check_failures + 1
+  await dbClient.run(
+    'UPDATE tokens SET staff_check_failures = ?, staff_check_next_at = ? WHERE id = ? AND access_token = ?',
+    [failures, nowUnix() + backoffSeconds(failures), token.id, token.stored_token]
+  )
+  return failures
+}
+
+// Keeps the token: features may pin it, and Mastodon enforces its permissions anyway.
+// Returns how many sessions ended (0 if the token changed since it was read).
+export async function endSessionsForToken(token: TokenDueForStaffReverify): Promise<number> {
+  const result = await dbClient.run(
+    'DELETE FROM sessions WHERE token_id = ? AND EXISTS (SELECT 1 FROM tokens WHERE id = ? AND access_token = ?)',
+    [token.id, token.id, token.stored_token]
+  )
+  return result.changes
+}

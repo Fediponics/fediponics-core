@@ -9,6 +9,17 @@ const MASTODON_CONFIG = {
   ALLOWED_ATTR: ['href', 'rel', 'target', 'class', 'src', 'alt'],
 }
 
+// Only the class names Mastodon itself emits. Arbitrary ones would reach our
+// Tailwind styles, e.g. "fixed inset-0 z-50" to overlay the dashboard.
+const ALLOWED_CLASSES = new Set(['h-card', 'u-url', 'mention', 'hashtag', 'invisible', 'ellipsis', 'quote-inline', 'emoji'])
+
+DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
+  if (data.attrName !== 'class') return
+  const kept = data.attrValue.split(/\s+/).filter(c => ALLOWED_CLASSES.has(c))
+  if (kept.length === 0) data.keepAttr = false
+  else data.attrValue = kept.join(' ')
+})
+
 export function sanitizeHtml(html: string): string {
   if (!DOMPurify.isSupported) throw new Error('[sanitizeHtml] DOMPurify requires a DOM environment — do not call this outside a browser context')
   return DOMPurify.sanitize(html, MASTODON_CONFIG) as unknown as string

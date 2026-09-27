@@ -718,6 +718,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
 
   const ungated = () => env.setEntitlementsHook(() => ({
     scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
+      externalScanApiEnabled: true,
   }))
 
   it('drops a custom list field when the caller\'s plan does not include custom lists', async () => {
@@ -755,6 +756,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves misc_signals.mxCustomProviders normally when the caller\'s plan includes custom lists', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
+        externalScanApiEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -929,6 +931,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves a caller-added commercial keyword list (and a custom word override) normally when entitled', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
+        externalScanApiEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -1248,6 +1251,17 @@ describe('Token management routes', () => {
       .set('Cookie', cookie).set('x-requested-with', 'test')
       .send({ token_id: null })
     expect(res.status).toBe(200)
+    expect(env.db.getScannerPreferredTokenId(instanceId)).toBeNull()
+  })
+
+  it('POST /token refuses a token belonging to another instance', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const other = await env.seedSession({ instanceUrl: 'https://other.social' })
+    const res = await request(env.app)
+      .post('/api/scanner/token')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ token_id: other.tokenId })
+    expect(res.status).toBe(400)
     expect(env.db.getScannerPreferredTokenId(instanceId)).toBeNull()
   })
 

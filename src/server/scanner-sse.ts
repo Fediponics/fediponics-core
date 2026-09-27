@@ -17,6 +17,23 @@ export function registerSseClient(instanceId: string, res: Response, tokenId: st
   }
 }
 
+export const SSE_HEARTBEAT_MS = 25_000
+
+// Keepalive that also ends the stream once its session is gone; returns a stop function.
+export function startSseHeartbeat(res: Response, stillAllowed: () => Promise<boolean>, intervalMs = SSE_HEARTBEAT_MS): () => void {
+  const timer = setInterval(async () => {
+    try {
+      if (!(await stillAllowed())) {
+        clearInterval(timer)
+        res.end()
+        return
+      }
+      res.write(': keepalive\n\n')
+    } catch { /* client already disconnected */ }
+  }, intervalMs)
+  return () => clearInterval(timer)
+}
+
 // Broadcasts `payload` to every client for instanceId. `enrichForClient`,
 // if given, runs once per client with that client's own token id, merging
 // the result onto `payload` — for fields that depend on which token the

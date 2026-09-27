@@ -138,8 +138,25 @@ describe('buildSlackPayload', () => {
 })
 
 describe('buildZulipPayload', () => {
-  it('produces an identical payload to buildSlackPayload (Zulip accepts Slack-compat webhooks)', () => {
+  it('produces an identical payload to buildSlackPayload for ordinary content (Zulip accepts Slack-compat webhooks)', () => {
     const msg = makeMsg()
     expect(buildZulipPayload(msg)).toEqual(buildSlackPayload(msg))
+  })
+
+  it('defangs Zulip wildcard mentions and markdown links in every text field', () => {
+    const hostile = '@**all** see [here](https://evil.example)'
+    const msg = makeMsg({
+      title: hostile, summary: hostile, reasons: [hostile], scoreLine: hostile,
+      thresholdLine: hostile, beforeStateLine: hostile, sourceLine: hostile,
+    })
+    const json = JSON.stringify(buildZulipPayload(msg))
+    expect(json).not.toContain('**')
+    expect(json).not.toContain('[here]')
+  })
+
+  it('keeps the link this app built intact', () => {
+    const msg = makeMsg({ link: 'https://app.example/host/accounts/1' })
+    const attachment = (buildZulipPayload(msg).attachments as { title_link?: string }[])[0]
+    expect(attachment.title_link).toBe('https://app.example/host/accounts/1')
   })
 })

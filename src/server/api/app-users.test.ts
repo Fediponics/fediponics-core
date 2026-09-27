@@ -457,3 +457,67 @@ describe('GET/DELETE /api/app/blocked', () => {
     expect(res.body.ok).toBe(true)
   })
 })
+
+describe('owners are protected from admins', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  // Same instance: these routes are instance-scoped.
+  async function seedAdminAndOwner() {
+    const admin = await seedAdminSession(env)
+    const instanceUrl = (env.rawDb.prepare('SELECT i.instance_url FROM instances i JOIN tokens t ON t.instance_id = i.id WHERE t.id = ?').get(admin.tokenId) as { instance_url: string }).instance_url
+    const ownerAppUserId = env.db.newId()
+    env.rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(ownerAppUserId)
+    env.rawDb.prepare('INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?)').run(ownerAppUserId, 'owner')
+    const ownerTokenId = env.db.newId()
+    const instanceId = (env.rawDb.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(admin.tokenId) as { instance_id: string }).instance_id
+    env.rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, app_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(ownerTokenId, instanceId, 'owner-token', 'Bearer', 'admin:read', 'theowner', ownerAppUserId)
+    await env.db.createSession(ownerTokenId)
+    return { admin, ownerTokenId, instanceUrl }
+  }
+
+  const ownerSessions = (tokenId: string) =>
+    (env.rawDb.prepare('SELECT COUNT(*) AS n FROM sessions WHERE token_id = ?').get(tokenId) as { n: number }).n
+
+  it('an admin cannot block the owner', async () => {
+    const { admin, ownerTokenId } = await seedAdminAndOwner()
+    const res = await request(env.app).post('/api/app/blocked').set('Cookie', admin.cookie).set('x-requested-with', 'test').send({ username: 'theowner' })
+    expect(res.status).toBe(403)
+    expect(ownerSessions(ownerTokenId)).toBe(1)
+    expect(env.rawDb.prepare("SELECT 1 FROM blocked_app_users WHERE username = 'theowner'").get()).toBeUndefined()
+  })
+
+  it("an admin cannot revoke the owner's sessions", async () => {
+    const { admin, ownerTokenId } = await seedAdminAndOwner()
+    const res = await request(env.app).delete(`/api/app/sessions/${ownerTokenId}`).set('Cookie', admin.cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(403)
+    expect(ownerSessions(ownerTokenId)).toBe(1)
+  })
+
+  it("an admin cannot clear the owner's token", async () => {
+    const { admin, ownerTokenId } = await seedAdminAndOwner()
+    const res = await request(env.app).delete(`/api/app/tokens/${ownerTokenId}`).set('Cookie', admin.cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(403)
+    expect(env.rawDb.prepare('SELECT 1 FROM tokens WHERE id = ?').get(ownerTokenId)).toBeDefined()
+  })
+
+  it('an admin can still act on ordinary users', async () => {
+    const admin = await seedAdminSession(env)
+    const instanceId = (env.rawDb.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(admin.tokenId) as { instance_id: string }).instance_id
+    const userTokenId = env.db.newId()
+    env.rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(userTokenId, instanceId, 'user-token', 'Bearer', 'admin:read', 'someuser')
+    const res = await request(env.app).delete(`/api/app/tokens/${userTokenId}`).set('Cookie', admin.cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(200)
+  })
+
+  it('an owner can act on another owner', async () => {
+    const { admin, ownerTokenId } = await seedAdminAndOwner()
+    env.rawDb.prepare("UPDATE app_user_roles SET role = 'owner' WHERE app_user_id = ?").run(admin.appUserId)
+    const res = await request(env.app).delete(`/api/app/sessions/${ownerTokenId}`).set('Cookie', admin.cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(200)
+    expect(ownerSessions(ownerTokenId)).toBe(0)
+  })
+})
+

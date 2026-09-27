@@ -45,5 +45,8 @@ export function buildMatrixContent(msg: RenderedMessage): Record<string, unknown
     body: lines.join('\n'),
     format: 'org.matrix.custom.html',
     formatted_body: html.join('\n'),
+    // Intentional mentions: nobody. Reasons can quote a display name such as
+    // "@room", which clients would otherwise treat as a room-wide ping.
+    'm.mentions': {},
   }
 }
