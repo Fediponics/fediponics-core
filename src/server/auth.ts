@@ -33,10 +33,10 @@ export { getSessionIdFromRequest }
 export function createAuthRouter(hooks: AuthHooks = {}): Router {
   const router = Router()
   
-  const SERVER_PORT = process.env.PORT ?? '3000'
+  const SERVER_PORT = process.env.PORT ?? '3100'
   const APP_URL = process.env.APP_URL
   const REDIRECT_URI = APP_URL ? `${APP_URL}/auth/callback` : `http://localhost:${SERVER_PORT}/auth/callback`
-  const FRONTEND_URL = APP_URL ?? `http://localhost:${process.env.VITE_PORT ?? '5173'}`
+  const FRONTEND_URL = APP_URL ?? `http://localhost:${process.env.VITE_PORT ?? '5180'}`
   // New signups get READ_SCOPES only; write needs an explicit /auth/elevate.
   // The app registers with the union (FULL_SCOPES) so Mastodon allows
   // either subset without re-registration.

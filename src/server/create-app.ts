@@ -529,7 +529,7 @@ export function reconcileSingleInstance(multiTenant: boolean): void {
 // Initialise encryption, run at-rest migration, start listening, boot
 // per-instance scanners, wire graceful shutdown. Shared by OSS and SaaS.
 export async function startServer(app: express.Express, options: StartServerOptions = {}): Promise<void> {
-  const PORT = process.env.PORT ?? 3000
+  const PORT = process.env.PORT ?? 3100
 
   await initializeEncryptionAtBoot(options.resolveEncryptionKey)
   migrateEncryptAtRest()

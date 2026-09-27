@@ -30,11 +30,11 @@ core.
 pnpm install
 export FEDIPONICS_ENCRYPTION_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")
 export INSTANCE_DOMAIN=mastodon.example.com   # the single instance this app manages
-pnpm dev         # Vite dev server (5173) + Express API (3000)
+pnpm dev         # Vite dev server (5180) + Express API (3100)
 ```
 
-Open http://localhost:5173 and sign in with a Mastodon admin account. The OAuth
-redirect URI defaults to `http://localhost:3000/auth/callback`.
+Open http://localhost:5180 and sign in with a Mastodon admin account. The OAuth
+redirect URI defaults to `http://localhost:3100/auth/callback`.
 
 This build is locked to a single instance: set `INSTANCE_DOMAIN` to your Mastodon
 host (bare hostname, e.g. `mastodon.example.com`). Only that instance's admins and
@@ -47,7 +47,7 @@ pnpm test        # run the test suite (vitest)
 pnpm typecheck   # type-check server + client without emitting
 pnpm lint
 pnpm build       # build the client (dist/client) + server (dist/server)
-pnpm start       # run the production build (serves the SPA + API on :3000)
+pnpm start       # run the production build (serves the SPA + API on :3100)
 ```
 
 The test suite spins up an in-process Express app from the core routers and runs

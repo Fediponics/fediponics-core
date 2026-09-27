@@ -56,7 +56,7 @@ app.post('/api/v1/apps', (_req: Request, res: Response) => {
 })
 
 // GET /oauth/authorize — auto-approve; redirect back with code immediately.
-// The app registers with redirect_uri=http://localhost:3000/auth/callback, so
+// The app registers with redirect_uri=<its own origin>/auth/callback, so
 // the mock sends the browser straight there without any consent UI.
 app.get('/oauth/authorize', (req: Request, res: Response) => {
   const { redirect_uri, state } = req.query as Record<string, string>
