@@ -474,6 +474,20 @@ describe('final error handler', () => {
     // The error message is escaped into the dev-mode stack trace, not left as raw HTML.
     expect(res.text).toContain('kaboom')
   })
+
+  it("allows the 500 page's inline style by hash, without 'unsafe-inline'", async () => {
+    const boom = () => { throw new Error('kaboom') }
+    const env = await loadApp({ preAuthMounts: [{ path: '/boom', handler: boom }] })
+
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await request(env.app).get('/boom')
+    consoleSpy.mockRestore()
+
+    const css = /<style>([\s\S]*?)<\/style>/.exec(res.text)![1]
+    const hash = crypto.createHash('sha256').update(css).digest('base64')
+    const styleSrc = /style-src ([^;]*)/.exec(res.headers['content-security-policy'])![1]
+    expect(styleSrc).toBe(`'self' 'sha256-${hash}'`)
+  })
 })
 
 describe('reconcileSingleInstance', () => {

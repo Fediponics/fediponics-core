@@ -107,6 +107,21 @@ function escapeHtml(str: string): string {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
+// The 500 page's inline CSS, allowed by hash since style-src forbids 'unsafe-inline'.
+const ERROR_PAGE_CSS = `
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 48px; max-width: 480px; width: 100%; text-align: center; }
+    h1 { font-size: 64px; font-weight: 700; color: #6366f1; margin-bottom: 8px; }
+    h2 { font-size: 20px; font-weight: 600; margin-bottom: 12px; }
+    p { color: #94a3b8; line-height: 1.6; margin-bottom: 24px; }
+    a { display: inline-block; background: #6366f1; color: #fff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; }
+    a:hover { background: #4f46e5; }
+    .meta { font-size: 12px; color: #475569; margin-top: 16px; margin-bottom: 0; }
+    pre { text-align: left; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 16px; font-size: 12px; color: #94a3b8; overflow: auto; margin-top: 24px; white-space: pre-wrap; word-break: break-all; }
+  `
+const ERROR_PAGE_CSS_HASH = `'sha256-${crypto.createHash('sha256').update(ERROR_PAGE_CSS).digest('base64')}'`
+
 // Not a real secret — used so the webhook signature check below always
 // performs a genuine HMAC computation even with no per-instance secret.
 const WEBHOOK_DUMMY_HMAC_KEY = crypto.randomBytes(32).toString('hex')
@@ -133,7 +148,11 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   const trustProxyDefault = process.env.NODE_ENV === 'production' ? '1' : 'false'
   const trustProxy = process.env.TRUST_PROXY ?? trustProxyDefault
   if (trustProxy !== 'false') app.set('trust proxy', isNaN(Number(trustProxy)) ? trustProxy : Number(trustProxy))
-  app.use(helmet({ contentSecurityPolicy: { directives: { ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'img-src': ["'self'", 'data:', 'https:'] } } }))
+  app.use(helmet({ contentSecurityPolicy: { directives: {
+    ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+    'img-src': ["'self'", 'data:', 'https:'],
+    'style-src': ["'self'", ERROR_PAGE_CSS_HASH],
+  } } }))
   // Helmet doesn't ship a Permissions-Policy default (removed upstream for
   // lack of a stable standard) — none of these browser features are used.
   app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -446,18 +465,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Server Error — Fediponics</title>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 48px; max-width: 480px; width: 100%; text-align: center; }
-    h1 { font-size: 64px; font-weight: 700; color: #6366f1; margin-bottom: 8px; }
-    h2 { font-size: 20px; font-weight: 600; margin-bottom: 12px; }
-    p { color: #94a3b8; line-height: 1.6; margin-bottom: 24px; }
-    a { display: inline-block; background: #6366f1; color: #fff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; }
-    a:hover { background: #4f46e5; }
-    .meta { font-size: 12px; color: #475569; margin-top: 16px; margin-bottom: 0; }
-    pre { text-align: left; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 16px; font-size: 12px; color: #94a3b8; overflow: auto; margin-top: 24px; white-space: pre-wrap; word-break: break-all; }
-  </style>
+  <style>${ERROR_PAGE_CSS}</style>
 </head>
 <body>
   <div class="card">
