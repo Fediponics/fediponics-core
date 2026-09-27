@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { useAuthState } from './useAuthState.ts'
+import { useAuthState, AUTH_REFRESH_EVENT } from './useAuthState.ts'
 import type { AuthStatus } from '../auth-types.ts'
 
 beforeEach(() => {
@@ -64,5 +64,46 @@ describe('useAuthState', () => {
 
     expect(result.current.auth).toEqual({ authenticated: true, username: 'dave' })
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-fetches when something announces the auth state changed', async () => {
+    mockAuthResponse({ authenticated: true, username: 'eve' })
+    const { result } = renderHook(() => useAuthState())
+    await waitFor(() => expect(result.current.auth).not.toBeNull())
+
+    mockAuthResponse({ authenticated: true, username: 'eve', entitlements: { scannerStats: true } as never })
+    act(() => { window.dispatchEvent(new Event(AUTH_REFRESH_EVENT)) })
+
+    await waitFor(() => expect(result.current.auth?.entitlements).toEqual({ scannerStats: true }))
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-fetches when the tab becomes visible again, but not when it is hidden', async () => {
+    mockAuthResponse({ authenticated: true })
+    const { result } = renderHook(() => useAuthState())
+    await waitFor(() => expect(result.current.auth).not.toBeNull())
+
+    const setVisibility = (state: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    setVisibility('hidden')
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    mockAuthResponse({ authenticated: true, username: 'back' })
+    act(() => setVisibility('visible'))
+    await waitFor(() => expect(result.current.auth?.username).toBe('back'))
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the current state when a background refresh fails', async () => {
+    mockAuthResponse({ authenticated: true, username: 'frank' })
+    const { result } = renderHook(() => useAuthState())
+    await waitFor(() => expect(result.current.auth).not.toBeNull())
+
+    ;(fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('offline'))
+    act(() => { window.dispatchEvent(new Event(AUTH_REFRESH_EVENT)) })
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(result.current.auth?.username).toBe('frank')
   })
 })

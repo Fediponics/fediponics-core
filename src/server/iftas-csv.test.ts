@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseIftasCsv } from './iftas-csv.js'
+import { parseIftasCsv, isBlockableDomain } from './iftas-csv.js'
 
 describe('parseIftasCsv', () => {
   it('parses the real IFTAS export shape and skips the header', () => {
@@ -46,5 +46,20 @@ describe('parseIftasCsv', () => {
     const rows = parseIftasCsv(',suspend,FALSE,FALSE,,FALSE\na.example,suspend,FALSE,FALSE,,FALSE')
     expect(rows).toHaveLength(1)
     expect(rows[0].domain).toBe('a.example')
+  })
+})
+
+describe('isBlockableDomain / unblockable rows', () => {
+  it.each(['spam.example', 'mstdn.gunma.jp', 'xn--r8jz45g.jp', '例え.jp', 'a-b.c-d.example'])('accepts %s', (d) => {
+    expect(isBlockableDomain(d)).toBe(true)
+  })
+
+  it.each(['com', 'social', '*', '*.example.com', 'example.*', '1.2.3.4', 'a.com/path', 'a.com:443', 'a..com', 'a.com.', '-a.com', 'ex%41mple.com', 'user@a.com', '', 'c\tom.example', 'a.b\ncom'])(
+    'rejects %s', (d) => { expect(isBlockableDomain(d)).toBe(false) },
+  )
+
+  it('drops unblockable rows while parsing', () => {
+    const rows = parseIftasCsv('#domain,#severity\ncom,suspend\n*.social,suspend\nspam.example,suspend\n')
+    expect(rows.map((r) => r.domain)).toEqual(['spam.example'])
   })
 })

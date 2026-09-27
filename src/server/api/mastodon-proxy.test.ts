@@ -154,6 +154,43 @@ describe('safeId — path traversal guard', () => {
     expect(res.status).toBe(502)
     expect(res.body.error).toBe('Invalid ID')
   })
+
+  // A raw client (e.g. curl --path-as-is) can deliver a bare dot segment as
+  // the id; supertest would normalise it away, so send it over plain http.
+  it.each(['..', '.'])('rejects a raw "%s" path segment without calling Mastodon', async (id) => {
+    mockInstanceFetch.mockClear()
+    const http = await import('node:http')
+    const server = app.listen(0)
+    try {
+      const { port } = server.address() as { port: number }
+      const body = await new Promise<string>((resolve, reject) => {
+        http.get({ port, path: `/api/statuses/${id}`, headers: { Cookie: cookie } }, r => {
+          let data = ''
+          r.on('data', c => { data += c })
+          r.on('end', () => resolve(data))
+        }).on('error', reject)
+      })
+      expect(JSON.parse(body).error).toBe('Invalid ID')
+      expect(mockInstanceFetch).not.toHaveBeenCalled()
+    } finally {
+      server.close()
+    }
+  })
+
+  it.each(['1%2E%2E', '12%3F', 'abc%23', 'a.b'])('rejects %s without calling Mastodon', async (id) => {
+    mockInstanceFetch.mockClear()
+    const res = await request(app).get(`/api/statuses/${id}`).set('Cookie', cookie)
+    expect(res.body.error).toBe('Invalid ID')
+    expect(mockInstanceFetch).not.toHaveBeenCalled()
+  })
+
+  it('accepts numeric Mastodon ids and alphanumeric fork ids', async () => {
+    mockInstanceFetch.mockResolvedValue({ status: 200, ok: true, headers: { get: () => null }, json: async () => ({}) })
+    for (const id of ['109876543210987654', 'AbC123xyz']) {
+      const res = await request(app).get(`/api/statuses/${id}`).set('Cookie', cookie)
+      expect(res.status, id).toBe(200)
+    }
+  })
 })
 
 describe('generic upstream failure', () => {
@@ -307,6 +344,62 @@ describe('approve/reject/unsuspend/unsilence — scanner action recording', () =
     expect(row.action).toBe(dbAction)
     expect(row.source).toBe('admin')
     expect(row.username).toBe('target-user')
+  })
+})
+
+describe('recorded username comes from Mastodon, not the request body', () => {
+  function respond(body: unknown, status = 200) {
+    return { status, ok: status < 400, json: async () => body, text: async () => JSON.stringify(body), headers: { get: () => null } }
+  }
+
+  // GET = the lookup; the mutation answers with `mutationBody`.
+  function scriptAccount(realUsername: string, mutationBody: unknown = {}) {
+    mockInstanceFetch.mockImplementation(async (_url: string, init?: { method?: string }) =>
+      (init?.method ?? 'GET') === 'GET' ? respond({ id: '90', username: realUsername }) : respond(mutationBody))
+  }
+
+  const recorded = (accountId: string) =>
+    (rawDb.prepare('SELECT username FROM scanner_actions WHERE account_id = ? ORDER BY id DESC LIMIT 1').get(accountId) as { username: string | null }).username
+
+  it('ignores a forged username on an account action', async () => {
+    scriptAccount('actual-target')
+    await request(app).post('/api/admin/accounts/90/action')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ type: 'suspend', username: 'someone-else' })
+    expect(recorded('90')).toBe('actual-target')
+    // and the body field is not forwarded to Mastodon either
+    const post = mockInstanceFetch.mock.calls.find(([, init]) => init?.method === 'POST')!
+    expect(JSON.parse(post[1].body)).toEqual({ type: 'suspend' })
+  })
+
+  it.each(['approve', 'reject', 'unsuspend', 'unsilence'] as const)('ignores a forged username on %s', async (route) => {
+    scriptAccount('actual-target', { id: '90', username: 'actual-target' })
+    await request(app).post(`/api/admin/accounts/90/${route}`)
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ username: 'someone-else' })
+    expect(recorded('90')).toBe('actual-target')
+  })
+
+  it('still names a rejected account, whose username Mastodon clears in the response', async () => {
+    scriptAccount('actual-target', { id: '91', username: '' })
+    await request(app).post('/api/admin/accounts/91/reject').set('Cookie', cookie).set('x-requested-with', 'test').send({})
+    expect(recorded('91')).toBe('actual-target')
+  })
+
+  it('looks the account up before changing it', async () => {
+    scriptAccount('actual-target')
+    await request(app).post('/api/admin/accounts/92/reject').set('Cookie', cookie).set('x-requested-with', 'test').send({})
+    const methods = mockInstanceFetch.mock.calls.map(([, init]) => init?.method ?? 'GET')
+    expect(methods).toEqual(['GET', 'POST'])
+  })
+
+  it('records no name rather than the body value when the lookup fails', async () => {
+    mockInstanceFetch.mockImplementation(async (_url: string, init?: { method?: string }) =>
+      (init?.method ?? 'GET') === 'GET' ? respond({ error: 'nope' }, 404) : respond({}))
+    await request(app).post('/api/admin/accounts/93/action')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ type: 'silence', username: 'someone-else' })
+    expect(recorded('93')).toBeNull()
   })
 })
 

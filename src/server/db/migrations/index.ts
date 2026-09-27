@@ -6,6 +6,12 @@ import { migration as migration004 } from './004-iftas-action-block-flags.js'
 import { migration as migration005 } from './005-blocked-app-users-text-id.js'
 import { migration as migration006 } from './006-iftas-pending-retractions.js'
 import { migration as migration007 } from './007-token-instance-admin.js'
+import { migration as migration008 } from './008-oauth-link-intent.js'
+import { migration as migration009 } from './009-hash-session-ids.js'
+import { migration as migration010 } from './010-token-staff-verified-at.js'
+import { migration as migration011 } from './011-token-staff-check-backoff.js'
+import { migration as migration012 } from './012-host-session-cookie-cutoff.js'
+import { migration as migration013 } from './013-instance-activated-at.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -15,4 +21,10 @@ export const migrations: IMigration[] = [
   migration005,
   migration006,
   migration007,
+  migration008,
+  migration009,
+  migration010,
+  migration011,
+  migration012,
+  migration013,
 ]

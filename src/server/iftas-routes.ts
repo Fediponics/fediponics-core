@@ -7,7 +7,7 @@ import { IFTAS_CATALOG, getIftasCatalogList } from './iftas-catalog.js'
 import {
   getIftasListStats, getIftasSubscriptions, setIftasSubscription,
   getIftasDomainActionsForInstance, getIftasDomainActionsCountForInstance, getIftasDomainActionById, resolveIftasDomainAction, reopenIftasDomainAction,
-  getIftasEffectiveToken, getIftasPreferredTokenId, setIftasPreferredToken, getTokensForInstance,
+  getIftasEffectiveToken, getIftasPreferredTokenId, setIftasPreferredToken, getTokensForInstance, tokenBelongsToInstance,
   getIftasRateLimitPausedAt,
   type IftasActionStatus,
 } from './db/index.js'
@@ -109,8 +109,8 @@ router.get('/token', (req: Request, res: Response) => {
 router.post('/token', (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const { token_id } = req.body as { token_id: string | null }
-  if (token_id !== null && typeof token_id !== 'string') {
-    res.status(400).json({ error: 'token_id must be a string or null' })
+  if (token_id !== null && (typeof token_id !== 'string' || !tokenBelongsToInstance(token_id, instanceId))) {
+    res.status(400).json({ error: 'token_id must be one of this instance\'s tokens, or null' })
     return
   }
   setIftasPreferredToken(instanceId, token_id)

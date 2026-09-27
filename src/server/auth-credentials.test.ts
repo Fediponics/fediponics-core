@@ -35,7 +35,7 @@ describe('DELETE /auth/credentials/user', () => {
 
     const rawDb = (await import('./db/index.js')).default
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
-    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
   })
 
   it('removes the app_user_roles row once it was the only token for that app user', async () => {
@@ -209,7 +209,7 @@ describe('DELETE /auth/credentials/instance', () => {
     const rawDb = (await import('./db/index.js')).default
     expect(rawDb.prepare('SELECT id FROM instances WHERE id = ?').get(instanceId)).toBeUndefined()
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
-    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get(sessionId)).toBeUndefined()
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
   })
 
   it('deletes recorded webhook deliveries for the instance', async () => {

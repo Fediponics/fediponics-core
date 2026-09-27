@@ -139,6 +139,26 @@ describe('DashboardSidebar — admin flyout', () => {
     expect(await screen.findByText('App Settings')).toBeInTheDocument()
   })
 
+  it('leaves child tabs out of the flyout list', async () => {
+    renderSidebar({
+      showAdmin: true,
+      appTabs: [tab('reports', 'Reports', '📊'), tab('reports_detail', 'Report Detail', '🔎', 'reports')],
+    })
+    await userEvent.click(screen.getByText('Admin'))
+    expect(await screen.findByText('Reports')).toBeInTheDocument()
+    expect(screen.queryByText('Report Detail')).not.toBeInTheDocument()
+  })
+
+  it('keeps the parent highlighted while one of its children is the active tab', async () => {
+    renderSidebar({
+      showAdmin: true, activeTab: 'reports_detail',
+      appTabs: [tab('reports', 'Reports', '📊'), tab('reports_detail', 'Report Detail', '🔎', 'reports')],
+    })
+    await userEvent.click(screen.getByText('Admin'))
+    const parent = (await screen.findByText('Reports')).closest('button')!
+    expect(parent.className).toContain('bg-indigo-50')
+  })
+
   it('selects an app tab from the flyout', async () => {
     const onSelectTab = vi.fn()
     renderSidebar({ showAdmin: true, appTabs: [tab('app_settings', 'App Settings', '🛠️')], onSelectTab })

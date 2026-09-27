@@ -72,6 +72,17 @@ describe('verifyToken', () => {
     expect(result.error).toMatch(/not an admin/)
   })
 
+  it('returns 403 for a regular user, whose bitmask is non-zero (invite_users), without probing further', async () => {
+    const fetchImpl = scriptedFetch([
+      { match: 'verify_credentials', response: mockResponse(200, { username: 'foo', role: { permissions: '65536' } }) },
+    ])
+    const result = await verifyToken(INSTANCE, TOKEN, fetchImpl)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.status).toBe(403)
+    expect(result.error).toMatch(/not an admin/)
+  })
+
   it('returns 403 when admin endpoint probe is forbidden (token lacks admin:read)', async () => {
     const fetchImpl = scriptedFetch([
       { match: 'verify_credentials', response: mockResponse(200, { username: 'foo', role: { permissions: '1' } }) },

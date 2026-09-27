@@ -9,6 +9,9 @@ import { runScan, getScannerState, type RunScanOptions } from './scanner.js'
 import { MASTODON_TIMEOUT_MS } from './scanner-constants.js'
 import { recordRateLimitFromResponse } from './scanner-mastodon.js'
 import { assertPublicHostname, instanceFetch, isPrivateHost, SsrfBlockedError } from './ssrf.js'
+import { getScannerEntitlements } from './entitlements-hooks.js'
+import { parseRolePermissions, hasStaffPermissions } from './mastodon-roles.js'
+import { canonicalHostname } from './instance-lock.js'
 
 // Per-instance rate limit: 1/minute, keyed by instance_id resolved AFTER
 // token verification — the global IP limiter absorbs unverified noise.
@@ -56,8 +59,9 @@ export function normalizeInstanceUrl(raw: string | undefined | null): string | n
   let url: URL
   try { url = new URL(raw) } catch { return null }
   if (url.protocol !== 'https:') return null
-  if (!url.host) return null
-  return `https://${url.host.toLowerCase()}`
+  const host = canonicalHostname(url.hostname)
+  if (!host) return null
+  return `https://${host}${url.port ? `:${url.port}` : ''}`
 }
 
 export type VerifyResult =
@@ -66,7 +70,7 @@ export type VerifyResult =
 
 // Verifies the token and confirms admin/moderator role AND admin:read:
 //   - verify_credentials → 401: token itself invalid
-//   - role.permissions === 0 → no admin role on the instance
+//   - role.permissions lacks administrator/manage_users → not staff
 //   - admin/accounts probe → 403: grant lacks admin:read
 // `scope` is left blank — not needed until a future write:statuses skip.
 export async function verifyToken(
@@ -86,10 +90,8 @@ export async function verifyToken(
   if (verifyRes.status === 401) return { ok: false, status: 401, error: 'Token rejected by Mastodon' }
   if (!verifyRes.ok) return { ok: false, status: 502, error: `Mastodon verify_credentials returned ${verifyRes.status}` }
 
-  const account = (await verifyRes.json()) as { username?: string; role?: { permissions?: string } }
-  let perms: bigint
-  try { perms = BigInt(account.role?.permissions ?? '0') } catch { perms = 0n }
-  if (perms === 0n) return { ok: false, status: 403, error: 'Token holder is not an admin or moderator on this instance' }
+  const account = (await verifyRes.json()) as { username?: string; role?: { permissions?: unknown } }
+  if (!hasStaffPermissions(parseRolePermissions(account))) return { ok: false, status: 403, error: 'Token holder is not an admin or moderator on this instance' }
 
   let probeRes: Awaited<ReturnType<typeof instanceFetch>>
   try {
@@ -158,6 +160,13 @@ router.post('/run', async (req: Request, res: Response) => {
   const instance = getInstanceIdByHostname(hostname)
   if (!instance) {
     res.status(404).json({ error: 'Instance is not registered in this app. Onboard via the UI first.' })
+    return
+  }
+
+  // Checked only after the token is verified, so an anonymous caller can't
+  // use this to learn which instances have the API disabled.
+  if (!getScannerEntitlements(instance.id).externalScanApiEnabled) {
+    res.status(402).json({ error: 'Subscription required' })
     return
   }
 

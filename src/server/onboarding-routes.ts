@@ -12,7 +12,7 @@ import {
   setOnboardingPostMedia, updateOnboardingPostMediaAltText, clearOnboardingPostMedia, getOnboardingPostMedia,
   getOnboardingConfig, setOnboardingEnabled, setOnboardingPreferredToken, setOnboardingLastSendWarning, getOnboardingToken,
   setOnboardingSendControls,
-  getTokensForInstance, recomputeScannerWriteIntent, getOnboardingSendHistory, getSignupQueueForInstancePaginated,
+  getTokensForInstance, tokenBelongsToInstance, recomputeScannerWriteIntent, getOnboardingSendHistory, getSignupQueueForInstancePaginated,
   getEnabledOnboardingPosts, getConfirmedSendKeysForInstance, deleteSignupQueueEntry, getSignupQueueEntryById,
   type PostVisibility, type PostType,
 } from './db/index.js'
@@ -448,8 +448,8 @@ router.post('/config', async (req: Request, res: Response) => {
     await setOnboardingEnabled(instanceId, enabled)
   }
   if (token_id !== undefined) {
-    if (token_id !== null && typeof token_id !== 'string') {
-      res.status(400).json({ error: 'token_id must be a string or null' }); return
+    if (token_id !== null && (typeof token_id !== 'string' || !tokenBelongsToInstance(token_id, instanceId))) {
+      res.status(400).json({ error: 'token_id must be one of this instance\'s tokens, or null' }); return
     }
     await setOnboardingPreferredToken(instanceId, token_id)
     // Picking a different account invalidates any stale write-scope

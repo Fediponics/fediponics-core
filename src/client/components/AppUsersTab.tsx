@@ -33,6 +33,7 @@ const PAGE_SIZE = 10
 export default function AppUsersTab({ myAppRole, children }: { myAppRole: 'owner' | 'admin' | 'user'; children?: ReactNode }) {
   const [sessions, setSessions] = useState<AppSession[]>([])
   const [hasOwner, setHasOwner] = useState(true)
+  const [canClaimOwner, setCanClaimOwner] = useState(false)
   const [blocked, setBlocked] = useState<BlockedUser[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -66,6 +67,7 @@ export default function AppUsersTab({ myAppRole, children }: { myAppRole: 'owner
       const sData = await sRes.json()
       setSessions(sData.sessions)
       setHasOwner(sData.has_owner)
+      setCanClaimOwner(sData.can_claim_owner === true)
       setTotalGroups(sData.total_groups ?? 0)
       setBlocked(await bRes.json())
     } catch (err) {
@@ -179,16 +181,22 @@ export default function AppUsersTab({ myAppRole, children }: { myAppRole: 'owner
 
         {!loading && !hasOwner && (
           <div className="bg-yellow-50 border border-yellow-200 rounded-xl px-4 py-3 flex items-center justify-between mb-4">
-            <p className="text-sm text-yellow-800">No owner has been assigned. Claim ownership to manage app roles.</p>
-            <button
-              onClick={async () => {
-                const res = await apiFetch('/api/app/claim-owner', { method: 'POST' })
-                if (res.ok) { window.location.reload() } else { alert(await res.text()) }
-              }}
-              className="ml-4 px-3 py-1.5 bg-yellow-600 text-white text-sm rounded-lg hover:bg-yellow-700 shrink-0"
-            >
-              Claim ownership
-            </button>
+            <p className="text-sm text-yellow-800">
+              {canClaimOwner
+                ? 'No owner has been assigned. Claim ownership to manage app roles.'
+                : 'No owner has been assigned. Only the first user of this app can claim ownership; set a role directly in the database to recover.'}
+            </p>
+            {canClaimOwner && (
+              <button
+                onClick={async () => {
+                  const res = await apiFetch('/api/app/claim-owner', { method: 'POST' })
+                  if (res.ok) { window.location.reload() } else { alert(await res.text()) }
+                }}
+                className="ml-4 px-3 py-1.5 bg-yellow-600 text-white text-sm rounded-lg hover:bg-yellow-700 shrink-0"
+              >
+                Claim ownership
+              </button>
+            )}
           </div>
         )}
 

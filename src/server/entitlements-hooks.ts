@@ -20,6 +20,11 @@ export interface ScannerEntitlements {
   // when this is false, but the inline webhook receiver in create-app.ts
   // doesn't go through that gate, so it needs its own check.
   onboardingEnabled: boolean
+  // Whether POST /bot-scanner/run may start a scan. That route authenticates
+  // with a Mastodon token rather than a session, so it never passes through
+  // any /api gate a deployment applies — without this it would keep serving
+  // on-demand scans that gate would otherwise refuse.
+  externalScanApiEnabled: boolean
 }
 
 const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
@@ -28,6 +33,7 @@ const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
   webhookScanningEnabled: true,
   customListsEnabled: true,
   onboardingEnabled: true,
+  externalScanApiEnabled: true,
 }
 
 let resolver: ((instanceId: string) => ScannerEntitlements) | null = null

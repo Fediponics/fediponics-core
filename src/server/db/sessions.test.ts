@@ -25,6 +25,38 @@ describe('sessions', () => {
     ).run(tokenId, instanceId, 'tok123', 'Bearer', 'read')
   })
 
+  it('getSessionById refuses a session whose user is blocked on that instance', async () => {
+    const rawDb = db.default
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('mallory', tokenId)
+    const sessionId = await db.createSession(tokenId)
+    expect(await db.getSessionById(sessionId)).not.toBeNull()
+
+    rawDb.prepare('INSERT INTO blocked_app_users (id, username, instance_url, created_at) VALUES (?, ?, ?, ?)')
+      .run('b1', 'mallory', 'https://sess.social', 0)
+    expect(await db.getSessionById(sessionId)).toBeNull()
+    expect(await db.isAppUserBlocked('mallory', 'https://sess.social')).toBe(true)
+    expect(await db.isAppUserBlocked(null, 'https://sess.social')).toBe(false)
+  })
+
+  it('isSessionLive reports live, deleted and expired sessions without touching last_used_at', async () => {
+    const sessionId = await db.createSession(tokenId)
+    const stored = db.hashSessionId(sessionId)
+    const rawDb = db.default
+    rawDb.prepare('UPDATE sessions SET last_used_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 7200, stored)
+
+    expect(await db.isSessionLive(sessionId)).toBe(true)
+    // Polling liveness must not count as use.
+    const after = rawDb.prepare('SELECT last_used_at FROM sessions WHERE id = ?').get(stored) as { last_used_at: number }
+    expect(after.last_used_at).toBeLessThan(Math.floor(Date.now() / 1000) - 3600)
+
+    rawDb.prepare('UPDATE sessions SET last_used_at = 0 WHERE id = ?').run(stored)
+    expect(await db.isSessionLive(sessionId)).toBe(false)
+
+    await db.deleteSessionById(sessionId)
+    expect(await db.isSessionLive(sessionId)).toBe(false)
+    expect(await db.isSessionLive('never-issued')).toBe(false)
+  })
+
   it('creates a session and retrieves it', async () => {
     const sessionId = await db.createSession(tokenId)
     const session = await db.getSessionById(sessionId)
@@ -35,6 +67,29 @@ describe('sessions', () => {
 
   it('returns null for unknown session id', async () => {
     expect(await db.getSessionById('no-such-session')).toBeNull()
+  })
+
+  it('stores only a hash of the session id, which does not itself work as a session', async () => {
+    const sessionId = await db.createSession(tokenId)
+    const stored = db.default.prepare('SELECT id FROM sessions WHERE token_id = ?').all(tokenId) as { id: string }[]
+    expect(stored.map(r => r.id)).toEqual([crypto.createHash('sha256').update(sessionId).digest('hex')])
+    // A leaked DB row can't be replayed as a cookie.
+    expect(await db.getSessionById(stored[0].id)).toBeNull()
+  })
+
+  it('deleteSessionById removes the session for a cookie value', async () => {
+    const sessionId = await db.createSession(tokenId)
+    await db.deleteSessionById(sessionId)
+    expect(await db.getSessionById(sessionId)).toBeNull()
+  })
+
+  it('migration 009 rehashes existing raw session ids so current cookies keep working', async () => {
+    const { migration } = await import('./migrations/009-hash-session-ids.js')
+    const rawId = crypto.randomUUID()
+    db.default.prepare('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, unixepoch())').run(rawId, tokenId)
+    const up = migration.up as (d: typeof db.default) => void
+    up(db.default)
+    expect(await db.getSessionById(rawId)).not.toBeNull()
   })
 
 it('deleteToken removes the token and any sessions referencing it', async () => {

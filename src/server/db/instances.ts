@@ -207,6 +207,28 @@ export function insertInstance(instanceUrl: string, clientId: string, clientSecr
   return getInstanceByUrl(instanceUrl)!
 }
 
+export function isInstanceActivated(instanceId: string): boolean {
+  const row = db.prepare('SELECT activated_at FROM instances WHERE id = ?').get(instanceId) as { activated_at: number | null } | undefined
+  return row?.activated_at != null
+}
+
+// True only for the sign-in that activates the instance for the first time.
+export function markInstanceActivated(instanceId: string): boolean {
+  return db.prepare('UPDATE instances SET activated_at = ? WHERE id = ? AND activated_at IS NULL')
+    .run(nowUnix(), instanceId).changes === 1
+}
+
+// Registered by an OAuth start that never completed, older than `olderThan`.
+export function listAbandonedInstances(olderThan: number, limit: number): { id: string; instance_url: string }[] {
+  return db.prepare(`
+    SELECT i.id, i.instance_url FROM instances i
+    WHERE i.activated_at IS NULL AND i.created_at < ?
+      AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.instance_id = i.id)
+      AND NOT EXISTS (SELECT 1 FROM pending_oauth_states p WHERE p.instance_id = i.id)
+    ORDER BY i.created_at LIMIT ?
+  `).all(olderThan, limit) as { id: string; instance_url: string }[]
+}
+
 export function updateInstanceCredentials(instanceId: string, clientId: string, clientSecret: string, scope: string): void {
   db.prepare('UPDATE instances SET client_id = ?, client_secret = ?, registered_scope = ? WHERE id = ?')
     .run(clientId, encrypt(clientSecret), scope, instanceId)

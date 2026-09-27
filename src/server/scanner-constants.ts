@@ -38,8 +38,31 @@ import { join, dirname } from 'node:path'
 
 const _dir = dirname(fileURLToPath(import.meta.url))
 
+// Mainstream providers and the MX hosts behind them. These lists are pulled
+// from upstream at runtime, so an entry covering one of these (or a parent
+// like "co.uk") would flag most real signups on every instance; drop it.
+const PROTECTED_MAIL_DOMAINS = [
+  ...DEFAULT_COMMON_PROVIDERS,
+  'google.com', 'googlemail.com', 'outlook.com', 'yahoodns.net', 'icloud.com', 'protonmail.ch',
+  'messagingengine.com', 'zohomail.com', 'yandex.net', 'mail.ru', 'gmx.net', 'web.de',
+]
+const PROTECTED_SUFFIXES = new Set(PROTECTED_MAIL_DOMAINS.flatMap((d) => {
+  const labels = d.toLowerCase().split('.')
+  return labels.map((_, i) => labels.slice(i).join('.'))
+}))
+
 function parseBlocklist(text: string): Set<string> {
-  return new Set(text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')))
+  return new Set(text.split('\n')
+    .map(l => l.trim().toLowerCase())
+    .filter(l => l && !l.startsWith('#') && l.includes('.') && !PROTECTED_SUFFIXES.has(l)))
+}
+
+// A fetched list much smaller than the one in use is more likely truncated
+// or vandalised than a real cleanup, so keep the current one.
+function acceptRefreshedList(current: Set<string>, next: Set<string>, name: string): boolean {
+  if (next.size >= current.size / 2) return true
+  console.warn(`[${name}] fetched list has ${next.size} domains vs ${current.size} in use; keeping existing list`)
+  return false
 }
 
 // Initialised synchronously from the bundled file so isDisposableDomain works
@@ -57,8 +80,11 @@ export async function loadDisposableDomains(): Promise<void> {
   try {
     const res = await fetch(BLOCKLIST_URL, { signal: AbortSignal.timeout(30_000) })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    disposableDomains = parseBlocklist(await res.text())
-    console.log(`[blocklist] loaded ${disposableDomains.size} disposable domains`)
+    const next = parseBlocklist(await res.text())
+    if (acceptRefreshedList(disposableDomains, next, 'blocklist')) {
+      disposableDomains = next
+      console.log(`[blocklist] loaded ${disposableDomains.size} disposable domains`)
+    }
   } catch (err) {
     console.warn('[blocklist] fetch failed, keeping existing list:', err)
   }
@@ -81,8 +107,11 @@ export async function loadDisposableAltDomains(): Promise<void> {
   try {
     const res = await fetch(ALT_BLOCKLIST_URL, { signal: AbortSignal.timeout(30_000) })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    disposableAltDomains = parseBlocklist(await res.text())
-    console.log(`[blocklist-alt] loaded ${disposableAltDomains.size} disposable domains`)
+    const next = parseBlocklist(await res.text())
+    if (acceptRefreshedList(disposableAltDomains, next, 'blocklist-alt')) {
+      disposableAltDomains = next
+      console.log(`[blocklist-alt] loaded ${disposableAltDomains.size} disposable domains`)
+    }
   } catch (err) {
     console.warn('[blocklist-alt] fetch failed, keeping existing list:', err)
   }

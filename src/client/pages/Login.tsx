@@ -1,5 +1,6 @@
 import { useState, useEffect, FormEvent } from 'react'
 import FediponicsWordmark from 'saas_else_core/components/FediponicsWordmark'
+import { startOauth } from '../lib/startOauth.ts'
 
 export interface LoginProps {
   onLogin: () => void
@@ -60,7 +61,11 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
     }
 
     setLoading(true)
-    window.location.href = `/auth/login?instance=${encodeURIComponent(cleaned)}`
+    const failure = await startOauth('/auth/login', { instance: cleaned })
+    if (failure) {
+      setError(failure)
+      setLoading(false)
+    }
   }
 
   return (

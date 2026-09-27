@@ -1,11 +1,13 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, clearInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature } from './db/index.js'
-import { setSessionCookie } from './session-cookie.js'
+import db, { isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, clearInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances } from './db/index.js'
+import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
 import { tokenHasScope } from '../shared/scope.js'
-import { getLockedDomain, getLockedDomainWithPort, normalizeDomain } from './instance-lock.js'
+import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
+import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
+import { nowUnix } from './db/time.js'
 
 export interface AuthHooks {
   onLoginToken?: (state: string, token: string) => void | Promise<void>
@@ -18,23 +20,15 @@ export interface AuthHooks {
   // service. Best-effort: the data is already deleted by the time it runs, so
   // a failure here is reported, not surfaced as a failed deletion.
   onInstanceDeleted?: (instanceId: string) => void | Promise<void>
+  // An existing user linked an instance nobody had signed in to before.
+  // A deployment can set up per-instance state here; a failure aborts the sign-in.
+  onNewInstanceLinked?: (instanceId: string) => void | Promise<void>
   // SaaS mode: any Mastodon instance may sign in. OSS default (false): the
   // app is locked to INSTANCE_DOMAIN and refuses logins until it's set.
   multiTenant?: boolean
 }
 
-export function getSessionIdFromRequest(req: Request): string | null {
-  const cookieHeader = req.headers.cookie
-  if (!cookieHeader) return null
-  for (const part of cookieHeader.split(';')) {
-    const eqIdx = part.indexOf('=')
-    if (eqIdx === -1) continue
-    const key = part.slice(0, eqIdx).trim()
-    const val = part.slice(eqIdx + 1).trim()
-    if (key === 'session') return val || null
-  }
-  return null
-}
+export { getSessionIdFromRequest }
 
 export function createAuthRouter(hooks: AuthHooks = {}): Router {
   const router = Router()
@@ -101,12 +95,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       .catch(err => console.error(`[auth] active_users fetch failed for ${instanceUrl}:`, err))
   }
   
-  function normalizeInstanceUrl(raw: string): string {
-    let url = raw.trim().toLowerCase()
-    // Test for the scheme itself, not a bare "http" prefix — a host such as
-    // http2.example.com starts with "http" yet still needs https:// prepended.
-    if (!/^https?:\/\//.test(url)) url = `https://${url}`
-    url = url.replace(/\/$/, '')
+  // Canonical form, so `host:443` or `host.` can't open a second instance
+  // for a server that's already here.
+  function normalizeInstanceUrl(raw: string): string | null {
+    const url = canonicalInstanceUrl(raw)
+    if (url == null) return null
     // The login form strips the http(s):// prefix before sending, so the
     // test instance URL arrives scheme-less and gets https:// forced on it.
     // Re-map it back to its ALLOW_TEST_INSTANCE value (which may be http://)
@@ -141,56 +134,49 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     })
   })
   
-  // GET /auth/login?instance=mastodon.social[&invite=TOKEN]
-  router.get('/login', async (req: Request, res: Response) => {
-    try {
-    const rawInstance = req.query.instance as string
-    if (!rawInstance) {
-      res.status(400).json({ error: 'Missing instance parameter' })
-      return
+  type OauthStart =
+    | { ok: true; state: string; authUrl: string }
+    | { ok: false; status: number; error: string }
+
+  // Shared by GET /auth/login and POST /auth/link: validates the instance,
+  // registers the OAuth app if needed, and records a pending state.
+  async function startOauthFlow(rawInstance: unknown, linkAppUserId: string | null): Promise<OauthStart> {
+    if (typeof rawInstance !== 'string' || !rawInstance) {
+      return { ok: false, status: 400, error: 'Missing instance parameter' }
     }
 
     // Single-instance mode with no INSTANCE_DOMAIN: refuse before any DNS/network
     // work. Sign-in stays disabled until the operator configures the domain.
     if (singleInstanceUnconfigured) {
-      res.status(503).json({ error: 'instance_not_configured' })
-      return
+      return { ok: false, status: 503, error: 'instance_not_configured' }
     }
 
     const instanceUrl = normalizeInstanceUrl(rawInstance)
-  
-    let parsedUrl: URL
-    try {
-      parsedUrl = new URL(instanceUrl)
-    } catch {
-      res.status(400).json({ error: 'Invalid instance URL' })
-      return
-    }
+    if (instanceUrl == null) return { ok: false, status: 400, error: 'Invalid instance URL' }
+    const parsedUrl = new URL(instanceUrl)
 
     // Single-instance lock: only the configured host may sign in.
     if (INSTANCE_DOMAIN != null && parsedUrl.hostname !== INSTANCE_DOMAIN) {
-      res.status(400).json({ error: 'instance_not_allowed' })
-      return
+      return { ok: false, status: 400, error: 'instance_not_allowed' }
     }
 
     const isTestInstance = ALLOW_TEST_INSTANCES.includes(instanceUrl)
     if (!isTestInstance) {
       if (parsedUrl.protocol !== 'https:') {
-        res.status(400).json({ error: 'Instance URL must use HTTPS' })
-        return
+        return { ok: false, status: 400, error: 'Instance URL must use HTTPS' }
       }
       if (isPrivateHost(parsedUrl.hostname)) {
-        res.status(400).json({ error: 'Invalid instance URL' })
-        return
+        return { ok: false, status: 400, error: 'Invalid instance URL' }
       }
       try {
         await assertPublicHostname(parsedUrl.hostname)
       } catch (err) {
-        if (err instanceof SsrfBlockedError) { res.status(400).json({ error: 'Invalid instance URL' }); return }
+        if (err instanceof SsrfBlockedError) return { ok: false, status: 400, error: 'Invalid instance URL' }
         throw err
       }
     }
-  
+
+    await sweepAbandonedInstances(instanceUrl)
     let instance = getInstanceByUrl(instanceUrl)
 
     // Single-instance invariant: never create a second instance. An
@@ -199,8 +185,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // instance.
     if (!instance && INSTANCE_DOMAIN != null
         && getAllInstanceUrls().some(u => normalizeDomain(u) !== INSTANCE_DOMAIN)) {
-      res.status(409).json({ error: 'instance_already_configured' })
-      return
+      return { ok: false, status: 409, error: 'instance_already_configured' }
     }
 
     if (!instance || !instance.client_id || !scopesEqual(instance.registered_scope, APP_REGISTER_SCOPES)) {
@@ -217,10 +202,9 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       })
   
       if (!regRes.ok) {
-        res.status(502).json({ error: `Failed to register app with ${instanceUrl}` })
-        return
+        return { ok: false, status: 502, error: `Failed to register app with ${instanceUrl}` }
       }
-  
+
       const regData = (await regRes.json()) as { client_id: string; client_secret: string }
       if (!instance) {
         instance = insertInstance(instanceUrl, regData.client_id, regData.client_secret, APP_REGISTER_SCOPES)
@@ -231,49 +215,101 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   
     sweepPendingOauth()
-    const state = createPendingOauthState(instance.id, READ_SCOPES)
-  
-    const inviteToken = req.query.invite as string | undefined
-    if (inviteToken) await hooks.onLoginToken?.(state, inviteToken)
-  
+    const state = createPendingOauthState(instance.id, READ_SCOPES, null, linkAppUserId)
+
     const authUrl =
       `${instanceUrl}/oauth/authorize` +
-      `?client_id=${instance.client_id}` +
+      `?client_id=${encodeURIComponent(instance.client_id ?? '')}` +
       `&scope=${encodeURIComponent(READ_SCOPES)}` +
       `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
       `&response_type=code` +
       `&state=${state}`
-  
-    res.redirect(authUrl)
+    return { ok: true, state, authUrl }
+  }
+
+  // POST /auth/login { instance, invite? } — plain sign-in. Returns the
+  // authorize URL for the client to navigate to. A POST behind the
+  // X-Requested-With CSRF guard, not a GET: a GET could be started by any
+  // cross-site page, pointed at an attacker-run Mastodon that approves
+  // instantly, and would complete end to end in the victim's browser
+  // (setting its own state cookie on the way) — signing the victim into the
+  // attacker's account (login CSRF). Never links to a session the browser
+  // may already hold; that's POST /auth/link.
+  router.post('/login', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { instance?: unknown; invite?: unknown }
+      const started = await startOauthFlow(body.instance, null)
+      if (!started.ok) { res.status(started.status).json({ error: started.error }); return }
+
+      if (typeof body.invite === 'string' && body.invite) await hooks.onLoginToken?.(started.state, body.invite)
+
+      setOauthStateCookie(req, res, started.state)
+      res.json({ url: started.authUrl })
     } catch (err) {
       console.error('[auth] login error:', err)
       Sentry.captureException(err)
       if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })
     }
   })
-  
-  // GET /auth/elevate?return_to=/path — upgrade current token to
-  // FULL_SCOPES. Requires a session. On callback, upsertToken replaces
-  // the token row's access_token + scope in place.
-  router.get('/elevate', async (req: Request, res: Response) => {
-    const session = await requireSession(req, res)
-    if (!session) return
-  
-    const rawReturn = typeof req.query.return_to === 'string' ? req.query.return_to : null
-    const returnTo = isSafeReturnTo(rawReturn) ? rawReturn : '/'
-  
+
+  // POST /auth/link { instance } — start a flow that attaches the resulting
+  // Mastodon account to the current session's app user. A POST behind the
+  // X-Requested-With CSRF guard, so only the signed-in user's own page can
+  // start it; returns the authorize URL for the client to navigate to.
+  router.post('/link', async (req: Request, res: Response) => {
+    try {
+      const session = await requireSession(req, res)
+      if (!session) return
+      const appUserId = session.token.app_user_id
+      if (!appUserId) { res.status(400).json({ error: 'No app user associated with session' }); return }
+
+      const started = await startOauthFlow((req.body as { instance?: unknown } | undefined)?.instance, appUserId)
+      if (!started.ok) { res.status(started.status).json({ error: started.error }); return }
+
+      setOauthStateCookie(req, res, started.state)
+      res.json({ url: started.authUrl })
+    } catch (err) {
+      console.error('[auth] link error:', err)
+      Sentry.captureException(err)
+      if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })
+    }
+  })
+
+  // Starts a FULL_SCOPES flow bound to this browser; returns the authorize URL.
+  function startElevation(
+    req: Request, res: Response,
+    instance: { id: string; instance_url: string; client_id: string | null },
+    returnTo: string,
+  ): string {
     sweepPendingOauth()
-    const state = createPendingOauthState(session.instance.id, FULL_SCOPES, returnTo)
-  
-    const authUrl =
-      `${session.instance.instance_url}/oauth/authorize` +
-      `?client_id=${session.instance.client_id}` +
+    const state = createPendingOauthState(instance.id, FULL_SCOPES, returnTo)
+    setOauthStateCookie(req, res, state)
+    return `${instance.instance_url}/oauth/authorize` +
+      `?client_id=${encodeURIComponent(instance.client_id ?? '')}` +
       `&scope=${encodeURIComponent(FULL_SCOPES)}` +
       `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
       `&response_type=code` +
       `&state=${state}`
-  
-    res.redirect(authUrl)
+  }
+
+  // GET /auth/elevate?return_to=/path — upgrade current token to
+  // FULL_SCOPES. Requires a session. On callback, upsertToken replaces
+  // the token row's access_token + scope in place.
+  // Refused cross-site: Mastodon re-approves matching scopes without a prompt,
+  // so a foreign link could silently restore write access. 'none' = typed URL;
+  // browsers without Sec-Fetch-Site are let through.
+  router.get('/elevate', async (req: Request, res: Response) => {
+    const site = req.headers['sec-fetch-site']
+    if (site !== undefined && site !== 'same-origin' && site !== 'none') {
+      res.status(403).send('Grant write access from within the app.')
+      return
+    }
+    const session = await requireSession(req, res)
+    if (!session) return
+
+    const rawReturn = typeof req.query.return_to === 'string' ? req.query.return_to : null
+    const returnTo = isSafeReturnTo(rawReturn) ? rawReturn : '/'
+    res.redirect(startElevation(req, res, session.instance, returnTo))
   })
   
   // Best-effort revocation at Mastodon, used by downgrade so the next
@@ -328,7 +364,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (getOrCreateScannerConfig(session.instance.id).ephemeral_token_mode) {
       stopScanner(session.instance.id)
     }
-    res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
+    clearSessionCookie(req, res)
     // revoked=false: local cleanup succeeded but Mastodon may silently
     // reuse the prior grant next login — UI shows this as a soft warning.
     res.json({ ok: true, revoked })
@@ -344,6 +380,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       return
     }
   
+    // The state must have been issued to THIS browser (see
+    // setOauthStateCookie). Checked before consuming, so a forged link
+    // can't burn a legitimate user's in-flight state either.
+    if (getCookie(req, oauthStateCookieName(state)) == null) {
+      res.status(400).send('Invalid OAuth state — possible CSRF attack')
+      return
+    }
+    clearOauthStateCookie(res, state)
     const pending = consumePendingOauthState(state)
     if (!pending) {
       res.status(400).send('Invalid OAuth state — possible CSRF attack')
@@ -399,7 +443,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       return
     }
   
-    const account = await verifyRes.json() as { username?: string; display_name?: string; role?: { name?: string; permissions?: string } }
+    const account = await verifyRes.json() as { username?: string; display_name?: string; role?: { name?: string; permissions?: unknown } }
     const username = account.username ?? ''
   
     // Resolve current session — needed for the signup check and app_user_id linking.
@@ -427,9 +471,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       return
     }
   
-    let perms: bigint
-    try { perms = BigInt(account.role?.permissions ?? '0') } catch { perms = 0n }
-    if (perms === 0n) {
+    const perms = parseRolePermissions(account)
+    if (!hasStaffPermissions(perms)) {
       res.redirect(`${FRONTEND_URL}/signin?error=not_staff`)
       return
     }
@@ -445,14 +488,29 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // token already had (downgradeToken clears scope specifically to
     // block this).
     const existingTokenEarly = db.prepare('SELECT app_user_id, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { app_user_id: string | null; scope: string | null } | undefined
-    const earlyAppUserId = currentSession?.token.app_user_id ?? existingTokenEarly?.app_user_id ?? null
-  
-    // Signup mode only applies with no existing role AND no session — a
-    // session means the user is already in the app, just adding an instance.
+
+    // Link only on an explicit POST /auth/link, and only while the app user
+    // that asked for it still holds this browser's session. Any other flow
+    // is a plain sign-in that ignores whatever session the browser has — a
+    // cross-site page can start GET /auth/login in a victim's browser
+    // against an instance the attacker runs, so "has a session" is no
+    // evidence the user meant to attach this account.
+    const linking = pending.link_app_user_id != null
+      && currentSession?.token.app_user_id === pending.link_app_user_id
+    if (pending.link_app_user_id != null && !linking) {
+      res.redirect(`${FRONTEND_URL}/signin?error=link_session_changed`)
+      return
+    }
+    const earlyAppUserId = linking
+      ? pending.link_app_user_id
+      : existingTokenEarly?.app_user_id ?? null
+
+    // Signup mode only applies with no existing role and no link — linking
+    // means the user is already in the app, just adding an instance.
     const existingRole = earlyAppUserId
       ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(earlyAppUserId) as { role: string } | undefined
       : undefined
-    if (!existingRole && !currentSession) {
+    if (!existingRole && !linking) {
       const mode = anyUsersExist() ? getHomeSignupMode() : 'open'
       if (mode === 'closed') {
         res.redirect(`${FRONTEND_URL}/signin?error=signup_closed`)
@@ -468,22 +526,16 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       }
     }
   
+    // Before any hook reads this instance's state for the first time.
+    const firstSignIn = !isInstanceActivated(instance.id)
+    if (firstSignIn && linking) await hooks.onNewInstanceLinked?.(instance.id)
+
     // Inherit app_user_id from the session or an existing token, else
     // create a new identity.
     const appUserId = earlyAppUserId ?? await createAppUser()
 
-    // Backfill app_user_id on the session's token if it pre-dates this
-    // feature, linking the instance the user was already logged into.
-    if (currentSession != null && currentSession.token.app_user_id == null) {
-      db.prepare('UPDATE tokens SET app_user_id = ? WHERE id = ?').run(appUserId, currentSession.token.id)
-    }
-  
-    // Mastodon's Administrator permission is bit 0 of the role bitmask (see
-    // https://docs.joinmastodon.org/entities/Role/). Recorded from the
-    // bitmask rather than account.role.name, which instances can rename or
-    // define freely and so can't be matched on. `perms` is already parsed
-    // above to reject non-staff accounts.
-    const isInstanceAdmin = (perms & 0x1n) !== 0n
+    // From the bitmask; role names are free text.
+    const isInstanceAdmin = hasAdministratorPermission(perms)
     const tokenId = await upsertToken(
       instance.id, username, tokenData.access_token, tokenData.token_type, tokenData.scope,
       account.display_name ?? null, account.role?.name ?? null, appUserId, isInstanceAdmin
@@ -511,15 +563,19 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       fetchAndCacheActiveUsers(instance.id, instance.instance_url)
     }
   
-    // Assign app role: owner if none exists yet, else 'user'.
+    // Assign app role: owner only for the very first person to ever sign
+    // in, else 'user'. isFirstAppUser (not just "no owner row") so that
+    // ownership going missing later never hands it to the next signup.
     if (!existingRole) {
       const ownerExists = db.prepare("SELECT 1 FROM app_user_roles WHERE role = 'owner'").get()
-      const appRole = ownerExists ? 'user' : 'owner'
+      const appRole = !ownerExists && isFirstAppUser(appUserId) ? 'owner' : 'user'
       db.prepare(
         'INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?) ON CONFLICT (app_user_id) DO NOTHING'
       ).run(appUserId, appRole)
     }
   
+    if (firstSignIn) markInstanceActivated(instance.id)
+
     // Create a browser session and set cookie
     const sessionId = await createSession(tokenId)
 
@@ -528,7 +584,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // scope. Done AFTER creating the new session so a failure above
     // leaves the old one intact.
     if (currentSession != null && currentSession.token.id === tokenId && currentSessionId) {
-      db.prepare('DELETE FROM sessions WHERE id = ?').run(currentSessionId)
+      await deleteSessionById(currentSessionId)
     }
 
     setSessionCookie(req, res, sessionId)
@@ -548,7 +604,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       const prevHadAdminWrite = prevScope != null && tokenHasScope(prevScope, 'admin:write') && !tokenHasScope(tokenData.scope, 'admin:write')
       const prevHadWriteStatuses = prevScope != null && tokenHasScope(prevScope, 'write:statuses') && !tokenHasScope(tokenData.scope, 'write:statuses')
       if (missingAdminWrite || missingWriteStatuses || prevHadAdminWrite || prevHadWriteStatuses) {
-        res.redirect(`/auth/elevate?return_to=${encodeURIComponent(dest)}`)
+        // Not via /auth/elevate: this navigation is cross-site, which it refuses.
+        res.redirect(startElevation(req, res, instance, dest))
         return
       }
     }
@@ -596,11 +653,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
             )
           `).run(session.token.app_user_id)
         } else {
-          db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId)
+          await deleteSessionById(sessionId)
         }
       }
     }
-    res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
+    clearSessionCookie(req, res)
     res.json({ ok: true })
   })
   
@@ -619,7 +676,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       }
     })()
   
-    res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
+    clearSessionCookie(req, res)
     res.json({ ok: true })
   })
   
@@ -648,7 +705,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     })()
   
     const isCurrentToken = target_token_id === session.token.id
-    if (isCurrentToken) res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
+    if (isCurrentToken) clearSessionCookie(req, res)
     res.json({ ok: true, logged_out: isCurrentToken })
   })
   
@@ -709,6 +766,27 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   }
 
+  // Instances registered by an OAuth start nobody finished. Throttled, since
+  // it runs on every start; one still referenced by feature data fails its
+  // FK check and is left alone.
+  const ABANDONED_INSTANCE_AGE_SECONDS = 24 * 60 * 60
+  const ABANDONED_SWEEP_INTERVAL_MS = 10 * 60 * 1000
+  let lastAbandonedSweepAt = 0
+  // Skips `keepUrl`, the instance the calling flow is about to use.
+  async function sweepAbandonedInstances(keepUrl: string): Promise<void> {
+    if (Date.now() - lastAbandonedSweepAt < ABANDONED_SWEEP_INTERVAL_MS) return
+    lastAbandonedSweepAt = Date.now()
+    for (const inst of listAbandonedInstances(nowUnix() - ABANDONED_INSTANCE_AGE_SECONDS, 50)) {
+      if (inst.instance_url === keepUrl) continue
+      try {
+        deleteInstanceData(inst.id, inst.instance_url)
+      } catch {
+        continue
+      }
+      await afterInstanceDeleted(inst.id)
+    }
+  }
+
   // DELETE /auth/credentials/instance — delete all data for the current session's Mastodon instance
   router.delete('/credentials/instance', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
@@ -723,7 +801,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   
     deleteInstanceData(session.token.instance_id, session.instance.instance_url)
     await afterInstanceDeleted(session.token.instance_id)
-    res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
+    clearSessionCookie(req, res)
     res.json({ ok: true })
   })
   
@@ -754,7 +832,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     await afterInstanceDeleted(target.instance_id)
 
     const isCurrentInstance = target.instance_id === session.token.instance_id
-    if (isCurrentInstance) res.setHeader('Set-Cookie', 'session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
+    if (isCurrentInstance) clearSessionCookie(req, res)
     res.json({ ok: true, logged_out: isCurrentInstance })
   })
   

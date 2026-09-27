@@ -1,4 +1,27 @@
+import net from 'net'
 import type { IftasSourceRow } from './db/iftas.js'
+
+const LABEL_RE = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/
+
+// A domain block also covers every subdomain, so a row like `com` or `*`
+// would defederate a whole TLD from every instance auto-applying the list.
+// Require a real hostname of at least two labels; IDNs are checked in their
+// punycode form.
+export function isBlockableDomain(domain: string): boolean {
+  // URL parsing silently drops tabs and newlines, so refuse them up front.
+  if (/[\p{Cc}\s]/u.test(domain)) return false
+  let host: string
+  try {
+    host = new URL(`https://${domain}`).hostname
+  } catch {
+    return false
+  }
+  // An ASCII entry must parse back to itself, so paths, ports and escapes are out.
+  if (/^[ -~]*$/.test(domain) && host !== domain) return false
+  if (host.length > 253 || net.isIP(host.replace(/^\[|\]$/g, ''))) return false
+  const labels = host.split('.')
+  return labels.length >= 2 && labels.every((l) => LABEL_RE.test(l))
+}
 
 // Minimal RFC4180 line splitter: the live IFTAS exports never quote a field
 // (verified against all 6 lists), but a public_comment containing a comma
@@ -40,6 +63,10 @@ export function parseIftasCsv(csvText: string): IftasSourceRow[] {
     const cols = parseCsvLine(line)
     const domain = (cols[0] ?? '').trim().toLowerCase()
     if (!domain || domain.startsWith('#')) continue // header row
+    if (!isBlockableDomain(domain)) {
+      console.warn(`[iftas] skipping row with an unblockable domain: ${JSON.stringify(domain.slice(0, 100))}`)
+      continue
+    }
     rows.push({
       domain,
       // A blank severity defaults to the least severe option (silence) rather

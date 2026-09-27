@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import type { Response } from 'express'
-import { registerSseClient, broadcastConfig, broadcastAll } from './scanner-sse.js'
+import { registerSseClient, broadcastConfig, broadcastAll, startSseHeartbeat } from './scanner-sse.js'
 
 function fakeRes(): Response & { write: ReturnType<typeof vi.fn> } {
   return { write: vi.fn() } as unknown as Response & { write: ReturnType<typeof vi.fn> }
@@ -117,3 +117,46 @@ describe('broadcastAll — with clients registered', () => {
     expect(b.write).toHaveBeenCalledWith('data: {"everyone":true}\n\n')
   })
 })
+
+describe('startSseHeartbeat', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  function streamRes() {
+    return { write: vi.fn(), end: vi.fn() } as unknown as Response & { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }
+  }
+
+  it('keeps the stream alive while the session is still allowed', async () => {
+    vi.useFakeTimers()
+    const res = streamRes()
+    const stop = startSseHeartbeat(res, async () => true, 1000)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(res.write).toHaveBeenCalledTimes(3)
+    expect(res.end).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('ends the stream, and stops checking, once the session is gone', async () => {
+    vi.useFakeTimers()
+    const res = streamRes()
+    let allowed = true
+    const stillAllowed = vi.fn(async () => allowed)
+    startSseHeartbeat(res, stillAllowed, 1000)
+    await vi.advanceTimersByTimeAsync(1000)
+    allowed = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(res.end).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(stillAllowed).toHaveBeenCalledTimes(2)
+    expect(res.write).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops when the connection closes', async () => {
+    vi.useFakeTimers()
+    const res = streamRes()
+    const stop = startSseHeartbeat(res, async () => true, 1000)
+    stop()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(res.write).not.toHaveBeenCalled()
+  })
+})
+

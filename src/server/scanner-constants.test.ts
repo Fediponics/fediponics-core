@@ -99,6 +99,12 @@ describe('isDomainInSet', () => {
   })
 })
 
+// Refreshes smaller than half the list in use are rejected, so a realistic
+// replacement has to be about as large as the bundled lists.
+function fullSizeList(...extra: string[]): string {
+  return [...extra, ...Array.from({ length: 80_000 }, (_, i) => `filler-${i}.example`)].join('\n')
+}
+
 describe('loadDisposableDomains', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -116,11 +122,29 @@ describe('loadDisposableDomains', () => {
   }
 
   it('replaces the domain set on successful fetch', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(new Response('fetched-only.example\n# comment\n', { status: 200 }))
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(fullSizeList('fetched-only.example', '# comment'), { status: 200 }))
     const { loadDisposableDomains: load, isDisposableDomain: isDis } = await importFresh()
     await load()
     expect(isDis('fetched-only.example')).toBe(true)
     expect(isDis('guerrillamail.com')).toBe(false)
+  })
+
+  it('drops entries covering mainstream providers, their MX hosts, or a public suffix above them', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(fullSizeList('gmail.com', 'Google.com', 'co.uk', 'com', 'bad.example'), { status: 200 }))
+    const { loadDisposableDomains: load, isDisposableDomain: isDis } = await importFresh()
+    await load()
+    expect(isDis('bad.example')).toBe(true)
+    expect(isDis('gmail.com')).toBe(false)
+    expect(isDis('gmail-smtp-in.l.google.com')).toBe(false)
+    expect(isDis('hotmail.co.uk')).toBe(false)
+  })
+
+  it('keeps the existing set when the fetched list is less than half its size', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('fetched-only.example\n', { status: 200 }))
+    const { loadDisposableDomains: load, isDisposableDomain: isDis } = await importFresh()
+    await load()
+    expect(isDis('fetched-only.example')).toBe(false)
+    expect(isDis('guerrillamail.com')).toBe(true)
   })
 
   it('keeps the existing set when fetch fails', async () => {
@@ -155,10 +179,17 @@ describe('loadDisposableAltDomains', () => {
   }
 
   it('replaces the alt domain set on successful fetch', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(new Response('alt-only.example\n', { status: 200 }))
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(fullSizeList('alt-only.example'), { status: 200 }))
     const { loadDisposableAltDomains: load, isAltDisposableDomain: isAlt } = await importFresh()
     await load()
     expect(isAlt('alt-only.example')).toBe(true)
+  })
+
+  it('keeps the existing alt set when the fetched list is less than half its size', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('alt-only.example\n', { status: 200 }))
+    const { loadDisposableAltDomains: load, isAltDisposableDomain: isAlt } = await importFresh()
+    await load()
+    expect(isAlt('alt-only.example')).toBe(false)
   })
 
   it('keeps the existing alt set when fetch fails', async () => {

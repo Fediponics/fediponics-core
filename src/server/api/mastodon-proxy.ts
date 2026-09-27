@@ -193,10 +193,14 @@ async function mastodonPut(session: ActiveSession, path: string, body: unknown) 
   return res.json()
 }
 
-// Reject IDs that contain path separators to prevent proxy path traversal
+// IDs are interpolated into the upstream path, so allow only the characters
+// real ones use: Mastodon's are numeric, and forks (Akkoma/Pleroma flake
+// ids) are alphanumeric. A denylist of separators missed dot segments —
+// "/api/v1/statuses/.." is normalised to "/api/v1/" by URL parsing, sending
+// the request (with the admin token) somewhere the route never intended.
 function safeId(id: string | string[]): string {
   const s = Array.isArray(id) ? id[0] : id
-  if (/[/?#]/.test(s)) throw new Error('Invalid ID')
+  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(s)) throw new Error('Invalid ID')
   return s
 }
 
@@ -271,6 +275,17 @@ router.get(
   handle((req) => mastodonGet(req.session!, `/api/v1/admin/accounts/${safeId(req.params.id)}`))
 )
 
+// Username for the action log and notifications, from Mastodon rather than
+// the (forgeable) request body. Looked up before the mutation: reject clears it.
+async function lookupUsername(session: ActiveSession, accountId: string): Promise<string | null> {
+  try {
+    const account = await mastodonGet(session, `/api/v1/admin/accounts/${accountId}`) as { username?: unknown }
+    return typeof account?.username === 'string' ? account.username : null
+  } catch {
+    return null
+  }
+}
+
 const ACCOUNT_ACTION_MAP: Record<string, 'suspended' | 'silenced' | 'frozen' | 'sensitized'> = {
   suspend: 'suspended',
   silence: 'silenced',
@@ -283,9 +298,12 @@ router.post(
   handle(async (req) => {
     const session = req.session!
     const accountId = safeId(req.params.id)
-    const { type, username, ...rest } = req.body
-    const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/action`, { type, ...rest })
+    const { type, ...rest } = req.body
+    // Older clients still send `username`; never trusted or forwarded.
+    delete rest.username
     const dbAction = ACCOUNT_ACTION_MAP[type]
+    const username = dbAction ? await lookupUsername(session, accountId) : null
+    const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/action`, { type, ...rest })
     if (dbAction) {
       await recordScannerAction({
         instanceId: session.instance.id,
@@ -306,13 +324,14 @@ router.post(
   handle(async (req) => {
     const session = req.session!
     const accountId = safeId(req.params.id)
+    const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/approve`, {})
     await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'approved',
       source: 'admin',
-      username: req.body?.username ?? (result as MastodonAccountResult)?.username ?? null,
+      username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
     })
@@ -325,15 +344,14 @@ router.post(
   handle(async (req) => {
     const session = req.session!
     const accountId = safeId(req.params.id)
+    const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/reject`, {})
     await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'rejected',
       source: 'admin',
-      // Mastodon clears username on the returned Admin::Account after rejection,
-      // so the client passes it through the body to keep notifications readable.
-      username: req.body?.username ?? (result as MastodonAccountResult)?.username ?? null,
+      username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
     })
@@ -346,13 +364,14 @@ router.post(
   handle(async (req) => {
     const session = req.session!
     const accountId = safeId(req.params.id)
+    const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsuspend`, {})
     await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'unsuspended',
       source: 'admin',
-      username: req.body?.username ?? (result as MastodonAccountResult)?.username ?? null,
+      username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
     })
@@ -365,13 +384,14 @@ router.post(
   handle(async (req) => {
     const session = req.session!
     const accountId = safeId(req.params.id)
+    const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsilence`, {})
     await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
       action: 'unsilenced',
       source: 'admin',
-      username: req.body?.username ?? (result as MastodonAccountResult)?.username ?? null,
+      username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
     })

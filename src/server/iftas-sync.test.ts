@@ -101,6 +101,15 @@ describe('iftas-sync', () => {
       expect(actions[0]).toMatchObject({ status: 'applied', mastodon_block_id: 'blk_1' })
     })
 
+    it.each(['com', 'social', 'test.social'])('never applies or queues %s (a TLD, or this server itself)', async (domain) => {
+      db.setIftasSubscription(instanceId, 'dni', { enabled: true, autoApply: true })
+      db.diffAndApplyIftasEntries('dni', [entry({ domain })])
+      mockLiveState(mastodon, [])
+      await sync.applyNewIftasEntries('dni')
+      expect(mastodon.mastodonRequest).not.toHaveBeenCalled()
+      expect(db.getIftasDomainActionsForInstance(instanceId)).toHaveLength(0)
+    })
+
     it('flags a conflict instead of applying when the domain is explicitly allowed', async () => {
       db.diffAndApplyIftasEntries('dni', [entry()])
       mockLiveState(mastodon, [], ['spam.example'])

@@ -123,6 +123,12 @@ const PINNABLE_FEATURES: ReadonlyArray<PinnableFeature> = [
   },
 ]
 
+// Pins reference tokens by FK, so a pin to another instance's token would
+// block that token's (and that instance's) deletion.
+export function tokenBelongsToInstance(tokenId: string, instanceId: string): boolean {
+  return db.prepare('SELECT 1 FROM tokens WHERE id = ? AND instance_id = ?').get(tokenId, instanceId) !== undefined
+}
+
 function clearPreferredTokenReferences(tokenId: string): void {
   for (const { table } of PINNABLE_FEATURES) {
     db.prepare(`UPDATE ${table} SET preferred_token_id = NULL WHERE preferred_token_id = ?`).run(tokenId)

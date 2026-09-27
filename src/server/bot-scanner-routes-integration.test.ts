@@ -211,6 +211,43 @@ describe('POST /bot-scanner/run — rate limit', () => {
   })
 })
 
+describe('POST /bot-scanner/run — entitlement gate', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => {
+    env = await loadApp()
+    env.botScanner.__testing.reset()
+  })
+  afterEach(async () => {
+    vi.unstubAllGlobals()
+    ;(await import('./entitlements-hooks.js')).setEntitlementsHook(null)
+  })
+
+  // The route authenticates with a Mastodon token, not a session, so the
+  // /api gate a deployment may apply never sees it.
+  it('returns 402 and does not scan when the deployment reports the external scan API disabled', async () => {
+    const { instanceId } = await seedInstance()
+    const { setEntitlementsHook } = await import('./entitlements-hooks.js')
+    setEntitlementsHook(() => ({
+      scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true,
+      customListsEnabled: true, onboardingEnabled: true, externalScanApiEnabled: false,
+    }))
+    vi.stubGlobal('fetch', scriptedFetch([
+      { match: 'verify_credentials', status: 200, body: { username: 'u', role: { permissions: '1' } } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [] },
+    ]))
+
+    const res = await request(env.app)
+      .post('/bot-scanner/run')
+      .set('Authorization', 'Bearer good-token')
+      .set('X-Mastodon-Instance', 'https://example.social')
+      .send({})
+
+    expect(res.status).toBe(402)
+    // Not counted against the per-minute limit, since no scan ran.
+    expect(env.botScanner.__testing.check(instanceId)).toBeNull()
+  })
+})
+
 describe('POST /bot-scanner/run — orphan warning surfacing', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => {
