@@ -1,4 +1,4 @@
-import { useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { apiFetch, onRateLimitUpdate } from '../lib/api.ts'
 import { parseSseEvent, isIftasPendingCountEvent } from '../lib/sseEvent.ts'
 import { useEffect, useState } from 'react'
@@ -64,6 +64,12 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const scannerActionsNotifications = activeTab === 'scanner_actions' && detailSegment === 'notifications'
   const accountDetailId = activeTab === 'accounts' && detailSegment ? detailSegment : null
   const reportDetailId = activeTab === 'reports' && detailSegment ? detailSegment : null
+  // An inactive subscription 402s every instance tab, so hide them and send
+  // the session to the tab that lets it subscribe.
+  const inactiveHome = auth.subscription_active === false
+    ? footerTabs.find(t => t.homeWhenInactive)?.id ?? null
+    : null
+  const locked = inactiveHome != null
 
   const [scannerStatus, setScannerStatus] = useState<ScannerStatus | null>(null)
   const [rateLimits, setRateLimits] = useState<RateLimitInfo | null>(null)
@@ -80,6 +86,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
     : null
 
   useEffect(() => {
+    if (locked) return
     const es = new EventSource('/api/scanner/stream')
     es.onmessage = (e: MessageEvent<string>) => {
       const d = parseSseEvent(e.data)
@@ -99,22 +106,23 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
       }
     }
     return () => es.close()
-  }, [handleSseMessage])
+  }, [handleSseMessage, locked])
 
   useEffect(() => {
-    fetch('/api/rate-limits').then(r => r.ok ? r.json() : null).then(d => d && setRateLimits(d))
+    if (!locked) fetch('/api/rate-limits').then(r => r.ok ? r.json() : null).then(d => d && setRateLimits(d))
     return onRateLimitUpdate(setRateLimits)
-  }, [])
+  }, [locked])
 
   // One-shot for the initial value; the SSE handler above keeps it live
   // afterwards (server broadcasts iftas_pending_count on every queue change,
   // from any instance/admin/background tick — not just this browser tab).
   useEffect(() => {
+    if (locked) return
     apiFetch('/api/iftas/queue?status=pending')
       .then(r => r.ok ? r.json() : null)
       .then(d => d && setIftasPendingCount(d.total))
       .catch(() => {})
-  }, [])
+  }, [locked])
 
   const isCurrentAuthedHost = isAppRoute || !segments[0] || segments[0] === instanceHost || INSTANCE_TABS.some(t => t.id === segments[0])
   const activeTabDef = allTabs.find(t => t.id === activeTab)
@@ -136,7 +144,11 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   }
 
   const showAdmin = isAdminOrOwner(auth.app_role) && appTabs.length > 0
-  const sidebarInstanceTabs = INSTANCE_TABS
+  const sidebarInstanceTabs = locked ? [] : INSTANCE_TABS
+
+  if (locked && INSTANCE_TABS.some(t => t.id === activeTab)) {
+    return <Navigate to={`/${inactiveHome}`} replace />
+  }
 
   return (
     <div id={DASHBOARD_ROOT_ID} className="h-screen flex flex-col relative" style={{ backgroundColor: '#f3f4f6', isolation: 'isolate' }}>

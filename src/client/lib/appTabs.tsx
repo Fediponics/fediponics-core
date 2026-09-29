@@ -14,6 +14,9 @@ export interface DashboardTabDef {
   // navigated into the feature it belongs to, rather than a permanent
   // top-level destination.
   parentId?: string
+  // Where the dashboard sends a session whose subscription isn't active
+  // (auth.subscription_active === false). Instance tabs are hidden until then.
+  homeWhenInactive?: boolean
 }
 
 export interface RenderAppTabCtx {

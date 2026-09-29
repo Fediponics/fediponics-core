@@ -18,4 +18,7 @@ export interface AuthStatus {
   app_role?: 'owner' | 'admin' | 'user'
   instance_color?: string | null
   entitlements?: ClientEntitlements
+  // SaaS-only: false when the instance's org has no active subscription.
+  // Undefined on self-hosted — treat as active.
+  subscription_active?: boolean
 }
