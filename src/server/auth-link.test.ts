@@ -9,7 +9,7 @@ process.env.ALLOW_TEST_INSTANCE = 'http://mock.test'
 
 // /auth/callback talks to Mastodon through instanceFetch (undici), which
 // bypasses globalThis.fetch — mock the ssrf module directly.
-const instanceFetchSpy = vi.fn(async () => new Response('{}', { status: 200 }))
+const instanceFetchSpy = vi.fn(async (_url: string) => new Response('{}', { status: 200 }))
 vi.mock('./ssrf.js', async () => {
   const actual = await vi.importActual<typeof import('./ssrf.js')>('./ssrf.js')
   return { ...actual, instanceFetch: instanceFetchSpy }
@@ -346,5 +346,56 @@ describe('abandoned instance registrations', () => {
     const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'http://mock.test' })
     expect(res.status).toBe(200)
     expect(env.rawDb.prepare('SELECT 1 FROM pending_oauth_states WHERE instance_id = ?').get(id)).toBeDefined()
+  })
+})
+
+describe('sign-in against a non-Mastodon server', () => {
+  let env: Env
+  beforeEach(async () => { env = await loadApp() })
+
+  function scriptServer(software: string | null, appsStatus = 404) {
+    instanceFetchSpy.mockClear()
+    instanceFetchSpy.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/apps')) return new Response('', { status: appsStatus })
+      if (software == null) return new Response('Not Found', { status: 404 })
+      if (url.endsWith('/.well-known/nodeinfo')) {
+        return new Response(JSON.stringify({ links: [{ rel: 'http://nodeinfo.diaspora.software/ns/schema/2.1', href: 'http://mock.test/nodeinfo/2.1' }] }))
+      }
+      return new Response(JSON.stringify({ software: { name: software } }))
+    })
+  }
+
+  function login() {
+    return request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'mock.test' })
+  }
+
+  it('reports unsupported_platform with the software name and stores nothing', async () => {
+    scriptServer('misskey')
+    const res = await login()
+    expect(res.status).toBe(400)
+    expect(res.body).toEqual({ error: 'unsupported_platform', software: 'misskey' })
+    expect(env.rawDb.prepare('SELECT id FROM instances').all()).toEqual([])
+  })
+
+  it('keeps the retryable registration error on a transient failure, whatever the software', async () => {
+    scriptServer('kmyblue', 503)
+    const res = await login()
+    expect(res.status).toBe(502)
+    expect(res.body.error).toMatch(/Failed to register app/)
+    expect(instanceFetchSpy.mock.calls.some(([url]) => url.includes('nodeinfo'))).toBe(false)
+  })
+
+  it('keeps the generic registration error when nodeinfo is unavailable', async () => {
+    scriptServer(null)
+    const res = await login()
+    expect(res.status).toBe(502)
+    expect(res.body.error).toMatch(/Failed to register app/)
+  })
+
+  it('keeps the generic registration error for a Mastodon server', async () => {
+    scriptServer('mastodon')
+    const res = await login()
+    expect(res.status).toBe(502)
+    expect(res.body.error).toMatch(/Failed to register app/)
   })
 })

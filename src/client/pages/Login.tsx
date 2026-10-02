@@ -1,6 +1,6 @@
 import { useState, useEffect, FormEvent } from 'react'
 import FediponicsWordmark from 'saas_else_core/components/FediponicsWordmark'
-import { startOauth } from '../lib/startOauth.ts'
+import { startOauth, unsupportedPlatformMessage } from '../lib/startOauth.ts'
 
 export interface LoginProps {
   onLogin: () => void
@@ -18,7 +18,9 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
   const [loading, setLoading] = useState(false)
   const params = new URLSearchParams(window.location.search)
   const [error, setError] = useState(
-    params.get('error') === 'not_staff'
+    params.get('error') === 'unsupported_platform'
+      ? unsupportedPlatformMessage(params.get('software'))
+      : params.get('error') === 'not_staff'
       ? 'Access denied. You must be a staff member on your Mastodon instance to sign in.'
       : params.get('error') === 'insufficient_permissions'
       ? 'Access denied. Your account was not granted admin:read permissions by your instance.'

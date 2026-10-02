@@ -8,6 +8,7 @@ import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 import { nowUnix } from './db/time.js'
+import { detectInstanceSoftware } from './instance-software.js'
 
 export interface AuthHooks {
   onLoginToken?: (state: string, token: string) => void | Promise<void>
@@ -136,7 +137,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   
   type OauthStart =
     | { ok: true; state: string; authUrl: string }
-    | { ok: false; status: number; error: string }
+    | { ok: false; status: number; error: string; software?: string }
 
   // Shared by GET /auth/login and POST /auth/link: validates the instance,
   // registers the OAuth app if needed, and records a pending state.
@@ -202,6 +203,13 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       })
   
       if (!regRes.ok) {
+        // A missing endpoint means a non-Mastodon API (e.g. Misskey); other
+        // failures may be transient, so keep the retryable error for those.
+        const endpointMissing = regRes.status === 404 || regRes.status === 405
+        const software = endpointMissing ? await detectInstanceSoftware(instanceUrl) : null
+        if (software != null && software !== 'mastodon') {
+          return { ok: false, status: 400, error: 'unsupported_platform', software }
+        }
         return { ok: false, status: 502, error: `Failed to register app with ${instanceUrl}` }
       }
 
@@ -239,7 +247,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     try {
       const body = (req.body ?? {}) as { instance?: unknown; invite?: unknown }
       const started = await startOauthFlow(body.instance, null)
-      if (!started.ok) { res.status(started.status).json({ error: started.error }); return }
+      if (!started.ok) { res.status(started.status).json({ error: started.error, software: started.software }); return }
 
       if (typeof body.invite === 'string' && body.invite) await hooks.onLoginToken?.(started.state, body.invite)
 
@@ -264,7 +272,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       if (!appUserId) { res.status(400).json({ error: 'No app user associated with session' }); return }
 
       const started = await startOauthFlow((req.body as { instance?: unknown } | undefined)?.instance, appUserId)
-      if (!started.ok) { res.status(started.status).json({ error: started.error }); return }
+      if (!started.ok) { res.status(started.status).json({ error: started.error, software: started.software }); return }
 
       setOauthStateCookie(req, res, started.state)
       res.json({ url: started.authUrl })
@@ -466,14 +474,18 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       return
     }
   
-    if (!tokenHasScope(tokenData.scope, 'admin:read')) {
-      res.redirect(`${FRONTEND_URL}/signin?error=insufficient_permissions`)
-      return
-    }
-  
     const perms = parseRolePermissions(account)
-    if (!hasStaffPermissions(perms)) {
-      res.redirect(`${FRONTEND_URL}/signin?error=not_staff`)
+    const hasAdminRead = tokenHasScope(tokenData.scope, 'admin:read')
+    if (!hasAdminRead || !hasStaffPermissions(perms)) {
+      // Servers with a Mastodon-compatible client API (Pleroma, GoToSocial,
+      // Sharkey...) get this far but have no role. Mastodon 4+ forks do, so
+      // their non-staff users still get not_staff.
+      const software = account.role == null ? await detectInstanceSoftware(instance.instance_url) : null
+      if (software != null && software !== 'mastodon') {
+        res.redirect(`${FRONTEND_URL}/signin?error=unsupported_platform&software=${encodeURIComponent(software)}`)
+        return
+      }
+      res.redirect(`${FRONTEND_URL}/signin?error=${hasAdminRead ? 'not_staff' : 'insufficient_permissions'}`)
       return
     }
   

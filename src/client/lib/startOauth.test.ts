@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { startOauth } from './startOauth.ts'
+import { startOauth, unsupportedPlatformMessage } from './startOauth.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -32,6 +32,16 @@ describe('startOauth', () => {
     expect(location.href).toBe('')
   })
 
+  it('names the unsupported server software', async () => {
+    stub(400, { error: 'unsupported_platform', software: 'misskey' })
+    expect(await startOauth('/auth/login', { instance: 'x' })).toBe("Misskey isn't supported yet. Fediponics currently works with Mastodon servers only.")
+  })
+
+  it('capitalizes unknown software names for unsupported servers', async () => {
+    stub(400, { error: 'unsupported_platform', software: 'mitra' })
+    expect(await startOauth('/auth/login', { instance: 'x' })).toMatch(/^Mitra isn't supported yet/)
+  })
+
   it('passes through a readable server error', async () => {
     stub(400, { error: 'Invalid instance URL' })
     expect(await startOauth('/auth/link', { instance: 'x' })).toBe('Invalid instance URL')
@@ -41,5 +51,12 @@ describe('startOauth', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
     vi.stubGlobal('location', { href: '' })
     expect(await startOauth('/auth/login', { instance: 'x' })).toMatch(/Could not start sign-in/)
+  })
+})
+
+describe('unsupportedPlatformMessage', () => {
+  it('falls back to a generic name for a missing or malformed software param', () => {
+    expect(unsupportedPlatformMessage(null)).toMatch(/^This server isn't supported yet/)
+    expect(unsupportedPlatformMessage('Evil Corp: click here')).toMatch(/^This server isn't supported yet/)
   })
 })
