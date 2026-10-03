@@ -113,6 +113,12 @@ export const SIGNAL_LABELS: Record<string, string> = {
   crossBio: 'Bio text reused across instances',
 }
 
+// Reverse lookup for views that only have the display label (stats panel).
+const KEY_BY_LABEL = new Map(Object.entries(SIGNAL_LABELS).map(([key, label]) => [label, key]))
+export function signalKeyForLabel(label: string): string | undefined {
+  return KEY_BY_LABEL.get(label)
+}
+
 // The set of stable signal keys the scorers may emit. Deriving it from
 // SIGNAL_LABELS ties every emitted key to a display label at compile
 // time: a typo'd or renamed key in a scorer's sig(...) call becomes a

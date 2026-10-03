@@ -12,6 +12,7 @@ import { DisposableEmailSection } from './DisposableEmailSection.tsx'
 import { EmailDomainSection } from './EmailDomainSection.tsx'
 import { IpSignalsSection } from './IpSignalsSection.tsx'
 import { LockableSection } from './LockableSection.tsx'
+import { sectionMatchesFilter } from './scoringFilter.ts'
 import {
   HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, EMAIL_TLD_SIGS, ACCOUNT_SIGNUP_SIGS, COMMERCIAL_STATIC_SIGS,
   USERNAME_SIGS, DISPOSABLE_EMAIL_SIGS, EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG, ACCOUNT_PROFILE_SIGS,
@@ -97,10 +98,18 @@ interface Props {
   // overrides (Basic tier) — the sections below that edit custom lists
   // are visually locked and show default values only.
   customListsLocked?: boolean
+  // Filter query, owned by the parent so sections rendered outside this one
+  // (vendor reputation, deployment extras) follow the same box. Falls back
+  // to local state when omitted.
+  filterText?: string; setFilterText?: (v: string) => void
+  // Checks living in those outside sections, for the "No checks match" note.
+  extraSearch?: Array<{ title: string; signals: Array<{ label: string; desc: string }> }>
 }
 
 export function ScoringTestsSection(p: Props) {
-  const [filterText, setFilterText] = useState('')
+  const [localFilter, setLocalFilter] = useState('')
+  const filterText = p.filterText ?? localFilter
+  const setFilterText = p.setFilterText ?? setLocalFilter
 
   const uSig = signalAccessor(p.usernameSignals, p.setUsernameSignals)
   const aSig = signalAccessor(p.accountSignals, p.setAccountSignals)
@@ -112,7 +121,8 @@ export function ScoringTestsSection(p: Props) {
     SECTION_TITLES.some(t => t.toLowerCase().includes(q)) ||
     ALL_STATIC_SIGS.some(s => s.label.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q)) ||
     p.keywordLists.some(l => l.label.toLowerCase().includes(q)) ||
-    p.customKeywordGroups.some(g => g.label.toLowerCase().includes(q))
+    p.customKeywordGroups.some(g => g.label.toLowerCase().includes(q)) ||
+    (p.extraSearch ?? []).some(s => sectionMatchesFilter(s.title, s.signals, filterText))
   )
 
   return (

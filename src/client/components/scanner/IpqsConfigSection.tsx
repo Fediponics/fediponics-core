@@ -1,4 +1,5 @@
 import type React from 'react'
+import { ipqsSigs } from './scoring-signal-defs.ts'
 import { IpqsGroup, IpqsSection, IpqsRow, FraudBandTable, CountryTable } from './IpqsWidgets.tsx'
 import type { IpqsEmailState, IpqsIpState } from './types.ts'
 
@@ -14,6 +15,7 @@ export function IpqsConfigSection({
   saveAbuseipdbKey, removeAbuseipdbKey,
   ipqsEmail, setIpqsEmail,
   ipqsIp, setIpqsIp,
+  filterText,
 }: {
   ipVendor: 'ipqs' | 'abuseipdb'; setIpVendor: (v: 'ipqs' | 'abuseipdb') => void
   ipqsHasKey: boolean; ipqsMaskedKey: string | null
@@ -28,6 +30,7 @@ export function IpqsConfigSection({
   saveAbuseipdbKey: () => void; removeAbuseipdbKey: () => void
   ipqsEmail: IpqsEmailState; setIpqsEmail: React.Dispatch<React.SetStateAction<IpqsEmailState>>
   ipqsIp: IpqsIpState; setIpqsIp: React.Dispatch<React.SetStateAction<IpqsIpState>>
+  filterText?: string
 }) {
   const setEmail = <K extends keyof IpqsEmailState>(k: K, v: IpqsEmailState[K]) =>
     setIpqsEmail(prev => ({ ...prev, [k]: v }))
@@ -36,6 +39,12 @@ export function IpqsConfigSection({
   const isIpqs = ipVendor === 'ipqs'
   const hasKey = isIpqs ? ipqsHasKey : abuseipdbHasKey
   const isEnabled = isIpqs ? ipqsEnabled : abuseipdbEnabled
+  // Label/desc/filter props for one vendor check, by its scored-signal key.
+  const sigs = ipqsSigs(ipVendor)
+  const sig = (key: string) => {
+    const d = sigs.find((s) => s.key === key)
+    return { label: d?.label ?? key, desc: d?.desc ?? '', filterText, signalKey: key }
+  }
 
   return (
     <div className="pt-3 border-t border-gray-100">
@@ -186,12 +195,11 @@ export function IpqsConfigSection({
 
         {hasKey && isEnabled && (
           <div className="space-y-2 pt-1">
-            <IpqsGroup label="Composite fraud score" note="A single black-box score computed from many signals. Use this as a quick all-in-one signal.">
+            <IpqsGroup label="Composite fraud score" filterText={filterText} signals={ipqsSigs(ipVendor, 'composite')} note="A single black-box score computed from many signals. Use this as a quick all-in-one signal.">
               {isIpqs && (
                 <IpqsSection title="IPQS Email Checks" count={1}>
                   <FraudBandTable
-                    label="Email fraud score"
-                    desc="Score awarded when IPQS fraud_score meets a band threshold"
+                    {...sig('ipqsFraudScore')}
                     enabled={ipqsEmail.fraudEnabled}
                     onToggle={() => setEmail('fraudEnabled', !ipqsEmail.fraudEnabled)}
                     bands={ipqsEmail.fraudBands}
@@ -201,8 +209,7 @@ export function IpqsConfigSection({
               )}
               <IpqsSection title={isIpqs ? 'IPQS IP Checks' : 'AbuseIPDB IP Checks'} count={1}>
                 <FraudBandTable
-                  label="IP abuse score"
-                  desc={isIpqs ? 'Score awarded when IPQS fraud_score meets a band threshold' : 'Score awarded when AbuseIPDB abuseConfidenceScore meets a band threshold'}
+                  {...sig('ipqsIpFraudScore')}
                   enabled={ipqsIp.fraudEnabled}
                   onToggle={() => setIp('fraudEnabled', !ipqsIp.fraudEnabled)}
                   bands={ipqsIp.fraudBands}
@@ -212,6 +219,8 @@ export function IpqsConfigSection({
             </IpqsGroup>
             <IpqsGroup
               label="Individual signals"
+              filterText={filterText}
+              signals={ipqsSigs(ipVendor, 'individual')}
               note={isIpqs
                 ? 'Discrete signals returned by IPQS. Use these as an alternative to the above composite fraud score for fine-grained control.'
                 : 'Discrete signals derived from AbuseIPDB data.'}
@@ -219,40 +228,35 @@ export function IpqsConfigSection({
               {isIpqs && (
                 <IpqsSection title="IPQS Email Checks" count={5}>
                   <IpqsRow
-                    label="Honeypot / spam trap"
-                    desc="Email is a known honeypot or spam trap"
+                    {...sig('ipqsHoneypot')}
                     enabled={ipqsEmail.honeypotEnabled}
                     onToggle={() => setEmail('honeypotEnabled', !ipqsEmail.honeypotEnabled)}
                     score={ipqsEmail.honeypotScore}
                     onScore={(v) => setEmail('honeypotScore', v)}
                   />
                   <IpqsRow
-                    label="Spam trap score ≥ 75"
-                    desc="High spam trap score (fires only if not honeypot)"
+                    {...sig('ipqsSpamTrap')}
                     enabled={ipqsEmail.spamTrapEnabled}
                     onToggle={() => setEmail('spamTrapEnabled', !ipqsEmail.spamTrapEnabled)}
                     score={ipqsEmail.spamTrapScore}
                     onScore={(v) => setEmail('spamTrapScore', v)}
                   />
                   <IpqsRow
-                    label="Disposable address"
-                    desc="Temporary/throwaway email provider"
+                    {...sig('ipqsDisposable')}
                     enabled={ipqsEmail.disposableEnabled}
                     onToggle={() => setEmail('disposableEnabled', !ipqsEmail.disposableEnabled)}
                     score={ipqsEmail.disposableScore}
                     onScore={(v) => setEmail('disposableScore', v)}
                   />
                   <IpqsRow
-                    label="Recent abuse"
-                    desc="Email has recent abuse history"
+                    {...sig('ipqsRecentAbuse')}
                     enabled={ipqsEmail.recentAbuseEnabled}
                     onToggle={() => setEmail('recentAbuseEnabled', !ipqsEmail.recentAbuseEnabled)}
                     score={ipqsEmail.recentAbuseScore}
                     onScore={(v) => setEmail('recentAbuseScore', v)}
                   />
                   <IpqsRow
-                    label="Data breach"
-                    desc="Email found in a known data breach"
+                    {...sig('ipqsLeaked')}
                     enabled={ipqsEmail.leakedEnabled}
                     onToggle={() => setEmail('leakedEnabled', !ipqsEmail.leakedEnabled)}
                     score={ipqsEmail.leakedScore}
@@ -264,24 +268,21 @@ export function IpqsConfigSection({
                 {isIpqs && (
                   <>
                     <IpqsRow
-                      label="Bot activity"
-                      desc="IP is associated with automated bot activity"
+                      {...sig('ipqsBot')}
                       enabled={ipqsIp.botEnabled}
                       onToggle={() => setIp('botEnabled', !ipqsIp.botEnabled)}
                       score={ipqsIp.botScore}
                       onScore={(v) => setIp('botScore', v)}
                     />
                     <IpqsRow
-                      label="Known proxy"
-                      desc="IP is a known proxy (skipped for Tor)"
+                      {...sig('ipqsProxy')}
                       enabled={ipqsIp.proxyEnabled}
                       onToggle={() => setIp('proxyEnabled', !ipqsIp.proxyEnabled)}
                       score={ipqsIp.proxyScore}
                       onScore={(v) => setIp('proxyScore', v)}
                     />
                     <IpqsRow
-                      label="VPN"
-                      desc="IP is a known VPN (skipped for Tor); VPNs IPQS reports as currently inactive score less"
+                      {...sig('ipqsVpn')}
                       enabled={ipqsIp.vpnEnabled}
                       onToggle={() => setIp('vpnEnabled', !ipqsIp.vpnEnabled)}
                       score={ipqsIp.vpnScore}
@@ -290,16 +291,14 @@ export function IpqsConfigSection({
                   </>
                 )}
                 <IpqsRow
-                  label="Recent abuse"
-                  desc={isIpqs ? 'IP has recent abuse history; score scales with abuse velocity (high/medium/low)' : 'IP has abuse reports on AbuseIPDB; score scales with report volume and how many distinct users reported it'}
+                  {...sig('ipqsIpRecentAbuse')}
                   enabled={ipqsIp.recentAbuseEnabled}
                   onToggle={() => setIp('recentAbuseEnabled', !ipqsIp.recentAbuseEnabled)}
                   score={ipqsIp.recentAbuseScore}
                   onScore={(v) => setIp('recentAbuseScore', v)}
                 />
                 <CountryTable
-                  label="Signup country"
-                  desc={isIpqs ? 'Score accounts based on the country IPQS associates with the signup IP (negative scores lower risk)' : 'Score accounts based on the country AbuseIPDB associates with the signup IP (negative scores lower risk)'}
+                  {...sig('ipqsCountry')}
                   enabled={ipqsIp.countryEnabled}
                   onToggle={() => setIp('countryEnabled', !ipqsIp.countryEnabled)}
                   entries={ipqsIp.countryEntries}

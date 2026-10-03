@@ -108,12 +108,12 @@ export default function DashboardContent({
         )}
         {isCurrentAuthedHost && activeTab === 'scanner_stats' && (
           <GatedTab locked={auth.entitlements?.scannerStats === false} feature="scanner_stats">
-            <ScannerStatsTab key={auth.instance_url} />
+            <ScannerStatsTab key={auth.instance_url} instanceHost={instanceHost} />
           </GatedTab>
         )}
         {isCurrentAuthedHost && activeTab === 'app_settings' && <AppSettingsTab myAppRole={auth.app_role ?? 'user'} />}
         {isCurrentAuthedHost && activeTab === 'app_users' && <AppUsersTab myAppRole={auth.app_role ?? 'user'} />}
-        {isCurrentAuthedHost && activeTab === 'app_stats' && <AppStatsTab />}
+        {isCurrentAuthedHost && activeTab === 'app_stats' && <AppStatsTab instanceHost={instanceHost} />}
         {isCurrentAuthedHost && activeTab === 'cache' && <CacheAdminTab detailSegment={detailSegment} />}
         {isCurrentAuthedHost && !CORE_RENDERED_IDS.has(activeTab) && renderAppTab(
           { activeTab, detailSegment, thirdSegment, auth }

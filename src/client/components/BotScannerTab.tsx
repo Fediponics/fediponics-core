@@ -16,8 +16,9 @@ import { useScannerFormState } from './scanner/useScannerFormState.ts'
 import { useApiKeyState } from './scanner/useApiKeyState.ts'
 import { ScannerStatusBanners } from './scanner/ScannerStatusBanners.tsx'
 import { ScannerActionRow } from './scanner/ScannerActionRow.tsx'
+import { SIGNAL_FOCUS_PARAM, signalFilterText, ipqsSigs } from './scanner/scoring-signal-defs.ts'
 import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
-import { getScannerExtraSections, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
+import { getScannerExtraSections, getScannerExtraSearch, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
 import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
 import { validateRegexGroup, MAX_REGEX_LINES } from '../../shared/scanner-regex.ts'
 import type { ClientEntitlements } from '../auth-types.ts'
@@ -56,6 +57,32 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
       resultPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
   }, [lastResult])
+
+  // "Filter checks" query, shared by every section that holds checks. A
+  // stats-page signal link (?signal=<key>) pre-fills it; once the matching
+  // row has rendered (some sections load async) we scroll to it.
+  const [focusSignal] = useState(() => new URLSearchParams(window.location.search).get(SIGNAL_FOCUS_PARAM))
+  const focusFilter = focusSignal ? signalFilterText(focusSignal) : null
+  const [filterText, setFilterText] = useState(focusFilter ?? '')
+  useEffect(() => {
+    if (loadingConfig || !focusFilter) return
+    let tries = 0
+    const tryScroll = (last: boolean) => {
+      // Rows tagged with their signal key win: two checks can share a label.
+      const marks = [...document.querySelectorAll('mark')]
+      const el = [...document.querySelectorAll('[data-signal-key]')].find((e) => e.getAttribute('data-signal-key') === focusSignal)
+        ?? marks.find((m) => m.parentElement?.textContent === focusFilter)
+        ?? (last ? marks[0] : undefined)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return !!el
+    }
+    if (tryScroll(false)) return
+    const t = setInterval(() => {
+      tries++
+      if (tryScroll(tries >= 20) || tries >= 20) clearInterval(t)
+    }, 150)
+    return () => clearInterval(t)
+  }, [loadingConfig, focusFilter, focusSignal])
 
   useEffect(() => onRateLimitUpdate(setRateLimits), [])
   useEffect(() => {
@@ -369,8 +396,16 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   // registry, but the ref use is deferred to child callbacks, never render.
   // eslint-disable-next-line react-hooks/refs
   const extraSections = getScannerExtraSections().map((Section, i) => (
-    <Section key={i} instanceUrl={instanceUrl} appRole={appRole} register={makeExtraRegister(Section)} />
+    <Section key={i} instanceUrl={instanceUrl} appRole={appRole} register={makeExtraRegister(Section)} filterText={filterText} />
   ))
+
+  // Checks outside ScoringTestsSection that the filter box also covers:
+  // extra sections, plus vendor checks while they're shown.
+  const vendorChecksShown = form.ipVendor === 'ipqs' ? ipqs.hasKey && form.ipqsEnabled : abuseipdb.hasKey && form.abuseipdbEnabled
+  const extraSearch = [
+    ...getScannerExtraSearch(),
+    ...(vendorChecksShown ? [{ title: 'IP reputation integration', signals: ipqsSigs(form.ipVendor) }] : []),
+  ]
 
   return (
     <div className="space-y-6">
@@ -728,6 +763,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           ipSignals={form.ipSignals} setIpSignals={form.setIpSignals}
           ipqsCount={form.ipVendor === 'abuseipdb' ? 3 : 11}
           customListsLocked={customListsLocked}
+          filterText={filterText} setFilterText={setFilterText}
+          extraSearch={extraSearch}
         />
 
         {/* Deployment-specific extra sections (e.g. SaaS cross-instance signals).
@@ -749,6 +786,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           saveAbuseipdbKey={abuseipdb.saveKey} removeAbuseipdbKey={abuseipdb.removeKey}
           ipqsEmail={form.ipqsEmail} setIpqsEmail={form.setIpqsEmail}
           ipqsIp={form.ipqsIp} setIpqsIp={form.setIpqsIp}
+          filterText={filterText}
         />
 
         {/* Action row */}

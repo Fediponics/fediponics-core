@@ -21,15 +21,37 @@ export interface ScannerExtraSectionProps {
   // registering the current handle — or null on unmount — so the parent can wire
   // them into the shared Save button. The parent passes a stable callback.
   register: (handle: ScannerExtraSectionHandle | null) => void
+  // Current "Filter checks" query, so the section can expand and highlight
+  // its matches like the core sections do.
+  filterText?: string
+}
+
+// What the "Filter checks" box can find in a section. `signalKey` ties a
+// row to its scored-signal key so stats links can land on it.
+export interface ScannerExtraSectionSearch {
+  title: string
+  signals: { label: string; desc: string; signalKey?: string }[]
 }
 
 export type ScannerExtraSection = (props: ScannerExtraSectionProps) => ReactNode
 
 const sections: ScannerExtraSection[] = []
+const searches = new Map<ScannerExtraSection, ScannerExtraSectionSearch>()
 
-export function registerScannerExtraSection(section: ScannerExtraSection): void {
+export function registerScannerExtraSection(section: ScannerExtraSection, search?: ScannerExtraSectionSearch): void {
   // Idempotent: re-imports (e.g. HMR) must not register the same section twice.
   if (!sections.includes(section)) sections.push(section)
+  if (search) searches.set(section, search)
+}
+
+export function getScannerExtraSearch(): ScannerExtraSectionSearch[] {
+  return [...searches.values()]
+}
+
+// True for a scored-signal key owned by a registered extra section, so
+// stats views can set those signals apart without core naming them.
+export function isScannerExtraSignal(key: string): boolean {
+  return getScannerExtraSearch().some((s) => s.signals.some((sig) => sig.signalKey === key))
 }
 
 export function getScannerExtraSections(): ScannerExtraSection[] {

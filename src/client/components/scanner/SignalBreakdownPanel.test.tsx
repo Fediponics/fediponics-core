@@ -2,7 +2,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import SignalBreakdownPanel from './SignalBreakdownPanel.tsx'
+import { registerScannerExtraSection } from '../../lib/scannerExtraSections.tsx'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -33,6 +35,36 @@ describe('SignalBreakdownPanel', () => {
     expect(screen.getByText('Suspicious bio')).toBeInTheDocument()
     expect(screen.getByText('20.00%')).toBeInTheDocument()
     expect(screen.getByText('% of 10 actioned accounts')).toBeInTheDocument()
+  })
+
+  it('colors signals owned by a registered extra section gold', async () => {
+    registerScannerExtraSection(() => null, {
+      title: 'Cross Instance',
+      signals: [{ label: 'Bio text reused', desc: '', signalKey: 'crossBio' }],
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(counts({
+      counts: [{ reason: 'Bio text reused across instances', count: 8 }, { reason: 'Suspicious bio', count: 2 }],
+    }))))
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    expect(await screen.findByText('Bio text reused across instances')).toHaveClass('text-amber-600')
+    expect(screen.getByText('Suspicious bio')).not.toHaveClass('text-amber-600')
+  })
+
+  it('links known signals to their check on the scanner page when given a scannerPath', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(counts({
+      counts: [{ reason: 'Empty bio', count: 8 }, { reason: 'Some legacy reason', count: 2 }],
+    }))))
+    render(<MemoryRouter><SignalBreakdownPanel endpoint="/api/app/signals" scannerPath="/example.social/bot_scanner" /></MemoryRouter>)
+    const link = await screen.findByRole('link', { name: /Empty bio/ })
+    expect(link).toHaveAttribute('href', '/example.social/bot_scanner?signal=emptyBio')
+    expect(screen.getAllByRole('link')).toHaveLength(1)
+  })
+
+  it('renders no links without a scannerPath', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(counts({ counts: [{ reason: 'Empty bio', count: 8 }] }))))
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    await screen.findByText('Empty bio')
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it('shows a debug line when there is no data yet', async () => {

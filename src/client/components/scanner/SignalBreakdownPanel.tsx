@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { apiFetch } from '../../lib/api.ts'
+import { signalKeyForLabel } from '../../../shared/scanner-signal-labels.ts'
+import { isScannerExtraSignal } from '../../lib/scannerExtraSections.tsx'
+import { SIGNAL_FOCUS_PARAM, signalFilterText } from './scoring-signal-defs.ts'
 import { MonthNav, YearNav, wrapMonth } from './StatsCharts.tsx'
 
 // `reason` is already a human-readable label, resolved and merged server-side
@@ -17,12 +21,15 @@ interface ReasonCountsData {
 // "Top scoring signals on actioned accounts," with a Month/Year/All
 // window. Shared by the app-admin stats page (with an instanceId filter)
 // and the per-instance stats page (endpoint already scoped, so omitted).
+// With `scannerPath`, each row links to that signal's check on the scanner page.
 export default function SignalBreakdownPanel({
   endpoint,
   instanceId,
+  scannerPath,
 }: {
   endpoint: string
   instanceId?: string | null
+  scannerPath?: string
 }) {
   const now = new Date()
   const currentYear = now.getFullYear()
@@ -121,12 +128,25 @@ export default function SignalBreakdownPanel({
         <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
           {counts.map(({ reason, count }) => {
             const pct = totalActioned > 0 ? (count / totalActioned) * 100 : 0
+            const key = signalKeyForLabel(reason)
+            // Signals from a deployment's extra sections (SaaS cross-instance) render gold.
+            const cross = !!key && isScannerExtraSignal(key)
+            const href = scannerPath && key && signalFilterText(key)
+              ? `${scannerPath}?${SIGNAL_FOCUS_PARAM}=${encodeURIComponent(key)}`
+              : null
+            const row = (
+              <>
+                <span className={`w-64 text-right shrink-0 truncate ${cross ? 'text-amber-600' : 'text-gray-500'} ${href ? 'group-hover:underline' : ''}`} title={reason}>{reason}</span>
+                <div className="flex-1 bg-gray-100 rounded-full h-2 overflow-hidden">
+                  <div className={`h-full rounded-full ${cross ? 'bg-amber-400' : 'bg-indigo-400'}`} style={{ width: `${(pct / max) * 100}%` }} />
+                </div>
+              </>
+            )
             return (
               <div key={reason} className="flex items-center gap-3 text-xs">
-                <span className="w-64 text-right text-gray-500 shrink-0 truncate" title={reason}>{reason}</span>
-                <div className="flex-1 bg-gray-100 rounded-full h-2 overflow-hidden">
-                  <div className="bg-indigo-400 h-full rounded-full" style={{ width: `${(pct / max) * 100}%` }} />
-                </div>
+                {href
+                  ? <Link to={href} className="group flex flex-1 min-w-0 items-center gap-3" aria-label={`Configure "${reason}" in the bot scanner`}>{row}</Link>
+                  : row}
                 <span className="w-14 tabular-nums text-gray-700 text-right">{pct.toFixed(2)}%</span>
               </div>
             )

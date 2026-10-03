@@ -3,6 +3,7 @@
 // subcomponents.
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { DECORATIVE_MIN_LETTERS } from '../../../shared/scanner-text-normalize.ts'
+import { getScannerExtraSearch } from '../../lib/scannerExtraSections.tsx'
 
 export type SigDef = { label: string; desc: string; subtract?: boolean }
 export type KeyedSigDef<K extends string> = SigDef & { key: K; link?: { href: string; label: string } }
@@ -153,3 +154,72 @@ export const ALL_STATIC_SIGS: SigDef[] = [
   ...USERNAME_SIGS, ...DISPOSABLE_EMAIL_SIGS, ...EMAIL_DOMAIN_SIGS, ...ACCOUNT_PROFILE_SIGS,
   ...ACTIVITY_SIGS, ...POST_SIGS, ...IP_SIGS,
 ]
+
+// Vendor reputation checks (IpqsConfigSection), keyed by scored-signal key.
+// `ipqsOnly` rows don't exist for AbuseIPDB; `abuseipdbDesc` swaps the wording.
+export type IpVendor = 'ipqs' | 'abuseipdb'
+type IpqsSigDef = KeyedSigDef<string> & { group: 'composite' | 'individual'; ipqsOnly?: boolean; abuseipdbDesc?: string }
+
+export const IPQS_SIGS: IpqsSigDef[] = [
+  { key: 'ipqsFraudScore', group: 'composite', ipqsOnly: true, label: 'Email fraud score', desc: 'Score awarded when IPQS fraud_score meets a band threshold' },
+  { key: 'ipqsIpFraudScore', group: 'composite', label: 'IP abuse score', desc: 'Score awarded when IPQS fraud_score meets a band threshold', abuseipdbDesc: 'Score awarded when AbuseIPDB abuseConfidenceScore meets a band threshold' },
+  { key: 'ipqsHoneypot', group: 'individual', ipqsOnly: true, label: 'Honeypot / spam trap', desc: 'Email is a known honeypot or spam trap' },
+  { key: 'ipqsSpamTrap', group: 'individual', ipqsOnly: true, label: 'Spam trap score ≥ 75', desc: 'High spam trap score (fires only if not honeypot)' },
+  { key: 'ipqsDisposable', group: 'individual', ipqsOnly: true, label: 'Disposable address', desc: 'Temporary/throwaway email provider' },
+  { key: 'ipqsRecentAbuse', group: 'individual', ipqsOnly: true, label: 'Recent abuse', desc: 'Email has recent abuse history' },
+  { key: 'ipqsLeaked', group: 'individual', ipqsOnly: true, label: 'Data breach', desc: 'Email found in a known data breach' },
+  { key: 'ipqsBot', group: 'individual', ipqsOnly: true, label: 'Bot activity', desc: 'IP is associated with automated bot activity' },
+  { key: 'ipqsProxy', group: 'individual', ipqsOnly: true, label: 'Known proxy', desc: 'IP is a known proxy (skipped for Tor)' },
+  { key: 'ipqsVpn', group: 'individual', ipqsOnly: true, label: 'VPN', desc: 'IP is a known VPN (skipped for Tor); VPNs IPQS reports as currently inactive score less' },
+  { key: 'ipqsIpRecentAbuse', group: 'individual', label: 'Recent abuse', desc: 'IP has recent abuse history; score scales with abuse velocity (high/medium/low)', abuseipdbDesc: 'IP has abuse reports on AbuseIPDB; score scales with report volume and how many distinct users reported it' },
+  { key: 'ipqsCountry', group: 'individual', label: 'Signup country', desc: 'Score accounts based on the country IPQS associates with the signup IP (negative scores lower risk)', abuseipdbDesc: 'Score accounts based on the country AbuseIPDB associates with the signup IP (negative scores lower risk)' },
+]
+
+// The vendor checks shown for `vendor`, with that vendor's wording.
+export function ipqsSigs(vendor: IpVendor, group?: IpqsSigDef['group']): KeyedSigDef<string>[] {
+  return IPQS_SIGS
+    .filter((d) => (vendor === 'ipqs' || !d.ipqsOnly) && (!group || d.group === group))
+    .map((d) => ({ key: d.key, label: d.label, desc: vendor === 'abuseipdb' && d.abuseipdbDesc ? d.abuseipdbDesc : d.desc }))
+}
+
+// "Filter checks" query that finds a scored signal (by its SIGNAL_LABELS
+// key) on the scanner page; null when the signal has no check there.
+export const SIGNAL_FOCUS_PARAM = 'signal'
+
+// Signals whose check has no keyed def above (or a differently-named one).
+const UNKEYED_FILTER_TEXT: Record<string, string> = {
+  suspiciousTld: 'Suspicious email TLD',
+  uncommonTld: 'Uncommon email TLD',
+  subdomain: 'Email domain subdomains',
+  nightSignup: 'Middle-of-night signup',
+  languageMismatch: 'Bio language check',
+  noAvatar: 'No profile picture',
+  emptyBio: 'Empty bio',
+  noHeader: 'No header/banner image',
+  noPosts: 'Zero posts',
+  inviteChain: 'Invite chain',
+  unconfirmedEmail: 'Unconfirmed email',
+  fieldsPaymentLink: 'Payment/fundraising links in profile fields',
+  fieldsCommercialLink: 'Commercial platform links in profile fields',
+  commercialKeyword: 'Commercial keyword lists',
+  commercialPromo: 'Commercial keyword lists',
+  customKeyword: 'Custom keyword groups',
+  decorativeScript: DECORATIVE_SIG.label,
+  domainAge: DOMAIN_AGE_SIG.label,
+  mxCustomProvider: MX_CUSTOM_PROVIDERS_SIG.label,
+}
+
+const KEYED_FILTER_TEXT = new Map<string, string>(
+  [...USERNAME_SIGS, ...DISPOSABLE_EMAIL_SIGS, ...EMAIL_DOMAIN_SIGS, ...ACCOUNT_PROFILE_SIGS, ...ACTIVITY_SIGS, ...POST_SIGS, ...IP_SIGS, ...IPQS_SIGS]
+    .map((d) => [d.key, d.label]),
+)
+
+export function signalFilterText(key: string): string | null {
+  const core = KEYED_FILTER_TEXT.get(key) ?? UNKEYED_FILTER_TEXT[key]
+  if (core) return core
+  for (const section of getScannerExtraSearch()) {
+    const hit = section.signals.find((sig) => sig.signalKey === key)
+    if (hit) return hit.label
+  }
+  return null
+}

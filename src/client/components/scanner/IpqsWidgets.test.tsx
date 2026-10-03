@@ -81,6 +81,13 @@ describe('IpqsScoreInput', () => {
   })
 })
 
+describe('IpqsRow — filter highlight', () => {
+  it('highlights the filter match in the label', () => {
+    render(<IpqsRow label="Known proxy" desc="d" enabled onToggle={() => {}} score={5} onScore={() => {}} filterText="proxy" />)
+    expect(screen.getByText('proxy', { selector: 'mark' })).toBeInTheDocument()
+  })
+})
+
 describe('IpqsRow', () => {
   it('shows the label and description', () => {
     render(<IpqsRow label="Bot activity" desc="IP is a bot" enabled={false} onToggle={vi.fn()} score={10} onScore={vi.fn()} />)
@@ -117,6 +124,14 @@ describe('IpqsGroup', () => {
     await userEvent.click(screen.getByRole('button', { name: /Individual signals/ }))
     expect(screen.getByText('child content')).toBeInTheDocument()
     expect(screen.getByText('a note')).toBeInTheDocument()
+  })
+
+  it('opens on its own when the filter matches one of its signals', () => {
+    const signals = [{ label: 'VPN', desc: 'IP is a known VPN' }]
+    const { rerender } = render(<IpqsGroup label="Individual signals" filterText="vpn" signals={signals}>child content</IpqsGroup>)
+    expect(screen.getByText('child content')).toBeInTheDocument()
+    rerender(<IpqsGroup label="Individual signals" filterText="tor exit" signals={signals}>child content</IpqsGroup>)
+    expect(screen.queryByText('child content')).not.toBeInTheDocument()
   })
 
   it('collapses again on a second click', async () => {
