@@ -250,6 +250,34 @@ describe('IFTAS routes', () => {
       expect(res.body.total).toBe(1)
     })
 
+    it('activity lists resolved actions newest first, skipping pending ones, other instances, and anything older than the window', async () => {
+      const { cookie, instanceId } = await env.seedSession()
+      const mk = (domain: string, kind: 'new' | 'retraction' = 'new') => env.db.createIftasDomainAction({ instanceId, listIds: ['dni'], domain, kind, suggestedSeverity: 'suspend' })
+      const auto = mk('auto.example')
+      const manual = mk('manual.example')
+      const old = mk('old.example')
+      mk('pending.example')
+      env.db.resolveIftasDomainAction(instanceId, auto.id, { status: 'applied', resolvedBy: null })
+      env.db.resolveIftasDomainAction(instanceId, manual.id, { status: 'dismissed', resolvedBy: 'admin' })
+      env.db.resolveIftasDomainAction(instanceId, old.id, { status: 'applied', resolvedBy: null })
+      const now = Math.floor(Date.now() / 1000)
+      const setResolvedAt = env.db.default.prepare('UPDATE iftas_domain_actions SET resolved_at = ? WHERE id = ?')
+      setResolvedAt.run(now - 60, auto.id)
+      setResolvedAt.run(now - 10, manual.id)
+      setResolvedAt.run(now - 120 * 24 * 60 * 60, old.id)
+
+      const other = await env.seedSession({ instanceUrl: 'https://other.social' })
+      const foreign = env.db.createIftasDomainAction({ instanceId: other.instanceId, listIds: ['dni'], domain: 'foreign.example', kind: 'new' })
+      env.db.resolveIftasDomainAction(other.instanceId, foreign.id, { status: 'applied', resolvedBy: null })
+
+      const res = await request(env.app).get('/api/iftas/activity').set('Cookie', cookie)
+      expect(res.status).toBe(200)
+      expect(res.body.actions.map((a: { domain: string }) => a.domain)).toEqual(['manual.example', 'auto.example'])
+      expect(res.body.actions[1]).toMatchObject({ status: 'applied', resolved_by: null })
+      expect(res.body.total).toBe(2)
+      expect(res.body.window_days).toBe(90)
+    })
+
     it('rejects an unknown status filter with 400 instead of 500', async () => {
       const { cookie } = await env.seedSession()
       const res = await request(env.app).get('/api/iftas/queue?status=bogus').set('Cookie', cookie)

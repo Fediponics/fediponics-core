@@ -8,7 +8,7 @@ import {
   getIftasListStats, getIftasSubscriptions, setIftasSubscription,
   getIftasDomainActionsForInstance, getIftasDomainActionsCountForInstance, getIftasDomainActionById, resolveIftasDomainAction, reopenIftasDomainAction,
   getIftasEffectiveToken, getIftasPreferredTokenId, setIftasPreferredToken, getTokensForInstance, tokenBelongsToInstance,
-  getIftasRateLimitPausedAt,
+  getIftasRateLimitPausedAt, getIftasActivityForInstance, getIftasActivityCountForInstance,
   type IftasActionStatus,
 } from './db/index.js'
 import { refreshAndSyncIftasList } from './iftas-tick.js'
@@ -167,6 +167,19 @@ router.get('/queue', (req: Request, res: Response) => {
   const actions = getIftasDomainActionsForInstance(instanceId, status, QUEUE_LIMIT)
   const total = getIftasDomainActionsCountForInstance(instanceId, status)
   res.json({ actions, total })
+})
+
+// GET /api/iftas/activity: what the subscriptions have actually done here
+// lately (blocks applied/removed, suggestions dismissed), newest first.
+const ACTIVITY_WINDOW_DAYS = 90
+const ACTIVITY_LIMIT = 200
+
+router.get('/activity', (req: Request, res: Response) => {
+  const instanceId = req.session!.instance.id
+  const since = Math.floor(Date.now() / 1000) - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60
+  const actions = getIftasActivityForInstance(instanceId, since, ACTIVITY_LIMIT)
+  const total = getIftasActivityCountForInstance(instanceId, since)
+  res.json({ actions, total, window_days: ACTIVITY_WINDOW_DAYS })
 })
 
 function loadPendingAction(req: Request, res: Response) {

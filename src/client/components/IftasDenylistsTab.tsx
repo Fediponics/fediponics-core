@@ -33,6 +33,8 @@ interface IftasDomainAction {
   conflict_note: string | null
   last_error: string | null
   created_at: number
+  resolved_at: number | null
+  resolved_by: string | null
 }
 
 const SEVERITY_LABELS: Record<string, { label: string; color: string }> = {
@@ -417,6 +419,80 @@ function ReviewQueueSection({ onTotalChange, onPendingCountDelta }: { onTotalCha
   )
 }
 
+function activityLabel(action: IftasDomainAction): { label: string; color: string } {
+  if (action.status === 'applied') {
+    return action.kind === 'retraction'
+      ? { label: 'Block removed', color: 'bg-green-100 text-green-700' }
+      : { label: 'Blocked', color: 'bg-red-100 text-red-700' }
+  }
+  return { label: action.kind === 'retraction' ? 'Block kept' : 'Dismissed', color: 'bg-gray-100 text-gray-600' }
+}
+
+function ActivitySection() {
+  const [actions, setActions] = useState<IftasDomainAction[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [windowDays, setWindowDays] = useState(90)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await apiFetch('/api/iftas/activity')
+        if (!res.ok) throw new Error(await parseApiError(res))
+        const { actions: data, total: totalCount, window_days } = await res.json()
+        setActions(data)
+        setTotal(totalCount)
+        setWindowDays(window_days)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load activity')
+      }
+    })()
+  }, [])
+
+  if (error) return <ApiErrorMessage error={error} />
+  if (!actions) return <div className="text-center py-12 text-gray-400">Loading activity...</div>
+
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-gray-500 mb-3 leading-relaxed">
+        Everything your IFTAS subscriptions have changed on this server in the last {windowDays} days:
+        blocks applied (automatically or from the review queue), blocks removed after IFTAS dropped a
+        domain, and suggestions you dismissed. A domain you'd already blocked yourself doesn't show up
+        here, since there was nothing to do.
+      </p>
+
+      {actions.length === 0 && (
+        <div className="text-center py-12 text-gray-400">No activity in the last {windowDays} days.</div>
+      )}
+
+      {total > actions.length && (
+        <p className="text-xs text-gray-400 mb-2">Showing the most recent {actions.length} of {total}.</p>
+      )}
+
+      {actions.map((action) => {
+        const { label, color } = activityLabel(action)
+        return (
+          <div key={action.id} className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center gap-4">
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-mono font-semibold text-sm text-gray-900">{action.domain}</span>
+                <span className={`text-xs px-2 py-0.5 rounded-full ${color}`}>{label}</span>
+                {action.status === 'applied' && action.kind === 'new' && <SeverityBadge severity={action.suggested_severity} />}
+                <span className="text-xs text-gray-400">from {action.list_ids.join(', ')}</span>
+              </div>
+              {action.suggested_public_comment && <p className="text-xs text-gray-400 mt-0.5">{action.suggested_public_comment}</p>}
+            </div>
+            <div className="text-xs text-gray-400 text-right shrink-0">
+              <div title={action.resolved_at ? new Date(action.resolved_at * 1000).toLocaleString() : undefined}>{timeAgo(action.resolved_at)}</div>
+              <div>{action.resolved_by ? `by @${action.resolved_by}` : 'automatic'}</div>
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 // Shared with FederationTab's collapsed summary so "how many need your
 // attention" reads the same way everywhere it shows up.
 export function PendingCountBadge({ count }: { count: number }) {
@@ -428,7 +504,7 @@ export function PendingCountBadge({ count }: { count: number }) {
   )
 }
 
-type SubTab = 'subscriptions' | 'queue'
+type SubTab = 'subscriptions' | 'queue' | 'activity'
 
 export default function IftasDenylistsTab({ livePendingCount }: { livePendingCount?: number } = {}) {
   const [subTab, setSubTab] = useState<SubTab>('subscriptions')
@@ -463,13 +539,13 @@ export default function IftasDenylistsTab({ livePendingCount }: { livePendingCou
   return (
     <div>
       <div className="flex gap-1 mb-6 bg-gray-100 rounded-xl p-1 w-fit">
-        {(['subscriptions', 'queue'] as SubTab[]).map((t) => (
+        {(['subscriptions', 'queue', 'activity'] as SubTab[]).map((t) => (
           <button
             key={t}
             onClick={() => setSubTab(t)}
             className={`flex items-center gap-1.5 px-4 py-1.5 text-sm rounded-lg font-medium transition-colors ${subTab === t ? 'bg-white text-gray-900 shadow-xs' : 'text-gray-500 hover:text-gray-700'}`}
           >
-            {t === 'subscriptions' ? 'Subscriptions' : 'Review Queue'}
+            {t === 'subscriptions' ? 'Subscriptions' : t === 'queue' ? 'Review Queue' : 'Activity'}
             {t === 'queue' && <PendingCountBadge count={pendingCount} />}
           </button>
         ))}
@@ -481,6 +557,7 @@ export default function IftasDenylistsTab({ livePendingCount }: { livePendingCou
           onPendingCountDelta={(delta) => setPendingCount((prev) => Math.max(0, prev + delta))}
         />
       )}
+      {subTab === 'activity' && <ActivitySection />}
     </div>
   )
 }

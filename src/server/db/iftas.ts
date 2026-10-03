@@ -341,6 +341,25 @@ export function getIftasDomainActionsCountForInstance(instanceId: string, status
   return (row as { count: number }).count
 }
 
+// Resolved actions (applied or dismissed, automatic or manual) since `since`,
+// newest first: the activity log. Older rows stay in the table regardless,
+// since the sync still reads them to know what's already been decided.
+export function getIftasActivityForInstance(instanceId: string, since: number, limit: number): IftasDomainAction[] {
+  const rows = db.prepare(`
+    SELECT * FROM iftas_domain_actions
+    WHERE instance_id = ? AND status != 'pending' AND resolved_at >= ?
+    ORDER BY resolved_at DESC, created_at DESC LIMIT ?
+  `).all(instanceId, since, limit)
+  return (rows as RawIftasDomainAction[]).map(parseAction)
+}
+
+export function getIftasActivityCountForInstance(instanceId: string, since: number): number {
+  const row = db.prepare(
+    "SELECT COUNT(*) as count FROM iftas_domain_actions WHERE instance_id = ? AND status != 'pending' AND resolved_at >= ?"
+  ).get(instanceId, since) as { count: number }
+  return row.count
+}
+
 // Domains this instance has fully resolved and has no open pending action
 // for: a domain already sitting in the review queue still flows through
 // the fan-out again (to pick up a merge from another subscribed list, or a
