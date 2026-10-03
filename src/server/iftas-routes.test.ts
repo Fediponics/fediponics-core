@@ -330,7 +330,7 @@ describe('IFTAS routes', () => {
 
       const res = await request(env.app).post(`/api/iftas/queue/${action.id}/approve`).set('Cookie', cookie).set('x-requested-with', 'test')
       expect(res.status).toBe(200)
-      expect(env.db.getIftasDomainActionById(instanceId, action.id)).toMatchObject({ status: 'applied', mastodon_block_id: 'blk_existing' })
+      expect(env.db.getIftasDomainActionById(instanceId, action.id)).toMatchObject({ status: 'applied', mastodon_block_id: 'blk_existing', adopted_existing: true })
     })
 
     it('approve upgrades an existing weaker block via PUT for an "upgrade" conflict item, instead of reporting success while doing nothing', async () => {

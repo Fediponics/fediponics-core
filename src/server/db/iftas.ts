@@ -256,15 +256,18 @@ export interface IftasDomainAction {
   reject_media: boolean
   reject_reports: boolean
   obfuscate: boolean
+  // Resolved as 'applied' because the block was already there, not made by us.
+  adopted_existing: boolean
 }
 
-interface RawIftasDomainAction extends Omit<IftasDomainAction, 'list_ids' | 'kind' | 'status' | 'reject_media' | 'reject_reports' | 'obfuscate'> {
+interface RawIftasDomainAction extends Omit<IftasDomainAction, 'list_ids' | 'kind' | 'status' | 'reject_media' | 'reject_reports' | 'obfuscate' | 'adopted_existing'> {
   list_ids: string
   kind: string
   status: string
   reject_media: number
   reject_reports: number
   obfuscate: number
+  adopted_existing: number
 }
 
 function parseAction(row: RawIftasDomainAction): IftasDomainAction {
@@ -276,6 +279,7 @@ function parseAction(row: RawIftasDomainAction): IftasDomainAction {
     reject_media: !!row.reject_media,
     reject_reports: !!row.reject_reports,
     obfuscate: !!row.obfuscate,
+    adopted_existing: !!row.adopted_existing,
   }
 }
 
@@ -432,6 +436,7 @@ export interface ResolveIftasDomainActionOptions {
   mastodonBlockId?: string | null
   appliedSeverity?: string | null
   appliedPublicComment?: string | null
+  adoptedExisting?: boolean
 }
 
 // Merges another source list into an already-pending 'new' action instead of
@@ -463,9 +468,9 @@ export function flagIftasActionConflict(instanceId: string, id: string, note: st
 export function resolveIftasDomainAction(instanceId: string, id: string, opts: ResolveIftasDomainActionOptions): void {
   db.prepare(`
     UPDATE iftas_domain_actions
-    SET status = ?, resolved_at = ?, resolved_by = ?, mastodon_block_id = ?, applied_severity = ?, applied_public_comment = ?, last_error = NULL
+    SET status = ?, resolved_at = ?, resolved_by = ?, mastodon_block_id = ?, applied_severity = ?, applied_public_comment = ?, adopted_existing = ?, last_error = NULL
     WHERE instance_id = ? AND id = ?
-  `).run(opts.status, nowUnix(), opts.resolvedBy, opts.mastodonBlockId ?? null, opts.appliedSeverity ?? null, opts.appliedPublicComment ?? null, instanceId, id)
+  `).run(opts.status, nowUnix(), opts.resolvedBy, opts.mastodonBlockId ?? null, opts.appliedSeverity ?? null, opts.appliedPublicComment ?? null, opts.adoptedExisting ? 1 : 0, instanceId, id)
 }
 
 // Flips a dismissed action back to pending: the only way back, since

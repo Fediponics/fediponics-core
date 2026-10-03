@@ -30,6 +30,9 @@ interface IftasDomainAction {
   status: ActionStatus
   suggested_severity: string | null
   suggested_public_comment: string | null
+  applied_severity: string | null
+  applied_public_comment: string | null
+  adopted_existing: boolean
   conflict_note: string | null
   last_error: string | null
   created_at: number
@@ -421,8 +424,9 @@ function ReviewQueueSection({ onTotalChange, onPendingCountDelta }: { onTotalCha
 
 function activityLabel(action: IftasDomainAction): { label: string; color: string } {
   if (action.status === 'applied') {
-    return action.kind === 'retraction'
-      ? { label: 'Block removed', color: 'bg-green-100 text-green-700' }
+    if (action.kind === 'retraction') return { label: 'Block removed', color: 'bg-green-100 text-green-700' }
+    return action.adopted_existing
+      ? { label: 'Already blocked', color: 'bg-gray-100 text-gray-600' }
       : { label: 'Blocked', color: 'bg-red-100 text-red-700' }
   }
   return { label: action.kind === 'retraction' ? 'Block kept' : 'Dismissed', color: 'bg-gray-100 text-gray-600' }
@@ -457,8 +461,9 @@ function ActivitySection() {
       <p className="text-xs text-gray-500 mb-3 leading-relaxed">
         Everything your IFTAS subscriptions have changed on this server in the last {windowDays} days:
         blocks applied (automatically or from the review queue), blocks removed after IFTAS dropped a
-        domain, and suggestions you dismissed. A domain you'd already blocked yourself doesn't show up
-        here, since there was nothing to do.
+        domain, and suggestions you dismissed. A domain you'd blocked yourself before IFTAS suggested it
+        doesn't show up here; one that got blocked some other way while it was waiting in the queue
+        shows as <span className="font-medium text-gray-600">Already blocked</span>.
       </p>
 
       {actions.length === 0 && (
@@ -471,16 +476,19 @@ function ActivitySection() {
 
       {actions.map((action) => {
         const { label, color } = activityLabel(action)
+        // What actually landed on the server, which can differ from the suggestion.
+        const blocked = action.status === 'applied' && action.kind === 'new' && action.applied_severity != null
+        const comment = blocked ? action.applied_public_comment : action.suggested_public_comment
         return (
           <div key={action.id} className="bg-white border border-gray-200 rounded-xl px-4 py-3 flex items-center gap-4">
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-mono font-semibold text-sm text-gray-900">{action.domain}</span>
                 <span className={`text-xs px-2 py-0.5 rounded-full ${color}`}>{label}</span>
-                {action.status === 'applied' && action.kind === 'new' && <SeverityBadge severity={action.suggested_severity} />}
+                {action.status === 'applied' && action.kind === 'new' && <SeverityBadge severity={action.applied_severity ?? action.suggested_severity} />}
                 <span className="text-xs text-gray-400">from {action.list_ids.join(', ')}</span>
               </div>
-              {action.suggested_public_comment && <p className="text-xs text-gray-400 mt-0.5">{action.suggested_public_comment}</p>}
+              {comment && <p className="text-xs text-gray-400 mt-0.5">{comment}</p>}
             </div>
             <div className="text-xs text-gray-400 text-right shrink-0">
               <div title={action.resolved_at ? new Date(action.resolved_at * 1000).toLocaleString() : undefined}>{timeAgo(action.resolved_at)}</div>

@@ -212,7 +212,7 @@ export default function AppStatsTab({ instanceHost }: { instanceHost?: string | 
       </div>
 
       {/* Scoring signal breakdown */}
-      <SignalBreakdownPanel endpoint="/api/app/scanner/stats/action-counts" instanceId={selectedInstanceId} scannerPath={instanceHost ? `/${instanceHost}/bot_scanner` : undefined} />
+      <SignalBreakdownPanel endpoint="/api/app/scanner/stats/action-counts" instanceId={selectedInstanceId} scannerPath={instanceHost && selectedLabel === instanceHost ? `/${instanceHost}/bot_scanner` : undefined} />
 
       {/* Actions chart */}
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">

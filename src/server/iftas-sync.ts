@@ -452,7 +452,7 @@ export async function tryRecoverDuplicateBlock(
     // Already at least as strong as what we intended: nothing left to do.
     resolveIftasDomainAction(instanceId, actionId, {
       status: 'applied', resolvedBy, mastodonBlockId: existing.id,
-      appliedSeverity: existing.severity, appliedPublicComment: existing.public_comment,
+      appliedSeverity: existing.severity, appliedPublicComment: existing.public_comment, adoptedExisting: true,
     })
     return true
   }
