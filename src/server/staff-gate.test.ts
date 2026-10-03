@@ -111,7 +111,11 @@ describe('GET /auth/callback — staff gate', () => {
   it('keeps not_staff for a non-staff user on a Mastodon fork that has roles', async () => {
     const res = await signInToOther('kmyblue', 'read admin:read', { name: '', permissions: '65536' })
     expect(res.headers.location).toMatch(/error=not_staff$/)
-    expect(instanceFetchSpy.mock.calls.some(([url]) => url.includes('nodeinfo'))).toBe(false)
+  })
+
+  it('reports known non-Mastodon software as unsupported even when it returns a role', async () => {
+    const res = await signInToOther('gotosocial', 'read admin:read', { name: 'user', permissions: '0' })
+    expect(res.headers.location).toMatch(/\/signin\?error=unsupported_platform&software=gotosocial$/)
   })
 
   it.each([

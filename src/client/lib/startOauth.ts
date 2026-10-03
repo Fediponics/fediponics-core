@@ -2,26 +2,26 @@ import { apiFetch } from './api.ts'
 
 // Server error codes from POST /auth/login and /auth/link that are machine
 // identifiers rather than sentences.
-const ERROR_MESSAGES: Record<string, string> = {
+const ERROR_MESSAGES = new Map(Object.entries({
   instance_not_allowed: 'This app only accepts sign-ins from its configured Mastodon instance.',
   instance_not_configured: 'Sign-in is disabled until the administrator configures INSTANCE_DOMAIN.',
   instance_already_configured: 'This app is already set up for a different Mastodon instance.',
-}
+}))
 
 const FALLBACK = 'Could not start sign-in. Please try again.'
 
 // Display names for nodeinfo software ids; others are shown capitalized.
-const SOFTWARE_NAMES: Record<string, string> = {
+const SOFTWARE_NAMES = new Map(Object.entries({
   misskey: 'Misskey', sharkey: 'Sharkey', cherrypick: 'CherryPick', iceshrimp: 'Iceshrimp',
   firefish: 'Firefish', pleroma: 'Pleroma', akkoma: 'Akkoma', gotosocial: 'GoToSocial',
   pixelfed: 'Pixelfed', peertube: 'PeerTube', lemmy: 'Lemmy', friendica: 'Friendica',
-}
+}))
 
 // Also used for the ?error=unsupported_platform&software= sign-in redirect, so
 // the name is validated like the server does before it's shown.
 export function unsupportedPlatformMessage(software: string | null | undefined): string {
   const name = software && /^[a-z0-9._-]{1,64}$/.test(software)
-    ? SOFTWARE_NAMES[software] ?? software.charAt(0).toUpperCase() + software.slice(1)
+    ? SOFTWARE_NAMES.get(software) ?? software.charAt(0).toUpperCase() + software.slice(1)
     : 'This server'
   return `${name} isn't supported yet. Fediponics currently works with Mastodon servers only.`
 }
@@ -42,7 +42,7 @@ export async function startOauth(path: '/auth/login' | '/auth/link', body: Recor
     if (!res.ok || !data?.url) {
       const code = data?.error
       if (code === 'unsupported_platform') return unsupportedPlatformMessage(data?.software)
-      return (code && ERROR_MESSAGES[code]) ?? code ?? FALLBACK
+      return (code && ERROR_MESSAGES.get(code)) ?? code ?? FALLBACK
     }
     window.location.href = data.url
     return null

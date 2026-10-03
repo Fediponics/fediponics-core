@@ -8,7 +8,7 @@ import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 import { nowUnix } from './db/time.js'
-import { detectInstanceSoftware } from './instance-software.js'
+import { detectInstanceSoftware, NON_MASTODON_SOFTWARE } from './instance-software.js'
 
 export interface AuthHooks {
   onLoginToken?: (state: string, token: string) => void | Promise<void>
@@ -478,10 +478,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const hasAdminRead = tokenHasScope(tokenData.scope, 'admin:read')
     if (!hasAdminRead || !hasStaffPermissions(perms)) {
       // Servers with a Mastodon-compatible client API (Pleroma, GoToSocial,
-      // Sharkey...) get this far but have no role. Mastodon 4+ forks do, so
-      // their non-staff users still get not_staff.
-      const software = account.role == null ? await detectInstanceSoftware(instance.instance_url) : null
-      if (software != null && software !== 'mastodon') {
+      // Sharkey...) get this far. Unsupported means known non-Mastodon
+      // software, or anything else with no role; Mastodon 4+ forks have
+      // roles, so their non-staff users still get not_staff.
+      const software = await detectInstanceSoftware(instance.instance_url)
+      if (software != null && software !== 'mastodon' && (account.role == null || NON_MASTODON_SOFTWARE.has(software))) {
         res.redirect(`${FRONTEND_URL}/signin?error=unsupported_platform&software=${encodeURIComponent(software)}`)
         return
       }

@@ -5,6 +5,14 @@ import { instanceFetch } from './ssrf.js'
 const TIMEOUT_MS = 5_000
 const MAX_NAME_LENGTH = 64
 
+// Servers with a Mastodon-compatible client API that aren't Mastodon forks.
+// Some (GoToSocial) return a role like Mastodon does, so the role alone
+// can't tell them apart.
+export const NON_MASTODON_SOFTWARE: ReadonlySet<string> = new Set([
+  'misskey', 'sharkey', 'cherrypick', 'iceshrimp', 'firefish', 'pleroma', 'akkoma',
+  'gotosocial', 'pixelfed', 'peertube', 'lemmy', 'friendica',
+])
+
 // Lowercased nodeinfo software.name (e.g. "misskey"), or null when the server
 // doesn't publish nodeinfo or anything about it looks off.
 export async function detectInstanceSoftware(instanceUrl: string): Promise<string | null> {

@@ -42,6 +42,11 @@ describe('startOauth', () => {
     expect(await startOauth('/auth/login', { instance: 'x' })).toMatch(/^Mitra isn't supported yet/)
   })
 
+  it('treats a name that collides with an Object.prototype key as unknown software', async () => {
+    stub(400, { error: 'unsupported_platform', software: 'constructor' })
+    expect(await startOauth('/auth/login', { instance: 'x' })).toMatch(/^Constructor isn't supported yet/)
+  })
+
   it('passes through a readable server error', async () => {
     stub(400, { error: 'Invalid instance URL' })
     expect(await startOauth('/auth/link', { instance: 'x' })).toBe('Invalid instance URL')
