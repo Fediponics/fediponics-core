@@ -13,7 +13,6 @@ import notificationRouter from './notification-routes.js'
 import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
-import iftasRouter from './iftas-routes.js'
 import {
   getSessionById,
   getOrCreateScannerConfig,
@@ -34,7 +33,6 @@ import {
 import type { ActiveSession } from './db/index.js'
 import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGloballyDisabled } from './scanner.js'
 import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
-import { startIftasTick } from './iftas-tick.js'
 import { startStaffReverifyTick } from './staff-reverify.js'
 import { notify } from './notifications/index.js'
 import { initEncryption } from './encryption.js'
@@ -425,7 +423,6 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use('/api/notifications', notificationRouter)
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
-  app.use('/api/iftas', iftasRouter)
   app.use('/api', mastodonProxyRouter)
   app.use('/api', appUsersRouter)
   app.use('/api', createAppAdminRouter(hooks.extraSignupModes))
@@ -552,7 +549,6 @@ export async function startServer(app: express.Express, options: StartServerOpti
       startScanner(instanceId, { jitterFirstRun: true })
     }
     startOnboardingTick()
-    startIftasTick()
     startStaffReverifyTick()
     // Tells PM2 (wait_ready: true) the process is actually listening, so it
     // doesn't tear down the previous instance until this one is up.

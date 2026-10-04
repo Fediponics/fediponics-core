@@ -4,7 +4,7 @@ import { apiFetch } from '../lib/api.ts'
 import { timeAgo } from '../lib/timeAgo.ts'
 
 type ChannelKind = 'slack' | 'discord' | 'zulip' | 'matrix'
-type EventKind = 'scanner_action' | 'account_registered' | 'iftas_sync_error'
+type EventKind = 'scanner_action' | 'account_registered'
 
 interface Channel {
   id: number
@@ -23,16 +23,14 @@ interface Channel {
 const EVENT_LABEL: Record<EventKind, string> = {
   scanner_action: 'Scanner actions',
   account_registered: 'New accounts',
-  iftas_sync_error: 'IFTAS sync problems',
 }
 
 const EVENT_HELP: Record<EventKind, string> = {
   scanner_action: 'Silence, freeze, suspend, sensitize, approve, or reject — from the scanner or a manual action.',
   account_registered: 'Every new signup on the instance, regardless of what the scanner decides.',
-  iftas_sync_error: "When IFTAS denylist syncing can't reach this instance's admin API (revoked token, instance down). At most one alert per day per outage.",
 }
 
-const ALL_EVENT_KINDS: EventKind[] = ['scanner_action', 'account_registered', 'iftas_sync_error']
+const ALL_EVENT_KINDS: EventKind[] = ['scanner_action', 'account_registered']
 
 function toggleEvent(events: EventKind[], kind: EventKind): EventKind[] {
   return events.includes(kind) ? events.filter(k => k !== kind) : [...events, kind]

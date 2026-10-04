@@ -1,9 +1,7 @@
 import { useEffect, useState, FormEvent } from 'react'
 import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
-import { parseSseEvent, isIftasPendingCountEvent } from '../lib/sseEvent.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
-import IftasDenylistsTab, { PendingCountBadge } from './IftasDenylistsTab.tsx'
 
 interface DomainBlock {
   id: string
@@ -408,112 +406,11 @@ function DomainAllowsSection() {
   )
 }
 
-interface IftasSummary {
-  subscribed: number
-  total: number
-  pending: number
-  failing: number
-  paused: boolean
-}
-
-// Collapsed by default: a lightweight summary fetched independently of the
-// full IftasDenylistsTab (which only mounts, and does its own fetching, once
-// expanded) so the headline numbers are visible without opening it. Best
-// effort: a failed fetch here just leaves the summary blank; the real error
-// surfaces once the admin opens it and IftasDenylistsTab's own sections load.
-function IftasSummaryModule() {
-  const [open, setOpen] = useState(false)
-  const [summary, setSummary] = useState<IftasSummary | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const [subsRes, queueRes] = await Promise.all([
-          apiFetch('/api/iftas/subscriptions'),
-          apiFetch('/api/iftas/queue?status=pending'),
-        ])
-        if (!subsRes.ok || !queueRes.ok || cancelled) return
-        const { lists, rate_limited_at } = await subsRes.json()
-        const { total } = await queueRes.json()
-        if (cancelled) return
-        setSummary({
-          subscribed: lists.filter((l: { enabled: boolean }) => l.enabled).length,
-          total: lists.length,
-          pending: total,
-          failing: lists.filter((l: { last_error: string | null }) => l.last_error).length,
-          paused: !!rate_limited_at,
-        })
-      } catch {
-        // Best effort, see comment above.
-      }
-    })()
-    return () => { cancelled = true }
-  }, [open]) // re-fetch on every collapse too, so acting on items while open is reflected once closed
-
-  // Keeps the collapsed badge live (a background tick, another admin, or
-  // this same admin resolving items in the expanded view below) without
-  // waiting for the next open/close toggle to re-fetch the whole summary.
-  useEffect(() => {
-    const es = new EventSource('/api/scanner/stream')
-    es.onmessage = (e: MessageEvent<string>) => {
-      const d = parseSseEvent(e.data)
-      if (isIftasPendingCountEvent(d)) {
-        const count = d.count
-        setSummary((prev) => (prev ? { ...prev, pending: count } : prev))
-      }
-    }
-    return () => es.close()
-  }, [])
-
-  return (
-    <div className="bg-white border border-gray-200 rounded-xl mb-4 overflow-hidden">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-gray-50"
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="text-lg shrink-0">🚫</span>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="font-semibold text-sm text-gray-900">IFTAS Denylists</span>
-              {summary && <PendingCountBadge count={summary.pending} />}
-            </div>
-            <div className="text-xs text-gray-400 truncate">
-              Community-vetted lists of spam &amp; abusive domains
-              {summary && (
-                <>
-                  {' · '}{summary.subscribed}/{summary.total} subscribed
-                  {summary.failing > 0 && `, ⚠ ${summary.failing} failing`}
-                  {summary.paused && `, ⏸ rate-limited`}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-        <svg
-          className={`w-4 h-4 text-gray-400 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
-          fill="none" viewBox="0 0 24 24" stroke="currentColor"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
-      {open && (
-        <div className="border-t border-gray-100 px-4 py-4">
-          <IftasDenylistsTab livePendingCount={summary?.pending} />
-        </div>
-      )}
-    </div>
-  )
-}
-
 export default function FederationTab() {
   const [subTab, setSubTab] = useState<SubTab>('blocks')
 
   return (
     <div>
-      <IftasSummaryModule />
       <div className="flex gap-1 mb-6 bg-gray-100 rounded-xl p-1 w-fit">
         {(['blocks', 'allows'] as SubTab[]).map((t) => (
           <button

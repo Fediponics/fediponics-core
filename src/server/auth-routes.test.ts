@@ -79,19 +79,6 @@ describe('POST /auth/logout', () => {
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
   })
 
-  it('with ephemeral_token_mode=false and the token pinned for IFTAS: preserves the token', async () => {
-    const { cookie, instanceId, tokenId } = await env.seedSession()
-    env.db.setIftasPreferredToken(instanceId, tokenId)
-
-    await request(env.app)
-      .post('/auth/logout')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-
-    const rawDb = (await import('./db/index.js')).default
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
-  })
-
   it('with ephemeral_token_mode=false, scanner enabled, and no explicit pin: still preserves the token (unpinned "latest" fallback)', async () => {
     const { cookie, instanceId, tokenId } = await env.seedSession()
     env.db.updateScannerConfig(instanceId, { enabled: true })

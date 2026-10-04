@@ -83,7 +83,7 @@ export async function runStaffReverifyTick(): Promise<void> {
   }
 }
 
-// Self-perpetuating, unref'd tick: same pattern as startIftasTick.
+// Self-perpetuating, unref'd tick.
 export function startStaffReverifyTick(): void {
   runStaffReverifyTick()
     .catch((err) => {

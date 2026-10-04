@@ -589,8 +589,7 @@ export async function runOnboardingTick(): Promise<void> {
   deleteOldSignupQueueEntries(now - GLOBAL_QUEUE_TTL_SECONDS)
 }
 
-// Wrapped in a Sentry Cron Monitor for the same reason as startIftasTick:
-// per-instance failures inside runOnboardingTick are only console.error'd,
+// Wrapped in a Sentry Cron Monitor: per-instance failures inside runOnboardingTick are only console.error'd,
 // not rethrown, so this check-in watches for the tick going silent entirely
 // rather than for any one instance's send failing.
 export function startOnboardingTick(): void {

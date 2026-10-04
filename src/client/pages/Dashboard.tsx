@@ -1,6 +1,6 @@
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { apiFetch, onRateLimitUpdate } from '../lib/api.ts'
-import { parseSseEvent, isIftasPendingCountEvent } from '../lib/sseEvent.ts'
+import { parseSseEvent } from '../lib/sseEvent.ts'
 import { useEffect, useState } from 'react'
 import { useHelloEmoji } from 'saas_else_core/lib/useHelloEmoji'
 import { DASHBOARD_ROOT_ID } from '../lib/dashboardRoot.ts'
@@ -73,7 +73,6 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
 
   const [scannerStatus, setScannerStatus] = useState<ScannerStatus | null>(null)
   const [rateLimits, setRateLimits] = useState<RateLimitInfo | null>(null)
-  const [iftasPendingCount, setIftasPendingCount] = useState(0)
   const [navOpen, setNavOpen] = useState(false)
   const [ephemeralTokenMode, setEphemeralTokenMode] = useState(false)
   // Defaults true (conservative) until the first SSE message lands, so it
@@ -101,9 +100,6 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
       if (d._type === 'scanner_state' && typeof d.token_will_be_deleted_on_logout === 'boolean') {
         setTokenWillBeDeletedOnLogout(d.token_will_be_deleted_on_logout)
       }
-      if (isIftasPendingCountEvent(d)) {
-        setIftasPendingCount(d.count)
-      }
     }
     return () => es.close()
   }, [handleSseMessage, locked])
@@ -111,17 +107,6 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   useEffect(() => {
     if (!locked) fetch('/api/rate-limits').then(r => r.ok ? r.json() : null).then(d => d && setRateLimits(d))
     return onRateLimitUpdate(setRateLimits)
-  }, [locked])
-
-  // One-shot for the initial value; the SSE handler above keeps it live
-  // afterwards (server broadcasts iftas_pending_count on every queue change,
-  // from any instance/admin/background tick — not just this browser tab).
-  useEffect(() => {
-    if (locked) return
-    apiFetch('/api/iftas/queue?status=pending')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => d && setIftasPendingCount(d.total))
-      .catch(() => {})
   }, [locked])
 
   const isCurrentAuthedHost = isAppRoute || !segments[0] || segments[0] === instanceHost || INSTANCE_TABS.some(t => t.id === segments[0])
@@ -167,7 +152,6 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
           activeTab={activeTab}
           scannerStatus={scannerStatus}
           rateLimits={rateLimits}
-          iftasPendingCount={iftasPendingCount}
           instanceTabs={sidebarInstanceTabs}
           settingsTab={SETTINGS_TAB}
           footerTabs={footerTabs}

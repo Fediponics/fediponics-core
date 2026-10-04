@@ -219,23 +219,4 @@ describe('renderEvent', () => {
       expect(msg.link).toBe('https://app.example.com/mastodon.example/accounts/123456')
     })
   })
-
-  describe('iftas_sync_error', () => {
-    it('builds a title and summary naming the host and list', () => {
-      const msg = renderEvent({
-        kind: 'iftas_sync_error',
-        instanceId: '1',
-        instanceUrl: 'https://mastodon.example',
-        listId: 'dni',
-        message: 'Mastodon GET /api/v1/admin/domain_blocks → 401',
-      })
-      expect(msg.title).toBe('⚠️ IFTAS sync failing on mastodon.example')
-      expect(msg.summary).toContain('mastodon.example')
-      expect(msg.summary).toContain('dni')
-      expect(msg.sourceLine).toBe('List: dni')
-      expect(msg.color).toBe('red')
-      expect(msg.reasons).toEqual(['Mastodon GET /api/v1/admin/domain_blocks → 401'])
-      expect(msg.link).toBeNull()
-    })
-  })
 })

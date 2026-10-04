@@ -27,7 +27,7 @@ function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string
 }
 
 // Resolves the effective token given an already-looked-up preferred token
-// id. Shared by the bot scanner, onboarding, and IFTAS sync, so the
+// id. Shared by the bot scanner and onboarding, so the
 // row/decrypt mapping can't drift between them.
 export function resolvePreferredOrLatestToken(instanceId: string, preferredId: string | null): Token | null {
   const id = resolvePreferredOrLatestTokenId(instanceId, preferredId)
@@ -115,12 +115,6 @@ function isEnabledColumnSet(table: string, instanceId: string): boolean {
 const PINNABLE_FEATURES: ReadonlyArray<PinnableFeature> = [
   { table: 'bot_scanner_config', isActive: (id) => isEnabledColumnSet('bot_scanner_config', id) },
   { table: 'onboarding_config', isActive: (id) => isEnabledColumnSet('onboarding_config', id) },
-  {
-    // IFTAS activity lives per-list in iftas_subscriptions, not as a
-    // single column on iftas_instance_config.
-    table: 'iftas_instance_config',
-    isActive: (id) => db.prepare('SELECT 1 FROM iftas_subscriptions WHERE instance_id = ? AND enabled = 1 LIMIT 1').get(id) !== undefined,
-  },
 ]
 
 // Pins reference tokens by FK, so a pin to another instance's token would

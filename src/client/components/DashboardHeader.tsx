@@ -51,7 +51,7 @@ export default function DashboardHeader({
               ? 'Bot Scanner token storage is set to Ephemeral: signing out deletes the stored Mastodon auth token from this app.'
               : tokenWillBeDeletedOnLogout
                 ? "Bot Scanner token storage is set to Store OAuth token, but nothing is currently using this token: signing out will delete it."
-                : "Bot Scanner token storage is set to Store OAuth token: signing out keeps the stored Mastodon auth token, since it's pinned for the bot scanner, onboarding, or IFTAS."}
+                : "Bot Scanner token storage is set to Store OAuth token: signing out keeps the stored Mastodon auth token, since it's pinned for the bot scanner or onboarding."}
           </div>
         </div>
       </div>

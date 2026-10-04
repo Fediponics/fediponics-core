@@ -11,12 +11,11 @@ import type { DashboardTabDef } from '../lib/appTabs.tsx'
 export interface ScannerStatus { enabled: boolean; is_scanning: boolean }
 export interface RateLimitInfo { limit: number; remaining: number; reset: string }
 
-function NavButton({ tab, active, onClick, scannerStatus, iftasPendingCount, small }: {
+function NavButton({ tab, active, onClick, scannerStatus, small }: {
   tab: DashboardTabDef
   active: boolean
   onClick: () => void
   scannerStatus: ScannerStatus | null
-  iftasPendingCount: number
   small?: boolean
 }) {
   return (
@@ -42,9 +41,6 @@ function NavButton({ tab, active, onClick, scannerStatus, iftasPendingCount, sma
           <span className="inline-flex rounded-full h-2 w-2 bg-gray-300" />
         )
       )}
-      {tab.id === 'federation' && iftasPendingCount > 0 && (
-        <span className="inline-flex rounded-full h-2 w-2 bg-red-500" title={`${iftasPendingCount} IFTAS domains awaiting review`} />
-      )}
     </button>
   )
 }
@@ -62,7 +58,6 @@ interface DashboardSidebarProps {
   activeTab: string
   scannerStatus: ScannerStatus | null
   rateLimits: RateLimitInfo | null
-  iftasPendingCount: number
   instanceTabs: DashboardTabDef[]
   settingsTab: DashboardTabDef
   footerTabs: DashboardTabDef[]
@@ -77,7 +72,7 @@ interface DashboardSidebarProps {
 }
 
 export default function DashboardSidebar({
-  auth, activeTab, scannerStatus, rateLimits, iftasPendingCount, instanceTabs, settingsTab, footerTabs, appTabs,
+  auth, activeTab, scannerStatus, rateLimits, instanceTabs, settingsTab, footerTabs, appTabs,
   showAdmin, onLogout,
   onSelectTab, isCurrentAuthedHost, navOpen, onCloseNav, onHello,
 }: DashboardSidebarProps) {
@@ -132,7 +127,7 @@ export default function DashboardSidebar({
           <div key={tab.id}>
             <NavButton
               tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
-              scannerStatus={scannerStatus} iftasPendingCount={iftasPendingCount}
+              scannerStatus={scannerStatus}
             />
             {/* Child tabs (parentId) only surface once you're inside the
                 parent feature — indented and styled as a sub-page, not a
@@ -214,12 +209,12 @@ export default function DashboardSidebar({
           {footerTabs.map(tab => (
             <NavButton
               key={tab.id} tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
-              scannerStatus={scannerStatus} iftasPendingCount={iftasPendingCount} small
+              scannerStatus={scannerStatus} small
             />
           ))}
           <NavButton
             tab={settingsTab} active={activeTab === settingsTab.id} onClick={() => onSelectTab(settingsTab.id)}
-            scannerStatus={scannerStatus} iftasPendingCount={iftasPendingCount} small
+            scannerStatus={scannerStatus} small
           />
           <FooterLinks onHello={onHello} />
           {rateLimits && (

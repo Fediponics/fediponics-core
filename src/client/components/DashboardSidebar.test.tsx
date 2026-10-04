@@ -26,7 +26,6 @@ function renderSidebar(props: Partial<ComponentProps<typeof DashboardSidebar>> =
         activeTab="bot_scanner"
         scannerStatus={null}
         rateLimits={null}
-        iftasPendingCount={0}
         instanceTabs={[tab('bot_scanner', 'Bot Scanner', '🤖')]}
         settingsTab={settingsTab}
         footerTabs={[]}
@@ -64,24 +63,6 @@ describe('DashboardSidebar — instance tabs', () => {
     })
     const dot = screen.getByText('Bot Scanner').closest('button')!.querySelector('.bg-green-500')
     expect(dot).toBeInTheDocument()
-  })
-
-  it('shows a red dot on the federation tab when IFTAS has pending review items', () => {
-    renderSidebar({
-      instanceTabs: [tab('federation', 'Federation', '🔗')],
-      iftasPendingCount: 3,
-    })
-    const dot = screen.getByText('Federation').closest('button')!.querySelector('.bg-red-500')
-    expect(dot).toBeInTheDocument()
-  })
-
-  it('hides the federation red dot when there is nothing pending', () => {
-    renderSidebar({
-      instanceTabs: [tab('federation', 'Federation', '🔗')],
-      iftasPendingCount: 0,
-    })
-    const dot = screen.getByText('Federation').closest('button')!.querySelector('.bg-red-500')
-    expect(dot).not.toBeInTheDocument()
   })
 
   it('hides a tab with a parentId when neither it nor its parent is active', () => {

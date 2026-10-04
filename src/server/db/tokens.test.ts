@@ -186,36 +186,6 @@ describe('deleteToken / downgradeToken clear onboarding_config too', () => {
   })
 })
 
-describe('deleteToken / downgradeToken clear iftas_instance_config too', () => {
-  let db: Awaited<ReturnType<typeof getDb>>
-  let instanceId: string
-  let tokenId: string
-
-  beforeEach(async () => {
-    db = await getDb()
-    const raw = db.default
-    instanceId = db.newId()
-    raw.prepare(
-      'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
-    ).run(instanceId, 'https://iftas-token.social', 'cid', 'csec')
-    tokenId = db.newId()
-    raw.prepare(
-      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(tokenId, instanceId, 'tok', 'Bearer', 'admin:read admin:write', 'iftas-bot')
-    db.setIftasPreferredToken(instanceId, tokenId)
-  })
-
-  it('deleteToken does not throw a FK violation when the token is pinned for IFTAS, and clears the pin', () => {
-    expect(() => db.deleteToken(tokenId)).not.toThrow()
-    expect(db.getIftasPreferredTokenId(instanceId)).toBeNull()
-  })
-
-  it('downgradeToken clears the IFTAS pin so sync falls back to another token', () => {
-    db.downgradeToken(tokenId)
-    expect(db.getIftasPreferredTokenId(instanceId)).toBeNull()
-  })
-})
-
 describe('isTokenInUseByAnyFeature', () => {
   let db: Awaited<ReturnType<typeof getDb>>
   let instanceId: string
@@ -249,11 +219,6 @@ describe('isTokenInUseByAnyFeature', () => {
     expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(true)
   })
 
-  it('returns true when pinned for IFTAS even with no enabled subscription', () => {
-    db.setIftasPreferredToken(instanceId, tokenId)
-    expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(true)
-  })
-
   it('returns false again once an explicit pin is cleared and nothing else is enabled', () => {
     db.setScannerPreferredToken(instanceId, tokenId)
     db.setScannerPreferredToken(instanceId, null)
@@ -280,20 +245,10 @@ describe('isTokenInUseByAnyFeature', () => {
     await db.setOnboardingEnabled(instanceId, true)
     expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(true)
   })
-
-  it('returns true when IFTAS has an enabled subscription and this token is the unpinned "latest" fallback', () => {
-    db.setIftasSubscription(instanceId, 'some-list', { enabled: true, autoApply: false })
-    expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(true)
-  })
-
-  it('returns false when IFTAS has only a disabled subscription', () => {
-    db.setIftasSubscription(instanceId, 'some-list', { enabled: false, autoApply: false })
-    expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(false)
-  })
 })
 
 describe('deleteToken / downgradeToken clear all pinned-token tables at once', () => {
-  it('clears the scanner, onboarding, and IFTAS pins together when the same token is pinned in all three', async () => {
+  it('clears the scanner and onboarding pins together when the same token is pinned in both', async () => {
     const db = await getDb()
     const raw = db.default
     const instanceId = db.newId()
@@ -306,11 +261,9 @@ describe('deleteToken / downgradeToken clear all pinned-token tables at once', (
     ).run(tokenId, instanceId, 'tok', 'Bearer', 'admin:read admin:write', 'shared-bot')
     db.setScannerPreferredToken(instanceId, tokenId)
     await db.setOnboardingPreferredToken(instanceId, tokenId)
-    db.setIftasPreferredToken(instanceId, tokenId)
 
     expect(() => db.deleteToken(tokenId)).not.toThrow()
     expect(db.getScannerPreferredTokenId(instanceId)).toBeNull()
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
-    expect(db.getIftasPreferredTokenId(instanceId)).toBeNull()
   })
 })
