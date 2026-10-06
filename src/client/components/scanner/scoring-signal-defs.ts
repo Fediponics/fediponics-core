@@ -28,6 +28,16 @@ export const DOMAIN_AGE_SIG: SigDef = {
   desc: 'Scores email domains registered recently, in tiers (younger = higher), using the registration date from RDAP. Skipped when the date is unavailable.',
 }
 
+export const MULTIPLE_IPS_SIG: SigDef = {
+  label: 'Multiple IPs used',
+  desc: 'Scores by how many different IPs the account has signed up and logged in from, in tiers (more IPs = higher). IPv6 addresses on the same /64 network count once. Real people also move between home, work, and mobile networks, so keep the low tiers gentle.',
+}
+
+export const MULTIPLE_COUNTRIES_SIG: SigDef = {
+  label: 'IPs from multiple countries',
+  desc: 'Scores by how many different countries the account\'s IPs are in, in tiers (more countries = higher). Needs the IP reputation vendor: besides the signup IP, up to 5 of the account\'s most recent other IPs are looked up, each costing one vendor API call unless already cached.',
+}
+
 export const EMAIL_TLD_SIGS: SigDef[] = [
   { label: 'Suspicious email TLD', desc: 'Flags accounts with email domains like .xyz, .tk, .top' },
   { label: 'Uncommon email TLD', desc: 'Adds score if the signup email TLD is not in the allowlist below' },
@@ -149,7 +159,7 @@ export const SECTION_TITLES = [
 ]
 
 export const ALL_STATIC_SIGS: SigDef[] = [
-  HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, DOMAIN_AGE_SIG,
+  HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, DOMAIN_AGE_SIG, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG,
   ...EMAIL_TLD_SIGS, ...ACCOUNT_SIGNUP_SIGS, ...COMMERCIAL_STATIC_SIGS,
   ...USERNAME_SIGS, ...DISPOSABLE_EMAIL_SIGS, ...EMAIL_DOMAIN_SIGS, ...ACCOUNT_PROFILE_SIGS,
   ...ACTIVITY_SIGS, ...POST_SIGS, ...IP_SIGS,
@@ -206,6 +216,8 @@ const UNKEYED_FILTER_TEXT: Record<string, string> = {
   customKeyword: 'Custom keyword groups',
   decorativeScript: DECORATIVE_SIG.label,
   domainAge: DOMAIN_AGE_SIG.label,
+  multipleIps: MULTIPLE_IPS_SIG.label,
+  multipleCountries: MULTIPLE_COUNTRIES_SIG.label,
   mxCustomProvider: MX_CUSTOM_PROVIDERS_SIG.label,
 }
 

@@ -9,7 +9,7 @@ import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNAL
 import { scoreUsernameSignals } from './scanner-scoring-username.js'
 import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
-import { scoreIpSignals } from './scanner-scoring-ip.js'
+import { scoreIpSignals, countryLookupIps } from './scanner-scoring-ip.js'
 
 export type { ScoringOptions }
 
@@ -126,6 +126,19 @@ export async function scoreAccount(
     }
   }
 
+  // multipleCountries needs a country for the account's other IPs too:
+  // cache-first, then one vendor call per miss (capped by countryLookupIps).
+  const extraIpKey = !pre && options?.multipleCountries?.enabled ? options.ipqsApiKey : undefined
+  const extraIpsPromise = Promise.all((extraIpKey ? countryLookupIps(account.ip, account.ips) : []).map(async (extraIp) => {
+    const cached = await getIpqsCacheEntry<IpqsIpResult>(ipCacheType, extraIp)
+    if (cached) return { country: cached.country_code ?? null, apiCall: false }
+    const result = options?.ipVendor === 'abuseipdb'
+      ? await checkAbuseIpdbIp(extraIpKey!, extraIp, onServiceError)
+      : await checkIpqsIp(extraIpKey!, extraIp, undefined, onServiceError)
+    if (result) await setIpqsCacheEntry(ipCacheType, extraIp, result, instanceUrl)
+    return { country: result?.country_code ?? null, apiCall: true }
+  }))
+
   // emailNorm is non-null whenever emailDomain is, since it's derived from it.
   let sfsPromise: Promise<number> = Promise.resolve(0)
   if (!pre && emailDomain && !TOP_EMAIL_DOMAINS.has(emailDomain) && emailSignalConfig.stopForumSpam.enabled) {
@@ -159,13 +172,14 @@ export async function scoreAccount(
   }
   // ─────────────────────────────────────────────────────────────────────────
 
-  const [posts, isTorExit, ipqsEmail, ipqsIp, dnsResult, firstFollowing] = await Promise.all([
+  const [posts, isTorExit, ipqsEmail, ipqsIp, dnsResult, firstFollowing, extraIps] = await Promise.all([
     postsPromise,
     torExitPromise,
     ipqsEmailPromise,
     ipqsIpPromise,
     dnsChecksPromise,
     firstFollowingPromise,
+    extraIpsPromise,
   ])
 
   let ipqsApiCalls = 0
@@ -190,6 +204,14 @@ export async function scoreAccount(
       }
     }
   }
+
+  for (const extra of extraIps) {
+    if (extra.apiCall) ipqsApiCalls++
+    else ipqsCacheHits++
+  }
+  const ipCountries = pre?.ip_countries ?? [...new Set(
+    [ipqsIp?.country_code, ...extraIps.map((e) => e.country)].filter((c): c is string => !!c)
+  )]
 
   // ── Score each signal group ───────────────────────────────────────────────
 
@@ -218,7 +240,9 @@ export async function scoreAccount(
   })
   score += acResult.score; reasons.push(...acResult.reasons); signals.push(...acResult.signals)
 
-  const ipResult = scoreIpSignals({ ip: account.ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts: options ?? {}, ipSignalConfig, ipVendor: options?.ipVendor })
+  const ipResult = scoreIpSignals({
+    ip: account.ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts: options ?? {}, ipSignalConfig, ipVendor: options?.ipVendor, ipCountries,
+  })
   score += ipResult.score; reasons.push(...ipResult.reasons); signals.push(...ipResult.signals)
 
   if (options?.inviteChain?.enabled && account.invited_by_account?.id) {

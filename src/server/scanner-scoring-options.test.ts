@@ -177,6 +177,22 @@ describe('buildScoringOptions', () => {
     expect(result.domainAge?.bands?.map(b => b.days)).toEqual([30, 90, 180])
   })
 
+  it('sorts multiple-IP bands descending by count so the highest tier matches first', () => {
+    const bands = [
+      { count: 3, score: 10 },
+      { count: 10, score: 30 },
+      { count: 6, score: 20 },
+    ]
+    const result = opts.buildScoringOptions(makeConfig({ misc_signals: { ...DEFAULT_MISC_SIGNALS, multipleIps: { enabled: true, bands } } }))
+    expect(result.multipleIps?.bands?.map(b => b.count)).toEqual([10, 6, 3])
+  })
+
+  it('sorts multiple-country bands descending by count', () => {
+    const bands = [{ count: 2, score: 10 }, { count: 4, score: 30 }, { count: 3, score: 20 }]
+    const result = opts.buildScoringOptions(makeConfig({ misc_signals: { ...DEFAULT_MISC_SIGNALS, multipleCountries: { enabled: true, bands } } }))
+    expect(result.multipleCountries?.bands?.map(b => b.count)).toEqual([4, 3, 2])
+  })
+
   it('passes username_signals through unchanged', () => {
     const result = opts.buildScoringOptions(makeConfig())
     expect(result.usernameSignals).toEqual(DEFAULT_USERNAME_SIGNALS)

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, IpCountBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { Toggle, SignalRow, signalAccessor, CollapsibleSection, Highlight } from './ScoringPrimitives.tsx'
 import { CustomGroupRow, AddGroupForm } from './CustomKeywordGroups.tsx'
@@ -16,7 +16,7 @@ import { sectionMatchesFilter } from './scoringFilter.ts'
 import {
   HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, EMAIL_TLD_SIGS, ACCOUNT_SIGNUP_SIGS, COMMERCIAL_STATIC_SIGS,
   USERNAME_SIGS, DISPOSABLE_EMAIL_SIGS, EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG, ACCOUNT_PROFILE_SIGS,
-  ACTIVITY_SIGS, POST_SIGS, IP_SIGS, SECTION_TITLES, ALL_STATIC_SIGS,
+  ACTIVITY_SIGS, POST_SIGS, IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG, SECTION_TITLES, ALL_STATIC_SIGS,
 } from './scoring-signal-defs.ts'
 
 interface Props {
@@ -80,6 +80,10 @@ interface Props {
   customDisposableListText: string; setCustomDisposableListText: (v: string) => void
   domainAgeEnabled: boolean; setDomainAgeEnabled: (v: boolean) => void
   domainAgeBands: DomainAgeBand[]; setDomainAgeBands: (v: DomainAgeBand[]) => void
+  multipleIpsEnabled: boolean; setMultipleIpsEnabled: (v: boolean) => void
+  multipleIpsBands: IpCountBand[]; setMultipleIpsBands: (v: IpCountBand[]) => void
+  multipleCountriesEnabled: boolean; setMultipleCountriesEnabled: (v: boolean) => void
+  multipleCountriesBands: IpCountBand[]; setMultipleCountriesBands: (v: IpCountBand[]) => void
   mxCustomProvidersEnabled: boolean; setMxCustomProvidersEnabled: (v: boolean) => void
   mxCustomProviderEntries: MxProviderEntry[]; setMxCustomProviderEntries: (v: MxProviderEntry[]) => void
   useCustomVpsHostKeywords: boolean; setUseCustomVpsHostKeywords: (v: boolean) => void
@@ -327,12 +331,16 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* IP signals */}
-      <CollapsibleSection title="IP signals" count={IP_SIGS.length} filterText={filterText} signals={IP_SIGS}>
+      <CollapsibleSection title="IP signals" count={IP_SIGS.length + 2} filterText={filterText} signals={[...IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG]}>
         <IpSignalsSection
           ipSignals={p.ipSignals} setIpSignals={p.setIpSignals}
           useCustomVpsHostKeywords={p.useCustomVpsHostKeywords} setUseCustomVpsHostKeywords={p.setUseCustomVpsHostKeywords}
           vpsHostKeywordListText={p.vpsHostKeywordListText} setVpsHostKeywordListText={p.setVpsHostKeywordListText}
           asnBlocklistText={p.asnBlocklistText} setAsnBlocklistText={p.setAsnBlocklistText}
+          multipleIpsEnabled={p.multipleIpsEnabled} setMultipleIpsEnabled={p.setMultipleIpsEnabled}
+          multipleIpsBands={p.multipleIpsBands} setMultipleIpsBands={p.setMultipleIpsBands}
+          multipleCountriesEnabled={p.multipleCountriesEnabled} setMultipleCountriesEnabled={p.setMultipleCountriesEnabled}
+          multipleCountriesBands={p.multipleCountriesBands} setMultipleCountriesBands={p.setMultipleCountriesBands}
           filterText={filterText}
           customListsLocked={p.customListsLocked}
         />

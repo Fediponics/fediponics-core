@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray, isUnconfirmedEmailBandArray, MAX_UNCONFIRMED_EMAIL_BANDS, isDomainAgeBandArray, MAX_DOMAIN_AGE_BANDS, formatSignedScore } from './scanner-defaults.js'
+import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray, isUnconfirmedEmailBandArray, MAX_UNCONFIRMED_EMAIL_BANDS, isDomainAgeBandArray, MAX_DOMAIN_AGE_BANDS, isIpCountBandArray, MAX_IP_COUNT_BANDS, formatSignedScore } from './scanner-defaults.js'
 
 describe('interpolateActionMessage', () => {
   it('substitutes {{username}}', () => {
@@ -170,5 +170,24 @@ describe('isDomainAgeBandArray', () => {
   it('caps the number of tiers', () => {
     const bands = Array.from({ length: MAX_DOMAIN_AGE_BANDS + 1 }, (_, i) => ({ days: i + 1, score: 5 }))
     expect(isDomainAgeBandArray(bands)).toBe(false)
+  })
+})
+
+describe('isIpCountBandArray', () => {
+  it('accepts valid bands and an empty list', () => {
+    expect(isIpCountBandArray([{ count: 3, score: 10 }])).toBe(true)
+    expect(isIpCountBandArray([])).toBe(true)
+  })
+  it('rejects non-arrays and out-of-range values', () => {
+    expect(isIpCountBandArray(null)).toBe(false)
+    expect(isIpCountBandArray([{ count: 1, score: 5 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 101, score: 5 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 3, score: 0 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 3, score: 101 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: '3', score: 5 }])).toBe(false)
+  })
+  it('caps the number of tiers', () => {
+    const bands = Array.from({ length: MAX_IP_COUNT_BANDS + 1 }, (_, i) => ({ count: i + 2, score: 5 }))
+    expect(isIpCountBandArray(bands)).toBe(false)
   })
 })

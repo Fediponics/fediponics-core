@@ -106,6 +106,8 @@ export const SIGNAL_LABELS: Record<string, string> = {
   sharedIp: 'IP shared across batch',
   knownVpsHost: 'Signup IP belongs to a known VPS/hosting provider',
   mobileNetwork: 'Signup IP is a mobile network (good signal)',
+  multipleIps: 'Account has used multiple IPs',
+  multipleCountries: 'Account IPs span multiple countries',
   // cross-instance reach (SaaS layer)
   crossInviteExact: 'Invite request reused across instances',
   crossInviteSkeleton: 'Near-identical invite request across instances',

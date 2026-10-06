@@ -37,6 +37,25 @@ export function ipBucket(ip: string): string {
   return `${prefix.join(':')}::/64`
 }
 
+// Cap on extra vendor lookups per account for multipleCountries.
+export const MAX_COUNTRY_LOOKUP_IPS = 5
+
+// IPs besides the primary to geolocate: most recently used first, one per
+// bucket, capped to bound vendor API calls.
+export function countryLookupIps(primaryIp: string | null, ips: { ip: string; used_at: string }[] | undefined): string[] {
+  const seen = new Set(primaryIp ? [ipBucket(primaryIp)] : [])
+  const out: string[] = []
+  const byRecency = [...(ips ?? [])].sort((a, b) => (Date.parse(b.used_at) || 0) - (Date.parse(a.used_at) || 0))
+  for (const { ip } of byRecency) {
+    const bucket = ipBucket(ip)
+    if (seen.has(bucket)) continue
+    seen.add(bucket)
+    out.push(ip)
+    if (out.length >= MAX_COUNTRY_LOOKUP_IPS) break
+  }
+  return out
+}
+
 export function scoreIpSignals(params: {
   ip: string | null
   uniqueIps: string[]
@@ -46,8 +65,10 @@ export function scoreIpSignals(params: {
   opts: ScoringOptions
   ipSignalConfig: IpSignalsConfig
   ipVendor?: 'ipqs' | 'abuseipdb'
+  // distinct country codes across the account's geolocated IPs
+  ipCountries?: string[]
 }): { score: number; reasons: string[]; signals: ScoredSignal[] } {
-  const { ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts, ipSignalConfig, ipVendor } = params
+  const { ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts, ipSignalConfig, ipVendor, ipCountries = [] } = params
   const vendorName = ipVendor === 'abuseipdb' ? 'AbuseIPDB' : 'IPQualityScore'
   let score = 0
   const reasons: string[] = []
@@ -186,6 +207,30 @@ export function scoreIpSignals(params: {
       } else {
         reasons.push(`IP shared with ${maxCount - 1} other accounts in this scan batch (${maxBucket}) (+${pts})`)
       }
+    }
+  }
+
+  // Counted per bucket, so IPv6 privacy addresses rotating within one /64
+  // don't read as many IPs.
+  const multipleIps = opts.multipleIps
+  if (multipleIps?.enabled) {
+    const ipCount = candidateBuckets.length
+    const hit = multipleIps.bands.find((b) => ipCount >= b.count)
+    if (hit) {
+      score += hit.score
+      sig('multipleIps', hit.score, String(ipCount))
+      reasons.push(`Account has used ${ipCount} different IPs (≥${hit.count}) (+${hit.score})`)
+    }
+  }
+
+  const multipleCountries = opts.multipleCountries
+  if (multipleCountries?.enabled) {
+    const hit = multipleCountries.bands.find((b) => ipCountries.length >= b.count)
+    if (hit) {
+      score += hit.score
+      sig('multipleCountries', hit.score, ipCountries.join(', '))
+      const list = ipCountries.map((c) => `${countryFlag(c)} ${c}`).join(', ')
+      reasons.push(`Account IPs span ${ipCountries.length} countries (${list}) per ${vendorName} (+${hit.score})`)
     }
   }
 

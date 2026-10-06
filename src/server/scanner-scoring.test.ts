@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { RE2JS } from 're2js'
-import type { AdminAccount } from './scanner-types.js'
+import type { AdminAccount, ScoringOptions } from './scanner-types.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
 import { DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
 
@@ -421,6 +421,61 @@ describe('scoreAccount', () => {
       expect(score).toBeGreaterThanOrEqual(0)
       expect(reasons.some(r => r.includes('IS') && r.includes('(-15)'))).toBe(true)
       expect(reasons.some(r => r.includes('(+-15)'))).toBe(false)
+    })
+  })
+
+  describe('multipleCountries extra-IP lookups', () => {
+    const ipResult = (country_code: string): IpqsIpResult => ({
+      fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code,
+      isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null,
+      active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null,
+      is_crawler: null, last_reported_at: null,
+    })
+    const account = () => makeAccount({
+      email: undefined,
+      ips: [{ ip: '1.2.3.4', used_at: THIRTY_MIN_AGO }, { ip: '5.6.7.8', used_at: THIRTY_MIN_AGO }, { ip: '9.9.9.9', used_at: THIRTY_MIN_AGO }],
+    })
+    const multipleCountries = { enabled: true, bands: [{ count: 3, score: 25 }, { count: 2, score: 10 }] }
+    // Restore the module-level default mocks the tests below override.
+    afterEach(async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockReset().mockResolvedValue(null)
+      vi.mocked(dbIndex.getIpqsCacheEntry).mockReset().mockReturnValue(null as never)
+    })
+    const run = async (options: ScoringOptions) => {
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      return scoreAccount(account(), null, 'https://test.social', 'tok', null, new Map(), new Map(), options)
+    }
+
+    it('looks up the other IPs, caches them, and scores the distinct countries', async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip === '1.2.3.4' ? 'US' : ip === '5.6.7.8' ? 'DE' : 'RU'))
+      const r = await run({ ipqsApiKey: 'testkey', multipleCountries })
+      expect(r.signals.find(s => s.key === 'multipleCountries')?.score).toBe(25)
+      expect(r.ipqs_api_calls).toBe(3)
+      expect(dbIndex.setIpqsCacheEntry).toHaveBeenCalledWith('ip', '5.6.7.8', expect.objectContaining({ country_code: 'DE' }), 'https://test.social')
+    })
+
+    it('uses cached results for the other IPs without calling the vendor', async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dbIndex.getIpqsCacheEntry).mockImplementation(async (_type, ip) => ipResult(ip === '1.2.3.4' ? 'US' : 'DE') as never)
+      const r = await run({ ipqsApiKey: 'testkey', multipleCountries })
+      expect(dns.checkIpqsIp).not.toHaveBeenCalled()
+      expect(r.signals.find(s => s.key === 'multipleCountries')?.score).toBe(10)
+      expect(r.ipqs_api_calls).toBe(0)
+      expect(r.ipqs_cache_hits).toBe(3)
+    })
+
+    it('makes no extra lookups when the signal is disabled or there is no vendor key', async () => {
+      const dns = await import('./scanner-dns.js')
+      await run({ ipqsApiKey: 'testkey' })
+      expect(dns.checkIpqsIp).toHaveBeenCalledTimes(1)
+      vi.mocked(dns.checkIpqsIp).mockClear()
+      await run({ multipleCountries })
+      expect(dns.checkIpqsIp).not.toHaveBeenCalled()
     })
   })
 

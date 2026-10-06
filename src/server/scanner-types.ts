@@ -127,7 +127,7 @@ export interface ScanRunResult {
   error?: string
 }
 
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, FraudBand, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from '../shared/scanner-defaults.js'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, FraudBand, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, IpCountBand, MxProviderEntry } from '../shared/scanner-defaults.js'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
 export type { IpqsEmailResult, IpqsIpResult }
@@ -147,6 +147,8 @@ export interface PrefetchedResponses {
   stop_forum_spam: number | null
   gravatar: boolean | null
   first_following: { acct: string } | null
+  // Distinct countries across the account's IPs (feeds multipleCountries); absent = primary IP's only.
+  ip_countries?: string[]
 }
 
 
@@ -210,5 +212,7 @@ export interface ScoringOptions {
   unconfirmedEmail?: { enabled: boolean; bands: UnconfirmedEmailBand[] }
   decorativeScript?: { enabled: boolean; bands: DecorativeBand[] }
   domainAge?: { enabled: boolean; bands: DomainAgeBand[] }
+  multipleIps?: { enabled: boolean; bands: IpCountBand[] }
+  multipleCountries?: { enabled: boolean; bands: IpCountBand[] }
   mxCustomProviders?: { enabled: boolean; entries: MxProviderEntry[] }
 }

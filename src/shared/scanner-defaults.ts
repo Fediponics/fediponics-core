@@ -140,6 +140,37 @@ export function isDomainAgeBandArray(v: unknown): v is DomainAgeBand[] {
   )
 }
 
+export interface IpCountBand {
+  count: number  // distinct IPs in the account's history; award score if actual >= this
+  score: number
+}
+
+// More IPs score higher. Re-sorted by the scorer (see buildScoringOptions),
+// so an admin can enter tiers in any order.
+export const DEFAULT_IP_COUNT_BANDS: IpCountBand[] = [
+  { count: 6, score: 20 },
+  { count: 3, score: 10 },
+]
+
+// Same band shape, counting distinct countries across the account's IPs.
+export const DEFAULT_COUNTRY_COUNT_BANDS: IpCountBand[] = [
+  { count: 3, score: 25 },
+  { count: 2, score: 10 },
+]
+
+export const MAX_IP_COUNT_BANDS = 10
+export const MAX_IP_COUNT = 100
+
+export function isIpCountBandArray(v: unknown): v is IpCountBand[] {
+  return Array.isArray(v) && v.length <= MAX_IP_COUNT_BANDS && v.every((b) =>
+    b !== null && typeof b === 'object' &&
+    typeof (b as IpCountBand).count === 'number' &&
+    typeof (b as IpCountBand).score === 'number' &&
+    (b as IpCountBand).count >= 2 && (b as IpCountBand).count <= MAX_IP_COUNT &&
+    (b as IpCountBand).score >= 1 && (b as IpCountBand).score <= 100
+  )
+}
+
 export interface DecorativeBand {
   threshold: number  // % of letters that are decorative (1–100); award score if actual >= this
   score: number

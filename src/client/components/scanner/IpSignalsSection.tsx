@@ -1,7 +1,8 @@
-import { DEFAULT_VPS_HOST_KEYWORDS } from '../../../shared/scanner-defaults.ts'
+import { DEFAULT_VPS_HOST_KEYWORDS, type IpCountBand } from '../../../shared/scanner-defaults.ts'
 import type { IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { SignalRow, signalAccessor } from './ScoringPrimitives.tsx'
-import { IP_SIGS } from './scoring-signal-defs.ts'
+import { IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG } from './scoring-signal-defs.ts'
+import { IpCountRow } from './IpCountBands.tsx'
 import { CustomListOverride } from './CustomListOverride.tsx'
 
 interface Props {
@@ -9,6 +10,10 @@ interface Props {
   useCustomVpsHostKeywords: boolean; setUseCustomVpsHostKeywords: (v: boolean) => void
   vpsHostKeywordListText: string; setVpsHostKeywordListText: (v: string) => void
   asnBlocklistText: string; setAsnBlocklistText: (v: string) => void
+  multipleIpsEnabled: boolean; setMultipleIpsEnabled: (v: boolean) => void
+  multipleIpsBands: IpCountBand[]; setMultipleIpsBands: (v: IpCountBand[]) => void
+  multipleCountriesEnabled: boolean; setMultipleCountriesEnabled: (v: boolean) => void
+  multipleCountriesBands: IpCountBand[]; setMultipleCountriesBands: (v: IpCountBand[]) => void
   filterText: string
   // Locks the VPS keyword override and the ASN blocklist (no default, always
   // locked), not the knownVpsHost enabled/score toggle above them.
@@ -65,6 +70,16 @@ export function IpSignalsSection(p: Props) {
           />
         )
       })}
+      <IpCountRow
+        label={MULTIPLE_IPS_SIG.label} desc={MULTIPLE_IPS_SIG.desc} filterText={p.filterText}
+        enabled={p.multipleIpsEnabled} onToggle={() => p.setMultipleIpsEnabled(!p.multipleIpsEnabled)}
+        bands={p.multipleIpsBands} onChange={p.setMultipleIpsBands}
+      />
+      <IpCountRow
+        label={MULTIPLE_COUNTRIES_SIG.label} desc={MULTIPLE_COUNTRIES_SIG.desc} filterText={p.filterText} unit="countries"
+        enabled={p.multipleCountriesEnabled} onToggle={() => p.setMultipleCountriesEnabled(!p.multipleCountriesEnabled)}
+        bands={p.multipleCountriesBands} onChange={p.setMultipleCountriesBands}
+      />
     </>
   )
 }

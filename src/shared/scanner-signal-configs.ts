@@ -1,7 +1,8 @@
-import type { FraudBand, CountryEntry, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from './scanner-defaults.js'
+import type { FraudBand, CountryEntry, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, IpCountBand, MxProviderEntry } from './scanner-defaults.js'
 import {
   DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_UNCONFIRMED_EMAIL_BANDS, DEFAULT_DECORATIVE_BANDS, DEFAULT_DOMAIN_AGE_BANDS,
-  isFraudBandArray, isCountryEntryArray, isUnconfirmedEmailBandArray, isDecorativeBandArray, isDomainAgeBandArray, isMxProviderEntryArray,
+  DEFAULT_IP_COUNT_BANDS, DEFAULT_COUNTRY_COUNT_BANDS,
+  isFraudBandArray, isCountryEntryArray, isUnconfirmedEmailBandArray, isDecorativeBandArray, isDomainAgeBandArray, isIpCountBandArray, isMxProviderEntryArray,
   COUNTRY_SCORE_MIN, COUNTRY_SCORE_MAX,
 } from './scanner-defaults.js'
 
@@ -147,6 +148,11 @@ export interface MiscSignalsConfig {
   decorativeScript: { enabled: boolean; bands: DecorativeBand[] }
   // email domain registration age (from RDAP, when available); younger domains score higher
   domainAge: { enabled: boolean; bands: DomainAgeBand[] }
+  // distinct IPs (IPv6 by /64) across the account's signup + login history; more IPs score higher
+  multipleIps: { enabled: boolean; bands: IpCountBand[] }
+  // distinct countries across the account's IPs, per the IP reputation vendor; costs a
+  // vendor lookup per uncached extra IP (capped, see MAX_COUNTRY_LOOKUP_IPS)
+  multipleCountries: { enabled: boolean; bands: IpCountBand[] }
   // admin-defined list of MX exchange hosts (e.g. transactional/bulk senders like Mailgun)
   // each with their own score, matched against the email domain's resolved MX records
   mxCustomProviders: { enabled: boolean; entries: MxProviderEntry[] }
@@ -274,6 +280,8 @@ export const DEFAULT_MISC_SIGNALS: MiscSignalsConfig = {
   unconfirmedEmail: { enabled: false, bands: DEFAULT_UNCONFIRMED_EMAIL_BANDS },
   decorativeScript: { enabled: true, bands: DEFAULT_DECORATIVE_BANDS },
   domainAge: { enabled: false, bands: DEFAULT_DOMAIN_AGE_BANDS },
+  multipleIps: { enabled: false, bands: DEFAULT_IP_COUNT_BANDS },
+  multipleCountries: { enabled: false, bands: DEFAULT_COUNTRY_COUNT_BANDS },
   mxCustomProviders: { enabled: false, entries: [] },
 }
 
@@ -428,6 +436,15 @@ export function sanitizeMiscSignals(v: unknown): Partial<MiscSignalsConfig> {
     if ('enabled' in dao && typeof dao.enabled === 'boolean') domainAge.enabled = dao.enabled
     if ('bands' in dao && isDomainAgeBandArray(dao.bands)) domainAge.bands = dao.bands
     includeIfNonEmpty(out, 'domainAge', domainAge)
+  }
+  for (const key of ['multipleIps', 'multipleCountries'] as const) {
+    const raw = o[key]
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    const io = raw as Record<string, unknown>
+    const check: Record<string, unknown> = {}
+    if ('enabled' in io && typeof io.enabled === 'boolean') check.enabled = io.enabled
+    if ('bands' in io && isIpCountBandArray(io.bands)) check.bands = io.bands
+    includeIfNonEmpty(out, key, check)
   }
   if ('mxCustomProviders' in o && typeof o.mxCustomProviders === 'object' && o.mxCustomProviders !== null && !Array.isArray(o.mxCustomProviders)) {
     const mo = o.mxCustomProviders as Record<string, unknown>
