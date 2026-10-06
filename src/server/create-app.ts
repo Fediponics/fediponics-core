@@ -70,6 +70,8 @@ export interface CoreAppHooks {
   // Top-level mounts applied BEFORE the CSRF guard and /api session
   // middleware — only for endpoints that authenticate themselves.
   preAuthMounts?: { path: string; handler: RequestHandler }[]
+  // Extra origins the CSP lets the client embed in an <iframe>.
+  frameSrc?: string[]
   // Invoked when an async webhook-triggered scan fails.
   onWebhookError?: (err: unknown, instanceId: string) => void
   // Invoked in the /api session middleware with the resolved session.
@@ -150,6 +152,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     ...helmet.contentSecurityPolicy.getDefaultDirectives(),
     'img-src': ["'self'", 'data:', 'https:'],
     'style-src': ["'self'", ERROR_PAGE_CSS_HASH],
+    ...(hooks.frameSrc?.length ? { 'frame-src': ["'self'", ...hooks.frameSrc] } : {}),
   } } }))
   // Helmet doesn't ship a Permissions-Policy default (removed upstream for
   // lack of a stable standard) — none of these browser features are used.

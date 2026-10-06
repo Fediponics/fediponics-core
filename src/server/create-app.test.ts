@@ -488,6 +488,15 @@ describe('final error handler', () => {
     const styleSrc = /style-src ([^;]*)/.exec(res.headers['content-security-policy'])![1]
     expect(styleSrc).toBe(`'self' 'sha256-${hash}'`)
   })
+
+  it('only sends frame-src when a hook supplies origins', async () => {
+    const bare = await loadApp()
+    expect((await request(bare.app).get('/health')).headers['content-security-policy']).not.toContain('frame-src')
+
+    const env = await loadApp({ frameSrc: ['https://video.example'] })
+    const csp = (await request(env.app).get('/health')).headers['content-security-policy']
+    expect(/frame-src ([^;]*)/.exec(csp)![1]).toBe("'self' https://video.example")
+  })
 })
 
 describe('reconcileSingleInstance', () => {
