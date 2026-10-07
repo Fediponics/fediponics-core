@@ -750,10 +750,26 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     res.json({ ok: true, color: normalized })
   })
   
-  const deleteInstanceData = db.transaction((instance_id: string, instance_url: string) => {
+  // Children first: onboarding_post_sends references onboarding_posts.
+  const INSTANCE_FEATURE_TABLES = [
+    'onboarding_post_sends', 'onboarding_posts', 'onboarding_signup_queue', 'onboarding_config',
+    'scanner_actions', 'account_scan_results', 'scanner_feedback', 'scanner_run_stats', 'scanner_daily_stats',
+    'notification_channels',
+  ]
+
+  // `withFeatureData: false` leaves feature rows in place, so the final
+  // DELETE fails its FK check for an instance that still has any.
+  const deleteInstanceData = db.transaction((instance_id: string, instance_url: string, withFeatureData = true) => {
     db.prepare('DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE instance_id = ?)').run(instance_id)
-    db.prepare('DELETE FROM tokens WHERE instance_id = ?').run(instance_id)
+    // Before tokens: bot_scanner_config and onboarding_config can pin one.
+    if (withFeatureData) {
+      for (const table of INSTANCE_FEATURE_TABLES) {
+        db.prepare(`DELETE FROM ${table} WHERE instance_id = ?`).run(instance_id)
+      }
+      db.prepare('DELETE FROM ipqs_cache WHERE instance_url = ?').run(instance_url)
+    }
     db.prepare('DELETE FROM bot_scanner_config WHERE instance_id = ?').run(instance_id)
+    db.prepare('DELETE FROM tokens WHERE instance_id = ?').run(instance_id)
     db.prepare('DELETE FROM blocked_app_users WHERE instance_url = ?').run(instance_url)
     db.prepare('DELETE FROM instance_settings WHERE instance_url = ?').run(instance_url)
     db.prepare('DELETE FROM webhook_deliveries WHERE instance_id = ?').run(instance_id)
@@ -792,7 +808,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     for (const inst of listAbandonedInstances(nowUnix() - ABANDONED_INSTANCE_AGE_SECONDS, 50)) {
       if (inst.instance_url === keepUrl) continue
       try {
-        deleteInstanceData(inst.id, inst.instance_url)
+        deleteInstanceData(inst.id, inst.instance_url, false)
       } catch {
         continue
       }
