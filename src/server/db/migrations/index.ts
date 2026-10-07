@@ -14,6 +14,7 @@ import { migration as migration012 } from './012-host-session-cookie-cutoff.js'
 import { migration as migration013 } from './013-instance-activated-at.js'
 import { migration as migration014 } from './014-iftas-action-adopted-existing.js'
 import { migration as migration015 } from './015-remove-iftas.js'
+import { migration as migration016 } from './016-pin-stop-forum-spam.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -31,4 +32,5 @@ export const migrations: IMigration[] = [
   migration013,
   migration014,
   migration015,
+  migration016,
 ]

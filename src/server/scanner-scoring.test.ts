@@ -1880,9 +1880,19 @@ describe('scoreAccount', () => {
       // example.info is not a top email domain so StopForumSpam is actually called
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
-        null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false } } }
       )
       expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function))
+    })
+
+    it('does not call StopForumSpam by default', async () => {
+      const dns = await import('./scanner-dns.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      await scoreAccount(
+        makeAccount({ email: 'user@example.info' }),
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
+      )
+      expect(dns.checkStopForumSpam).not.toHaveBeenCalled()
     })
 
     it('passes the configured region to StopForumSpam', async () => {
@@ -1890,7 +1900,7 @@ describe('scoreAccount', () => {
       const { scoreAccount } = await import('./scanner-scoring.js')
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
-        null, 'https://test.social', 'tok', null, new Map(), new Map(), { sfsRegion: 'eu' }
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { sfsRegion: 'eu', emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false } } }
       )
       expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', 'eu', expect.any(Function))
     })

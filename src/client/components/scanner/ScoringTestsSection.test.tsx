@@ -390,9 +390,11 @@ describe('ScoringTestsSection — Disposable email', () => {
 })
 
 describe('ScoringTestsSection — Email domain signals', () => {
-  it('toggles the Stop Forum Spam auto-blacklist sub-option', async () => {
+  it('shows the Stop Forum Spam auto-blacklist sub-option once the check is turned on', async () => {
     renderSection()
     await expandSection('Email domain signals')
+    expect(screen.queryByText(/auto-blacklist/)).not.toBeInTheDocument()
+    await userEvent.click(toggleFor('Stop Forum Spam'))
     expect(screen.getByText(/auto-blacklist/)).toBeInTheDocument()
   })
 

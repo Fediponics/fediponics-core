@@ -176,7 +176,7 @@ export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {
   notCommonProvider: { enabled: true, score: 3 },
   noMx: { enabled: true, score: 10 },
   mxDisposable: { enabled: true, score: 45 },
-  stopForumSpam: { enabled: true, score: 100, useBlacklist: false },
+  stopForumSpam: { enabled: false, score: 100, useBlacklist: false },
   gravatar: { enabled: true, score: 10 },
   spfMissing: { enabled: true, score: 10 },
   spfPermissive: { enabled: true, score: 20 },
