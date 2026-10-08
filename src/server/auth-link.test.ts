@@ -316,6 +316,68 @@ describe('a never-before-seen instance linked by an existing user', () => {
   })
 })
 
+describe('the onSignedIn hook', () => {
+  const onSignedIn = vi.fn()
+  let env: Env
+  beforeEach(async () => {
+    onSignedIn.mockReset()
+    env = await loadApp({ onSignedIn })
+    instanceFetchSpy.mockReset()
+  })
+
+  it('runs with the app user for a sign-in from the sign-in page', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    expect(onSignedIn).toHaveBeenCalledExactlyOnceWith(tokenFor(env, instanceId, 'alice')!.app_user_id, { newUser: true })
+  })
+
+  it('reports an existing user signing in again as not new', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    onSignedIn.mockReset()
+
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    expect(onSignedIn).toHaveBeenCalledExactlyOnceWith(tokenFor(env, instanceId, 'alice')!.app_user_id, { newUser: false })
+  })
+
+  it('runs for a new user signing in while the browser still holds someone else\'s session', async () => {
+    const other = await env.seedSession({ instanceUrl: 'https://home.social' })
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'), [other.cookie])
+    expect(onSignedIn).toHaveBeenCalledExactlyOnceWith(tokenFor(env, instanceId, 'alice')!.app_user_id, { newUser: true })
+  })
+
+  it('is skipped for an elevation, which re-consents an existing sign-in', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read admin:write', '/settings'))
+    expect(onSignedIn).not.toHaveBeenCalled()
+  })
+
+  it('is skipped when linking an instance', async () => {
+    const user = await env.seedSession({ instanceUrl: 'https://home.social' })
+    insertInstance(env, 'http://mock.test')
+    const start = await request(env.app).post('/auth/link').set('Cookie', user.cookie).set('x-requested-with', 'test')
+      .send({ instance: 'http://mock.test' })
+    scriptMastodon('alice')
+    await callback(env, new URL(start.body.url).searchParams.get('state')!, [user.cookie])
+    expect(onSignedIn).not.toHaveBeenCalled()
+  })
+
+  it('does not block the sign-in when it throws', async () => {
+    onSignedIn.mockRejectedValue(new Error('boom'))
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    const res = await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    expect(res.status).toBe(302)
+    expect(res.headers.location).not.toMatch(/error=/)
+  })
+})
+
 describe('abandoned instance registrations', () => {
   let env: Env
   beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })

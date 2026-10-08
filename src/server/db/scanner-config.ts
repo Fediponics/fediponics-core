@@ -195,6 +195,12 @@ export function ensureScannerConfigRow(instanceId: string): void {
   db.prepare('INSERT INTO bot_scanner_config (instance_id) VALUES (?) ON CONFLICT (instance_id) DO NOTHING').run(instanceId)
 }
 
+// The group merge is shallow, so a stored stopForumSpam object saved before
+// one of its options existed would otherwise lack it.
+function withStopForumSpamDefaults(signals: EmailSignalsConfig): EmailSignalsConfig {
+  return { ...signals, stopForumSpam: { ...DEFAULT_EMAIL_SIGNALS.stopForumSpam, ...signals.stopForumSpam } }
+}
+
 export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
   ensureScannerConfigRow(instanceId)
   const row = db
@@ -252,7 +258,7 @@ export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
     ipqs_ip_signals: mergeSignalGroup(DEFAULT_IPQS_IP_SIGNALS, sanitizeIpqsIpSignals(safeJsonParse<Record<string, unknown>>(row.ipqs_ip_signals, isPlainObject, 'ipqs_ip_signals'))),
     misc_signals: mergeSignalGroup(DEFAULT_MISC_SIGNALS, sanitizeMiscSignals(safeJsonParse<Record<string, unknown>>(row.misc_signals, isPlainObject, 'misc_signals'))),
     username_signals: { ...DEFAULT_USERNAME_SIGNALS, ...(safeJsonParse<Partial<UsernameSignalsConfig>>(row.username_signals, isPlainObject, 'username_signals') ?? {}) },
-    email_signals: { ...DEFAULT_EMAIL_SIGNALS, ...(safeJsonParse<Partial<EmailSignalsConfig>>(row.email_signals, isPlainObject, 'email_signals') ?? {}) },
+    email_signals: withStopForumSpamDefaults({ ...DEFAULT_EMAIL_SIGNALS, ...(safeJsonParse<Partial<EmailSignalsConfig>>(row.email_signals, isPlainObject, 'email_signals') ?? {}) }),
     account_signals: { ...DEFAULT_ACCOUNT_SIGNALS, ...(safeJsonParse<Partial<AccountSignalsConfig>>(row.account_signals, isPlainObject, 'account_signals') ?? {}) },
     activity_signals: { ...DEFAULT_ACTIVITY_SIGNALS, ...(safeJsonParse<Partial<ActivitySignalsConfig>>(row.activity_signals, isPlainObject, 'activity_signals') ?? {}) },
     post_signals: { ...DEFAULT_POST_SIGNALS, ...(safeJsonParse<Partial<PostSignalsConfig>>(row.post_signals, isPlainObject, 'post_signals') ?? {}) },

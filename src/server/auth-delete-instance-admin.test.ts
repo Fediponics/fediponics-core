@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import request from 'supertest'
+import crypto from 'crypto'
+
+process.env.DB_PATH = ':memory:'
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+
+// The live role check calls Mastodon through instanceFetch (undici).
+const instanceFetchSpy = vi.fn()
+vi.mock('./ssrf.js', async () => {
+  const actual = await vi.importActual<typeof import('./ssrf.js')>('./ssrf.js')
+  return { ...actual, instanceFetch: instanceFetchSpy }
+})
+
+function mastodonRole(permissions: string) {
+  instanceFetchSpy.mockImplementation(async () =>
+    new Response(JSON.stringify({ username: 'admin', role: { name: 'Role', permissions } }), { status: 200 }))
+}
+
+async function loadApp(multiTenant: boolean) {
+  vi.resetModules()
+  const { initEncryption } = await import('./encryption.js')
+  initEncryption()
+  const { buildTestApp, seedSession } = await import('./test-helpers.js')
+  const db = (await import('./db/index.js')).default
+  return { app: buildTestApp({ multiTenant }), db, seedSession }
+}
+
+type Env = Awaited<ReturnType<typeof loadApp>>
+
+const instanceExists = (env: Env, id: string) => env.db.prepare('SELECT 1 FROM instances WHERE id = ?').get(id) !== undefined
+const del = (env: Env, cookie: string, path = '/auth/credentials/instance') =>
+  request(env.app).delete(path).set('Cookie', cookie).set('x-requested-with', 'test')
+
+describe('Delete instance as a Mastodon administrator (multi-tenant)', () => {
+  let env: Env
+  beforeEach(async () => {
+    instanceFetchSpy.mockReset()
+    env = await loadApp(true)
+  })
+
+  it('lets an administrator with no app role delete their instance', async () => {
+    mastodonRole('1')
+    const { cookie, instanceId } = await env.seedSession()
+    expect((await del(env, cookie)).status).toBe(200)
+    expect(instanceExists(env, instanceId)).toBe(false)
+  })
+
+  it('refuses a moderator, even one recorded as an administrator at sign-in', async () => {
+    mastodonRole('1308')
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    env.db.prepare('UPDATE tokens SET is_instance_admin = 1 WHERE id = ?').run(tokenId)
+    expect((await del(env, cookie)).status).toBe(403)
+    expect(instanceExists(env, instanceId)).toBe(true)
+  })
+
+  it('falls back to the sign-in answer when Mastodon is unreachable', async () => {
+    instanceFetchSpy.mockRejectedValue(new Error('unreachable'))
+    const admin = await env.seedSession()
+    env.db.prepare('UPDATE tokens SET is_instance_admin = 1 WHERE id = ?').run(admin.tokenId)
+    const unknown = await env.seedSession({ instanceUrl: 'https://unknown.social' })
+
+    expect((await del(env, unknown.cookie)).status).toBe(403)
+    expect((await del(env, admin.cookie)).status).toBe(200)
+    expect(instanceExists(env, admin.instanceId)).toBe(false)
+  })
+
+  it('asks an administrator whose token was revoked to sign in again', async () => {
+    instanceFetchSpy.mockImplementation(async () => new Response('{}', { status: 401 }))
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    env.db.prepare('UPDATE tokens SET is_instance_admin = 1 WHERE id = ?').run(tokenId)
+
+    const res = await del(env, cookie)
+
+    expect(res.status).toBe(403)
+    expect(res.body.error).toContain('Sign in again')
+    expect(instanceExists(env, instanceId)).toBe(true)
+  })
+
+  it('uses the sign-in answer for a linked instance whose stored token is unreadable', async () => {
+    const current = await env.seedSession()
+    const linked = await env.seedSession({ instanceUrl: 'https://linked.social', appUserId: current.appUserId })
+    env.db.prepare("UPDATE tokens SET access_token = 'not-encrypted', is_instance_admin = 1 WHERE id = ?").run(linked.tokenId)
+
+    const res = await del(env, current.cookie, `/auth/credentials/instance/${linked.tokenId}`)
+
+    expect(res.status).toBe(200)
+    expect(instanceExists(env, linked.instanceId)).toBe(false)
+  })
+
+  it('checks the role held on the linked instance being deleted, not the current one', async () => {
+    const current = await env.seedSession()
+    const linked = await env.seedSession({ instanceUrl: 'https://linked.social', appUserId: current.appUserId })
+    instanceFetchSpy.mockImplementation(async (url: string) => new Response(
+      JSON.stringify({ role: { permissions: url.startsWith('https://linked.social') ? '1308' : '1' } }), { status: 200 },
+    ))
+
+    const res = await del(env, current.cookie, `/auth/credentials/instance/${linked.tokenId}`)
+
+    expect(res.status).toBe(403)
+    expect(instanceExists(env, linked.instanceId)).toBe(true)
+  })
+
+  it("refuses another user's instance without asking Mastodon", async () => {
+    mastodonRole('1')
+    const { cookie } = await env.seedSession()
+    const other = await env.seedSession({ instanceUrl: 'https://someone-else.social' })
+
+    const res = await del(env, cookie, `/auth/credentials/instance/${other.tokenId}`)
+
+    expect(res.status).toBe(403)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+    expect(instanceExists(env, other.instanceId)).toBe(true)
+  })
+})
+
+describe('Delete instance as a Mastodon administrator (single-instance)', () => {
+  it('still requires the app owner or admin role', async () => {
+    instanceFetchSpy.mockReset()
+    mastodonRole('1')
+    const env = await loadApp(false)
+    const { cookie, instanceId } = await env.seedSession()
+    expect((await del(env, cookie)).status).toBe(403)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+    expect(instanceExists(env, instanceId)).toBe(true)
+  })
+})

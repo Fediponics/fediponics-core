@@ -7,11 +7,18 @@ import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, A
 import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
+import { checkAdministratorPermission } from './instance-admin-check.js'
+import { decrypt } from './encryption.js'
+import { INSTANCE_FEATURE_TABLES } from './db/instance-tables.js'
 import { nowUnix } from './db/time.js'
 import { detectInstanceSoftware, NON_MASTODON_SOFTWARE } from './instance-software.js'
 
 export interface AuthHooks {
   onLoginToken?: (state: string, token: string) => void | Promise<void>
+  // A plain sign-in from the sign-in page completed (not a link or elevation).
+  // `newUser` is true when this sign-in created the app user.
+  // Best-effort: a failure is reported and doesn't block the sign-in.
+  onSignedIn?: (appUserId: string, info: { newUser: boolean }) => void | Promise<void>
   validateSignup?: (state: string, usernameAtHost: string) => boolean | Promise<boolean>
   // Must stay synchronous: called from inside a db.transaction() callback
   // (better-sqlite3 requirement) in deleteInstanceData below.
@@ -601,6 +608,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
 
     setSessionCookie(req, res, sessionId)
+    // return_to is only set by an elevation, which re-consents an existing sign-in.
+    if (!linking && pending.return_to == null) {
+      try {
+        await hooks.onSignedIn?.(appUserId, { newUser: earlyAppUserId == null })
+      } catch (err) {
+        Sentry.captureException(err)
+      }
+    }
     const dest = isSafeReturnTo(pending.return_to) ? pending.return_to : '/'
   
     // Auto-elevate is suppressed in ephemeral mode: the scanner holds no
@@ -750,13 +765,6 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     res.json({ ok: true, color: normalized })
   })
   
-  // Children first: onboarding_post_sends references onboarding_posts.
-  const INSTANCE_FEATURE_TABLES = [
-    'onboarding_post_sends', 'onboarding_posts', 'onboarding_signup_queue', 'onboarding_config',
-    'scanner_actions', 'account_scan_results', 'scanner_feedback', 'scanner_run_stats', 'scanner_daily_stats',
-    'notification_channels',
-  ]
-
   // `withFeatureData: false` leaves feature rows in place, so the final
   // DELETE fails its FK check for an instance that still has any.
   const deleteInstanceData = db.transaction((instance_id: string, instance_url: string, withFeatureData = true) => {
@@ -816,15 +824,57 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   }
 
+  function isAppAdminOrOwner(appUserId: string | null): boolean {
+    const row = appUserId
+      ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(appUserId) as { role: string } | undefined
+      : undefined
+    return row?.role === 'owner' || row?.role === 'admin'
+  }
+
+  // App owners and admins may delete any instance they're linked to. In SaaS
+  // mode the instance is the customer's, so its Mastodon administrators may
+  // too: checked live, falling back to the sign-in answer when Mastodon is
+  // unreachable so a shut-down server's data can still be deleted.
+  // access_token is null when the stored token can't be decrypted; that is
+  // treated like an unreachable server.
+  async function mayDeleteInstance(
+    appUserId: string | null,
+    token: { instance_url: string; access_token: string | null; is_instance_admin: number | null },
+  ): Promise<'allowed' | 'forbidden' | 'sign_in_again'> {
+    if (isAppAdminOrOwner(appUserId)) return 'allowed'
+    if (!multiTenant) return 'forbidden'
+    const live = token.access_token === null
+      ? 'unknown'
+      : await checkAdministratorPermission(token.instance_url, token.access_token)
+    if (live === 'token_rejected') return 'sign_in_again'
+    if (live === 'unknown') return token.is_instance_admin === 1 ? 'allowed' : 'forbidden'
+    return live === 'admin' ? 'allowed' : 'forbidden'
+  }
+  const DELETE_INSTANCE_FORBIDDEN = multiTenant
+    ? 'Only an administrator of this Mastodon instance can perform this action'
+    : 'Only admins and owners can perform this action'
+  // A revoked token can't show the user is still an administrator, and the
+  // stored answer isn't trusted on its own, so they prove it by signing in.
+  const DELETE_INSTANCE_SIGN_IN_AGAIN =
+    'Fediponics no longer has access to this Mastodon instance, so we could not confirm you are an administrator. Sign in again, then delete the instance.'
+  function refuseInstanceDeletion(res: Response, verdict: 'forbidden' | 'sign_in_again'): void {
+    res.status(403).json({ error: verdict === 'sign_in_again' ? DELETE_INSTANCE_SIGN_IN_AGAIN : DELETE_INSTANCE_FORBIDDEN })
+  }
+  function decryptOrNull(value: string): string | null {
+    try { return decrypt(value) } catch { return null }
+  }
+
   // DELETE /auth/credentials/instance — delete all data for the current session's Mastodon instance
   router.delete('/credentials/instance', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
-    const appRoleRow = session.token.app_user_id
-      ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(session.token.app_user_id) as { role: string } | undefined
-      : undefined
-    if (appRoleRow?.role !== 'owner' && appRoleRow?.role !== 'admin') {
-      res.status(403).json({ error: 'Only admins and owners can perform this action' })
+    const allowed = await mayDeleteInstance(session.token.app_user_id, {
+      instance_url: session.instance.instance_url,
+      access_token: session.token.access_token,
+      is_instance_admin: session.token.is_instance_admin,
+    })
+    if (allowed !== 'allowed') {
+      refuseInstanceDeletion(res, allowed)
       return
     }
   
@@ -834,28 +884,31 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     res.json({ ok: true })
   })
   
-  // DELETE /auth/credentials/instance/:token_id — delete all data for a linked instance by token_id (admin/owner only)
+  // DELETE /auth/credentials/instance/:token_id — delete all data for a linked instance by token_id
   router.delete('/credentials/instance/:token_id', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
     const { app_user_id } = session.token
-    const appRoleRow = app_user_id
-      ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(app_user_id) as { role: string } | undefined
-      : undefined
-    if (appRoleRow?.role !== 'owner' && appRoleRow?.role !== 'admin') {
-      res.status(403).json({ error: 'Only admins and owners can perform this action' })
-      return
-    }
-  
+
     const target_token_id = req.params.token_id as string
     if (!target_token_id) { res.status(400).json({ error: 'Invalid token id' }); return }
-  
+
+    // The role checked is the one this user holds on the target instance.
     const target = db.prepare(`
-      SELECT t.instance_id, i.instance_url FROM tokens t
+      SELECT t.instance_id, i.instance_url, t.access_token, t.is_instance_admin FROM tokens t
       JOIN instances i ON i.id = t.instance_id
       WHERE t.id = ? AND t.app_user_id = ?
-    `).get(target_token_id, app_user_id) as { instance_id: string; instance_url: string } | undefined
-    if (!target) { res.status(404).json({ error: 'Token not found' }); return }
+    `).get(target_token_id, app_user_id) as { instance_id: string; instance_url: string; access_token: string; is_instance_admin: number | null } | undefined
+    if (!target) {
+      if (isAppAdminOrOwner(app_user_id)) res.status(404).json({ error: 'Token not found' })
+      else res.status(403).json({ error: DELETE_INSTANCE_FORBIDDEN })
+      return
+    }
+    const allowed = await mayDeleteInstance(app_user_id, { ...target, access_token: decryptOrNull(target.access_token) })
+    if (allowed !== 'allowed') {
+      refuseInstanceDeletion(res, allowed)
+      return
+    }
   
     deleteInstanceData(target.instance_id, target.instance_url)
     await afterInstanceDeleted(target.instance_id)

@@ -10,7 +10,7 @@ import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinu
 import type { ScannerConfig } from './db/scanner-config.js'
 import type { ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
-import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
+import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { instanceFetch } from './ssrf.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
@@ -264,6 +264,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     })) ?? null
 
     const pendingUpserts: UpsertAccountScanResultOptions[] = []
+    const reversedAccountIds: string[] = []
     const scanResults = await mapWithConcurrency(toScan, SCAN_CONCURRENCY, async (account) => {
       const {
         raw_score: baseRawScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
@@ -293,6 +294,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
             const reversalAction = reversalActionToRecord(
               prevAction, allLatestActionsByAccount.get(account.id)?.action
             )
+            // Once per reversal; 'frozen' has no reversal record to key off.
+            if (reversalAction || prevAction === 'frozen') reversedAccountIds.push(account.id)
             if (reversalAction) {
               await recordScannerAction({
                 instanceId, accountId: account.id, action: reversalAction,
@@ -375,6 +378,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
         ipqs_cache_hits,
         service_errors,
         didAction,
+        actionedOnOwnScore: !contrib || actionedWithoutHook(baseRawScore, config, account),
         scopeError,
         action,
         previewEntry: buildPreviewEntry(
@@ -387,13 +391,18 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Hand the accounts we actually actioned to the scoring hook so it can persist
     // them as known-bad (e.g. the cross-instance fingerprint pool). Only on real
-    // runs, and only accounts an action was applied to — unactioned signups never
-    // enter the pool.
+    // runs, and only accounts actioned on their own score, so the hook's
+    // contribution never becomes its own confirmation.
     if (!dryRun) {
-      const actionedAccounts = scanResults.filter((r) => r.didAction).map((r) => r.account)
+      const actionedAccounts = scanResults.filter((r) => r.didAction && r.actionedOnOwnScore).map((r) => r.account)
       if (actionedAccounts.length) {
         await getScannerScoringHook()?.recordActioned?.({
           instanceId, instanceUrl: instance_url, accounts: actionedAccounts,
+        })
+      }
+      if (reversedAccountIds.length) {
+        await getScannerScoringHook()?.recordReversed?.({
+          instanceId, instanceUrl: instance_url, accountIds: reversedAccountIds,
         })
       }
     }
@@ -707,6 +716,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     const allServiceErrors = new Set<string>(errors)
     const warnings: string[] = []
     const preview: import('./scanner-types.js').DryRunEntry[] = []
+    // Actioned on their own score; only these go to the scoring hook.
     const actionedAccounts: AdminAccount[] = []
     // Unique per real run so account_scan_results rows are tagged consistently
     // with runScan's convention — not used for pruning here since a targeted
@@ -746,7 +756,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         if (action === 'silenced') silenced++
         else if (action === 'frozen') frozen++
         else if (action === 'suspended') suspended++
-        actionedAccounts.push(account)
+        if (actionedWithoutHook(r.base_raw_score, config, account)) actionedAccounts.push(account)
       }
 
       await upsertAccountScanResult({

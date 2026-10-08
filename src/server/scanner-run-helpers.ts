@@ -48,6 +48,16 @@ export function combineScore(
   return { score: Math.min(100, raw_score), raw_score }
 }
 
+// Whether an action would have fired on the account's own score, without
+// the scoring hook's contribution.
+export function actionedWithoutHook(
+  baseRawScore: number,
+  config: ScannerConfig,
+  account: { suspended: boolean; silenced: boolean; disabled: boolean }
+): boolean {
+  return decideAction(combineScore(baseRawScore, null).score, config, account) !== 'none'
+}
+
 export function decideAction(
   score: number,
   config: ScannerConfig,
@@ -174,6 +184,8 @@ export async function scoreAccountForPreview(params: {
   // applyAccountAction/recordScannerAction without re-deriving them.
   score: number
   raw_score: number
+  // Score before the scoring hook's contribution was added.
+  base_raw_score: number
   reasons: string[]
   signals: ScoredSignal[]
   accountStatus: AccountStatus
@@ -211,6 +223,7 @@ export async function scoreAccountForPreview(params: {
     previewEntry: buildPreviewEntry(account, score, raw_score, reasons, action, accountStatus, ip_country_code, dns, ip_reputation, email_reputation),
     score,
     raw_score,
+    base_raw_score: baseRawScore,
     reasons,
     signals,
     accountStatus,

@@ -23,7 +23,7 @@ describe('migration 016: pin Stop Forum Spam for existing scanner configs', () =
     seed(db, 'partial', JSON.stringify({ noMx: { enabled: false, score: 10 } }))
     seed(db, 'corrupt', '{not json')
 
-    migrate(db, migrations)
+    migrate(db, migrations, { targetVersion: 16 })
 
     const pinned = { enabled: true, score: 100, useBlacklist: false }
     expect(stored(db, 'unset')).toEqual({ stopForumSpam: pinned })
@@ -38,7 +38,7 @@ describe('migration 016: pin Stop Forum Spam for existing scanner configs', () =
     seed(db, 'off', JSON.stringify(off))
     seed(db, 'on', JSON.stringify(on))
 
-    migrate(db, migrations)
+    migrate(db, migrations, { targetVersion: 16 })
 
     expect(stored(db, 'off')).toEqual(off)
     expect(stored(db, 'on')).toEqual(on)

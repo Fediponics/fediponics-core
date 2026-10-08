@@ -34,6 +34,7 @@ import type { ActiveSession } from './db/index.js'
 import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGloballyDisabled } from './scanner.js'
 import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
 import { startStaffReverifyTick } from './staff-reverify.js'
+import { startRetentionSweep, type RetentionTask } from './retention-sweep.js'
 import { notify } from './notifications/index.js'
 import { initEncryption } from './encryption.js'
 import { loadDisposableDomains, loadDisposableAltDomains } from './scanner-constants.js'
@@ -85,6 +86,7 @@ export interface CoreAppHooks {
   // Merges extra fields into GET /auth/status (e.g. linked_instances).
   authStatusExtra?: (session: ActiveSession) => Record<string, unknown>
   onLoginToken?: AuthHooks['onLoginToken']
+  onSignedIn?: AuthHooks['onSignedIn']
   validateSignup?: AuthHooks['validateSignup']
   onDeleteInstance?: AuthHooks['onDeleteInstance']
   onInstanceDeleted?: AuthHooks['onInstanceDeleted']
@@ -398,6 +400,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   })
   app.use('/auth', createAuthRouter({
     onLoginToken: hooks.onLoginToken,
+    onSignedIn: hooks.onSignedIn,
     validateSignup: hooks.validateSignup,
     onDeleteInstance: hooks.onDeleteInstance,
     onInstanceDeleted: hooks.onInstanceDeleted,
@@ -492,6 +495,8 @@ export interface StartServerOptions {
   // default implementation and no AWS dependency — the OSS entry point
   // simply doesn't pass this, and the raw env var is used as-is.
   resolveEncryptionKey?: () => Promise<void>
+  // Extra clean-up for the daily retention sweep (see retention-sweep.ts).
+  retentionTasks?: RetentionTask[]
 }
 
 // Resolves the encryption key (via KMS in SaaS, or the raw env var already
@@ -553,6 +558,7 @@ export async function startServer(app: express.Express, options: StartServerOpti
     }
     startOnboardingTick()
     startStaffReverifyTick()
+    startRetentionSweep(options.retentionTasks)
     // Tells PM2 (wait_ready: true) the process is actually listening, so it
     // doesn't tear down the previous instance until this one is up.
     process.send?.('ready')

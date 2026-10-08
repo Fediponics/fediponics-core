@@ -4,7 +4,7 @@
 // actions only. Exception: `GET /feedback` lists feedback across ALL
 // instances and requires the app-admin role.
 import { Router, Request, Response } from 'express'
-import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getLatestTokenForInstance, getScannerPreferredTokenId, clearOrphanTokensForInstance } from './db/index.js'
+import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, getInstanceSetting, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getLatestTokenForInstance, getScannerPreferredTokenId, clearOrphanTokensForInstance } from './db/index.js'
 import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState } from './scanner.js'
 import { registerSseClient, startSseHeartbeat } from './scanner-sse.js'
 import { getSessionIdFromRequest } from './auth.js'
@@ -14,7 +14,7 @@ import { sparseSignalGroup, DEFAULT_MISC_SIGNALS } from '../shared/scanner-signa
 import { SCANNER_CONFIG_DEFAULTS as D } from './db/scanner-config-defaults.js'
 import { tokenHasScope } from '../shared/scope.js'
 import {
-  stored, applyBool, applyIntInRange, isValidTimezone, isValidSignalConfig,
+  stored, applyBool, applyIntInRange, isValidTimezone, isValidSignalConfig, keepStoredStopForumSpamOptions,
   CUSTOM_LIST_FIELDS, applyStringArray, NESTED_SIGNAL_GROUPS, resolveNestedSignalGroup,
   validateAndNormalizeThresholds, isValidCommercialKeywordLists, isValidCustomKeywordGroups,
   applyBuiltInCommercialKeywordListChanges, buildPreviewConfig,
@@ -22,11 +22,26 @@ import {
 import type { AnyPatch, ConfigPatch } from './scanner-config-patch.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
+import { reportSettingDiff } from './setting-change-hooks.js'
 import statsRouter from './scanner-stats-routes.js'
 import keysRouter from './scanner-keys-routes.js'
 import feedbackRouter from './scanner-feedback-routes.js'
 
 const router = Router()
+
+// The settings that decide whether registrant data goes to a third party,
+// with unset values resolved to their defaults (see setting-change-hooks.ts).
+function thirdPartySettings(config: ScannerConfig, instanceUrl: string): Record<string, string | null> {
+  return {
+    'stop_forum_spam.enabled': String(config.email_signals.stopForumSpam.enabled),
+    'stop_forum_spam.hash_email': String(config.email_signals.stopForumSpam.hashEmail),
+    'stop_forum_spam.region': getInstanceSetting(instanceUrl, 'sfs_region') === 'eu' ? 'eu' : 'global',
+    'gravatar.enabled': String(config.email_signals.gravatar.enabled),
+    'ip_reputation.vendor': getInstanceSetting(instanceUrl, 'ip_reputation_vendor') === 'abuseipdb' ? 'abuseipdb' : 'ipqs',
+    'ipqs.enabled': String(getInstanceSetting(instanceUrl, 'ipqs_enabled') !== '0'),
+    'abuseipdb.enabled': String(getInstanceSetting(instanceUrl, 'abuseipdb_enabled') !== '0'),
+  }
+}
 
 router.use(statsRouter)
 router.use(keysRouter)
@@ -87,6 +102,7 @@ router.post('/config', (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const body = req.body as Record<string, unknown>
   const prevConfig = getOrCreateScannerConfig(instanceId)
+  const prevThirdParty = thirdPartySettings(prevConfig, req.session!.instance.instance_url)
 
   // Thresholds must stay strictly ordered: silence < freeze < suspend, so a
   // freeze never fires on an account that would only warrant a silence (and
@@ -169,7 +185,9 @@ router.post('/config', (req: Request, res: Response) => {
   }
 
   if ('username_signals' in body && isValidSignalConfig(body.username_signals)) patch.username_signals = body.username_signals as UsernameSignalsConfig
-  if ('email_signals' in body && isValidSignalConfig(body.email_signals)) patch.email_signals = body.email_signals as EmailSignalsConfig
+  if ('email_signals' in body && isValidSignalConfig(body.email_signals)) {
+    patch.email_signals = keepStoredStopForumSpamOptions(body.email_signals as EmailSignalsConfig, prevConfig.email_signals)
+  }
   if ('account_signals' in body && isValidSignalConfig(body.account_signals)) patch.account_signals = body.account_signals as AccountSignalsConfig
   if ('activity_signals' in body && isValidSignalConfig(body.activity_signals)) patch.activity_signals = body.activity_signals as ActivitySignalsConfig
   if ('post_signals' in body && isValidSignalConfig(body.post_signals)) patch.post_signals = body.post_signals as PostSignalsConfig
@@ -239,11 +257,16 @@ router.post('/config', (req: Request, res: Response) => {
   // through the same Save flow for consistency. Vendor 400s on garbage
   // rather than silently ignoring it — a leftover contract from when it
   // had its own dedicated endpoint.
+  // Both validated before either is written: a 400 must not leave a
+  // half-applied, unrecorded change behind.
   const instanceUrl = req.session!.instance.instance_url
+  if (body.ip_reputation_vendor !== undefined && body.ip_reputation_vendor !== 'ipqs' && body.ip_reputation_vendor !== 'abuseipdb') {
+    res.status(400).json({ error: 'ip_reputation_vendor must be "ipqs" or "abuseipdb"' }); return
+  }
+  if (body.sfs_region !== undefined && body.sfs_region !== 'global' && body.sfs_region !== 'eu') {
+    res.status(400).json({ error: 'sfs_region must be "global" or "eu"' }); return
+  }
   if (body.ip_reputation_vendor !== undefined) {
-    if (body.ip_reputation_vendor !== 'ipqs' && body.ip_reputation_vendor !== 'abuseipdb') {
-      res.status(400).json({ error: 'ip_reputation_vendor must be "ipqs" or "abuseipdb"' }); return
-    }
     setInstanceSetting(instanceUrl, 'ip_reputation_vendor', body.ip_reputation_vendor)
   }
   if (typeof body.ipqs_enabled === 'boolean') {
@@ -253,9 +276,6 @@ router.post('/config', (req: Request, res: Response) => {
     setInstanceSetting(instanceUrl, 'abuseipdb_enabled', body.abuseipdb_enabled ? '1' : '0')
   }
   if (body.sfs_region !== undefined) {
-    if (body.sfs_region !== 'global' && body.sfs_region !== 'eu') {
-      res.status(400).json({ error: 'sfs_region must be "global" or "eu"' }); return
-    }
     setInstanceSetting(instanceUrl, 'sfs_region', body.sfs_region)
   }
 
@@ -276,6 +296,7 @@ router.post('/config', (req: Request, res: Response) => {
   // the patch touches an auto-action toggle.
   updateScannerConfig(instanceId, patch)
   const config = getOrCreateScannerConfig(instanceId)
+  reportSettingDiff(req.session!, prevThirdParty, thirdPartySettings(config, instanceUrl))
 
   // Turning ephemeral mode on: clear prior-session tokens now, or the
   // user would see the orphan-token warning instantly, which is

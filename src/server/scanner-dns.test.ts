@@ -371,13 +371,40 @@ describe('checkStopForumSpam', () => {
   it('queries api.stopforumspam.org by default', async () => {
     mockFetch({ body: { success: 1, email: { appears: 0 } } })
     await checkStopForumSpam('x@example.com')
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('https://api.stopforumspam.org/api?'), expect.anything())
+    expect(fetch).toHaveBeenCalledWith('https://api.stopforumspam.org/api', expect.anything())
+  })
+
+  it('sends the email in a POST body, never in the URL', async () => {
+    mockFetch({ body: { success: 1, email: { appears: 0 } } })
+    await checkStopForumSpam('x@example.com')
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    expect(url).not.toContain('example.com')
+    expect(init.method).toBe('POST')
+    expect((init.body as URLSearchParams).get('email')).toBe('x@example.com')
+    expect((init.body as URLSearchParams).has('json')).toBe(true)
+  })
+
+  it('sends only an MD5 of the address when hashing, and reads the emailhash result', async () => {
+    mockFetch({ body: { success: 1, emailhash: { appears: 1, frequency: 7 } } })
+    const result = await checkStopForumSpam('test@example.com', 'global', undefined, true)
+    const body = (vi.mocked(fetch).mock.calls[0] as [string, RequestInit])[1].body as URLSearchParams
+    expect(body.get('emailhash')).toBe('55502f40dc8b7c769880b10874abc9d0')
+    expect(body.has('email')).toBe(false)
+    expect(body.toString()).not.toContain('example.com')
+    expect(result).toBe(7)
+  })
+
+  it('hashes the lowercased, trimmed address, as Stop Forum Spam stores it', async () => {
+    mockFetch({ body: { success: 1, emailhash: { appears: 0 } } })
+    await checkStopForumSpam(' Test@Example.COM ', 'global', undefined, true)
+    const body = (vi.mocked(fetch).mock.calls[0] as [string, RequestInit])[1].body as URLSearchParams
+    expect(body.get('emailhash')).toBe('55502f40dc8b7c769880b10874abc9d0')
   })
 
   it('queries europe.stopforumspam.org when region is "eu"', async () => {
     mockFetch({ body: { success: 1, email: { appears: 0 } } })
     await checkStopForumSpam('x@example.com', 'eu')
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('https://europe.stopforumspam.org/api?'), expect.anything())
+    expect(fetch).toHaveBeenCalledWith('https://europe.stopforumspam.org/api', expect.anything())
   })
 })
 

@@ -345,3 +345,22 @@ describe('buildPreviewConfig', () => {
     if (!('error' in invalid)) expect(invalid.username_signals).toEqual(base.username_signals)
   })
 })
+
+describe('keepStoredStopForumSpamOptions', () => {
+  const stored = { stopForumSpam: { enabled: true, score: 100, useBlacklist: true, hashEmail: false } } as never
+  const sfs = (o: object) => ({ stopForumSpam: { enabled: true, score: 100, ...o } }) as never
+
+  it('keeps valid booleans from the request', async () => {
+    const { keepStoredStopForumSpamOptions } = await import('./scanner-config-patch.js')
+    expect(keepStoredStopForumSpamOptions(sfs({ hashEmail: true, useBlacklist: false }), stored).stopForumSpam)
+      .toMatchObject({ hashEmail: true, useBlacklist: false })
+  })
+
+  it('keeps the stored choice when an option is missing or not a boolean', async () => {
+    const { keepStoredStopForumSpamOptions } = await import('./scanner-config-patch.js')
+    expect(keepStoredStopForumSpamOptions(sfs({ hashEmail: null }), stored).stopForumSpam)
+      .toMatchObject({ hashEmail: false, useBlacklist: true })
+    expect(keepStoredStopForumSpamOptions({} as never, stored).stopForumSpam)
+      .toMatchObject({ hashEmail: false, useBlacklist: true })
+  })
+})

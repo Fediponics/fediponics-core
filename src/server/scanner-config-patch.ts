@@ -6,7 +6,7 @@ import { updateScannerConfig, areEnabledThresholdsOrdered, normalizeThresholds }
 import { DEFAULT_COMMERCIAL_KEYWORD_LISTS } from '../shared/scanner-defaults.js'
 import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, MxProviderEntry } from '../shared/scanner-defaults.js'
 import type { ScannerConfig } from './db/scanner-config.js'
-import type { IpqsIpSignalsConfig, MiscSignalsConfig } from '../shared/scanner-signal-configs.js'
+import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
 import {
   sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup,
   DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
@@ -42,6 +42,22 @@ export function isValidSignalConfig(val: unknown): boolean {
         typeof (v as Record<string, unknown>).score === 'number'
     )
   )
+}
+
+// hashEmail and useBlacklist decide what is sent to Stop Forum Spam, so a
+// missing or non-boolean value keeps the stored choice rather than falling
+// back to a default.
+export function keepStoredStopForumSpamOptions(next: EmailSignalsConfig, stored: EmailSignalsConfig): EmailSignalsConfig {
+  const sfs = next.stopForumSpam as Partial<EmailSignalsConfig['stopForumSpam']> | undefined
+  if (!sfs) return { ...next, stopForumSpam: stored.stopForumSpam }
+  return {
+    ...next,
+    stopForumSpam: {
+      ...next.stopForumSpam,
+      hashEmail: typeof sfs.hashEmail === 'boolean' ? sfs.hashEmail : stored.stopForumSpam.hashEmail,
+      useBlacklist: typeof sfs.useBlacklist === 'boolean' ? sfs.useBlacklist : stored.stopForumSpam.useBlacklist,
+    },
+  }
 }
 
 export const CUSTOM_LIST_FIELDS = [

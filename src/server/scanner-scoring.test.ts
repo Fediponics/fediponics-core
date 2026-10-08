@@ -703,7 +703,7 @@ describe('scoreAccount', () => {
   describe('Gravatar reduces score', () => {
     it('subtracts points when a Gravatar exists for a non-common email domain', async () => {
       // checkGravatar mock returns true by default; example.info is not in TOP_EMAIL_DOMAINS
-      const { reasons } = await score(makeAccount({ email: 'user@example.info' }))
+      const { reasons } = await score(makeAccount({ email: 'user@example.info' }), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, gravatar: { enabled: true, score: 10 } } })
       expect(reasons.some(r => r.includes('Gravatar'))).toBe(true)
       const gravatarReason = reasons.find(r => r.includes('Gravatar'))
       expect(gravatarReason).toContain('(-10)')
@@ -1792,7 +1792,7 @@ describe('scoreAccount', () => {
       const dns = await import('./scanner-dns.js')
       const { scoreAccount } = await import('./scanner-scoring.js')
       await scoreAccount(makeAccount({ email: 'user@example.info' }), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
-        emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: false, score: 100, useBlacklist: false } },
+        emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: false, score: 100, useBlacklist: false, hashEmail: false } },
       })
       expect(dns.checkStopForumSpam).not.toHaveBeenCalled()
     })
@@ -1880,9 +1880,25 @@ describe('scoreAccount', () => {
       // example.info is not a top email domain so StopForumSpam is actually called
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
-        null, 'https://test.social', 'tok', null, new Map(), new Map(), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false } } }
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false, hashEmail: false } } }
       )
-      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function))
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function), false)
+    })
+
+    it('asks for a hashed lookup by default and caches it apart from plain lookups', async () => {
+      const dns = await import('./scanner-dns.js')
+      const dbMod = await import('./db/index.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      vi.mocked(dbMod.getSfsCacheEntry).mockClear()
+      vi.mocked(dbMod.setSfsCacheEntry).mockClear()
+      await scoreAccount(
+        makeAccount({ email: 'user@example.info' }),
+        null, 'https://test.social', 'tok', null, new Map(), new Map(),
+        { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { ...DEFAULT_EMAIL_SIGNALS.stopForumSpam, enabled: true } } }
+      )
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function), true)
+      expect(dbMod.getSfsCacheEntry).toHaveBeenCalledWith('md5:user@example.info')
+      expect(dbMod.setSfsCacheEntry).toHaveBeenCalledWith('md5:user@example.info', 0)
     })
 
     it('does not call StopForumSpam by default', async () => {
@@ -1900,9 +1916,9 @@ describe('scoreAccount', () => {
       const { scoreAccount } = await import('./scanner-scoring.js')
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
-        null, 'https://test.social', 'tok', null, new Map(), new Map(), { sfsRegion: 'eu', emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false } } }
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { sfsRegion: 'eu', emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false, hashEmail: false } } }
       )
-      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', 'eu', expect.any(Function))
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', 'eu', expect.any(Function), false)
     })
 
     it('passes normalized email to Gravatar (+ tag stripped)', async () => {
@@ -1910,9 +1926,19 @@ describe('scoreAccount', () => {
       const { scoreAccount } = await import('./scanner-scoring.js')
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
-        null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, gravatar: { enabled: true, score: 10 } } }
       )
       expect(dns.checkGravatar).toHaveBeenCalledWith('user@example.info', expect.any(Function))
+    })
+
+    it('does not call Gravatar by default', async () => {
+      const dns = await import('./scanner-dns.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      await scoreAccount(
+        makeAccount({ email: 'user@example.info' }),
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
+      )
+      expect(dns.checkGravatar).not.toHaveBeenCalled()
     })
 
     it('does not flag local-part digits that are only in the + tag', async () => {

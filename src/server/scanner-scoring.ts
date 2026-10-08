@@ -11,6 +11,11 @@ import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
 import { scoreIpSignals, countryLookupIps } from './scanner-scoring-ip.js'
 
+// Hashed and plain lookups can answer differently, so they're cached apart.
+function sfsCacheKey(email: string, hashEmail: boolean): string {
+  return hashEmail ? `md5:${email.trim().toLowerCase()}` : email
+}
+
 export type { ScoringOptions }
 
 export async function scoreAccount(
@@ -81,7 +86,7 @@ export async function scoreAccount(
       ? getIpqsCacheEntry<IpqsIpResult>(ipCacheType, account.ip)
       : Promise.resolve(null),
     !pre && emailDomain && !TOP_EMAIL_DOMAINS.has(emailDomain) && emailSignalConfig.stopForumSpam.enabled
-      ? getSfsCacheEntry(emailNorm!)
+      ? getSfsCacheEntry(sfsCacheKey(emailNorm!, emailSignalConfig.stopForumSpam.hashEmail))
       : Promise.resolve(null),
   ])
 
@@ -145,8 +150,8 @@ export async function scoreAccount(
     const cachedSfs = prefetchedSfs
     sfsPromise = cachedSfs !== null
       ? Promise.resolve(cachedSfs)
-      : checkStopForumSpam(emailNorm!, options?.sfsRegion, onServiceError).then(async (frequency) => {
-          if (frequency !== null) await setSfsCacheEntry(emailNorm!, frequency)
+      : checkStopForumSpam(emailNorm!, options?.sfsRegion, onServiceError, emailSignalConfig.stopForumSpam.hashEmail).then(async (frequency) => {
+          if (frequency !== null) await setSfsCacheEntry(sfsCacheKey(emailNorm!, emailSignalConfig.stopForumSpam.hashEmail), frequency)
           return frequency ?? 0
         })
   }

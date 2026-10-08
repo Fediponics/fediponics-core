@@ -13,6 +13,7 @@ export interface SignalCheck {
 
 export interface StopForumSpamSignalCheck extends SignalCheck {
   useBlacklist: boolean  // when true, include frequency=255 auto-blacklist results
+  hashEmail: boolean     // when true, look up an MD5 hash so the address itself is never sent
 }
 
 export interface BandedSignalCheck {
@@ -176,8 +177,8 @@ export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {
   notCommonProvider: { enabled: true, score: 3 },
   noMx: { enabled: true, score: 10 },
   mxDisposable: { enabled: true, score: 45 },
-  stopForumSpam: { enabled: false, score: 100, useBlacklist: false },
-  gravatar: { enabled: true, score: 10 },
+  stopForumSpam: { enabled: false, score: 100, useBlacklist: false, hashEmail: true },
+  gravatar: { enabled: false, score: 10 },
   spfMissing: { enabled: true, score: 10 },
   spfPermissive: { enabled: true, score: 20 },
   dmarcMissing: { enabled: true, score: 3 },

@@ -21,7 +21,7 @@ vi.mock('./scanner-mastodon.js', () => ({
 import {
   reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview,
   decideAction, buildActionMessage, buildPreviewEntry,
-  applyAccountAction, resolveActionedInviterIds, combineScore,
+  applyAccountAction, resolveActionedInviterIds, combineScore, actionedWithoutHook,
 } from './scanner-run-helpers.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
@@ -119,6 +119,20 @@ function cfg(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
     ...overrides,
   } as unknown as ScannerConfig
 }
+
+describe('actionedWithoutHook', () => {
+  it('is true when the base score alone reaches a threshold', () => {
+    expect(actionedWithoutHook(50, cfg(), cleanAccount)).toBe(true)
+  })
+
+  it('is false when only the hook contribution would have crossed it', () => {
+    expect(actionedWithoutHook(45, cfg(), cleanAccount)).toBe(false)
+  })
+
+  it('is false when the only reachable action is already applied', () => {
+    expect(actionedWithoutHook(60, cfg(), { ...cleanAccount, silenced: true })).toBe(false)
+  })
+})
 
 describe('combineScore', () => {
   it('passes the base raw_score through unchanged when there is no contribution', () => {

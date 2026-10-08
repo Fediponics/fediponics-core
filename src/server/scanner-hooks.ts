@@ -27,9 +27,16 @@ export interface ScannerScoreBatchContext {
 export interface ScannerActionedContext {
   instanceId: string
   instanceUrl: string
-  // Accounts actually actioned this run — the only ones a hook should
-  // persist as known-bad.
+  // Accounts actioned this run whose own score crossed a threshold without
+  // the hook's contribution, so a hook never confirms its own evidence.
   accounts: AdminAccount[]
+}
+
+export interface ScannerReversedContext {
+  instanceId: string
+  instanceUrl: string
+  // Accounts whose action an admin reversed (unsuspended, unsilenced, unfrozen).
+  accountIds: string[]
 }
 
 export interface ScannerScoringHook {
@@ -43,6 +50,10 @@ export interface ScannerScoringHook {
   // that were actioned. Lets a hook persist outcomes (e.g. add their fingerprints
   // to a cross-instance pool of known-bad accounts). Optional; must not throw.
   recordActioned?(ctx: ScannerActionedContext): Promise<void>
+
+  // Called when an admin reverses an action, so a hook can retract what
+  // recordActioned persisted for those accounts. Optional; must not throw.
+  recordReversed?(ctx: ScannerReversedContext): Promise<void>
 }
 
 let hook: ScannerScoringHook | null = null

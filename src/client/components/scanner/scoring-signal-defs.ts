@@ -82,8 +82,8 @@ export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
 export const EMAIL_DOMAIN_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
   { key: 'notCommonProvider', label: 'Not a common provider', desc: 'Domain is not a well-known email provider' },
   { key: 'noMx', label: 'No MX record', desc: 'Email domain has no mail exchange records' },
-  { key: 'stopForumSpam', label: 'Stop Forum Spam', desc: "Email found in the Stop Forum Spam database. Turning this on sends each registrant's email address to Stop Forum Spam, an independent project with no data processing agreement.", link: { href: 'https://www.stopforumspam.com/', label: 'via stopforumspam.org API' } },
-  { key: 'gravatar', label: 'Has Gravatar (good signal)', desc: 'Subtracted from score: account has an established Gravatar', subtract: true, link: { href: 'https://docs.gravatar.com/api/avatars/images/', label: 'via Gravatar API' } },
+  { key: 'stopForumSpam', label: 'Stop Forum Spam', desc: "Email found in the Stop Forum Spam database. Turning this on sends a hash of each registrant's email address (or the address itself, if you choose) to Stop Forum Spam, an independent project with no data processing agreement.", link: { href: 'https://www.stopforumspam.com/', label: 'via stopforumspam.org API' } },
+  { key: 'gravatar', label: 'Has Gravatar (good signal)', desc: "Subtracted from score: account has an established Gravatar. Turning this on sends an MD5 hash of each registrant's email address to Gravatar.", subtract: true, link: { href: 'https://docs.gravatar.com/api/avatars/images/', label: 'via Gravatar API' } },
   { key: 'spfMissing', label: 'No Sender Policy Framework record', desc: 'Email domain has no SPF (Sender Policy Framework) record' },
   { key: 'spfPermissive', label: 'Permissive Sender Policy Framework', desc: "SPF record doesn't restrict who can send email for this domain" },
   { key: 'dmarcMissing', label: 'No DMARC policy', desc: 'Email domain has no DMARC (Domain-based Message Authentication, Reporting, and Conformance) record' },

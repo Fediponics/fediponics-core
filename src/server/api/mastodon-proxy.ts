@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express'
 import type { ActiveSession } from '../db/index.js'
 import { recordScannerAction } from '../db/index.js'
+import { getScannerScoringHook } from '../scanner-hooks.js'
 import { assertAllowedMastodonMutation, ForbiddenMastodonActionError } from '../mastodon-guards.js'
 import { tokenHasScope } from '../../shared/scope.js'
 import { instanceFetch } from '../ssrf.js'
@@ -359,6 +360,13 @@ router.post(
   })
 )
 
+// Lets the scoring hook retract what it stored when the account was actioned.
+async function notifyReversed(session: ActiveSession, accountId: string): Promise<void> {
+  await getScannerScoringHook()?.recordReversed?.({
+    instanceId: session.instance.id, instanceUrl: session.instance.instance_url, accountIds: [accountId],
+  })
+}
+
 router.post(
   '/admin/accounts/:id/unsuspend',
   handle(async (req) => {
@@ -375,6 +383,7 @@ router.post(
       score: null,
       actorUsername: session.token.username,
     })
+    await notifyReversed(session, accountId)
     return result
   })
 )
@@ -395,6 +404,7 @@ router.post(
       score: null,
       actorUsername: session.token.username,
     })
+    await notifyReversed(session, accountId)
     return result
   })
 )

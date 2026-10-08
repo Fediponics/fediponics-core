@@ -55,7 +55,7 @@ export async function setIpqsCacheEntry(type: 'email' | 'ip' | 'abuseipdb_ip', k
   await pruneIpqsCache()
 }
 
-async function pruneIpqsCache(): Promise<void> {
+export async function pruneIpqsCache(): Promise<void> {
   const ttlSeconds = getIpqsCacheSetting('ttl_days') * 86400
   const maxRows = getIpqsCacheSetting('max_rows_per_type')
   await dbClient.run('DELETE FROM ipqs_cache WHERE last_used_at < ?', [nowUnix() - ttlSeconds])

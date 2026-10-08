@@ -1,0 +1,26 @@
+import * as Sentry from '@sentry/node'
+import { pruneIpqsCache, pruneSfsCache } from './db/index.js'
+
+const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
+
+export type RetentionTask = () => Promise<void>
+
+// Deletes expired rows once a day. The caches otherwise prune only when
+// written to, so an idle install would keep expired rows indefinitely.
+// One task failing doesn't stop the rest.
+export async function runRetentionSweep(extraTasks: RetentionTask[] = []): Promise<void> {
+  for (const task of [pruneIpqsCache, pruneSfsCache, ...extraTasks]) {
+    try {
+      await task()
+    } catch (err) {
+      console.error('[retention-sweep] Task failed:', err)
+      Sentry.captureException(err)
+    }
+  }
+}
+
+// Self-perpetuating, unref'd tick.
+export function startRetentionSweep(extraTasks: RetentionTask[] = []): void {
+  void runRetentionSweep(extraTasks)
+    .finally(() => { setTimeout(() => startRetentionSweep(extraTasks), SWEEP_INTERVAL_MS).unref() })
+}

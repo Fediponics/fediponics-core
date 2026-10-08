@@ -206,21 +206,35 @@ export function parseRdapResponse(json: Record<string, unknown>): DomainRdapData
 // `region` picks which host resolves the query: 'global' uses api.stopforumspam.org
 // (routed to the nearest server), 'eu' forces europe.stopforumspam.org so the
 // registrant's email never leaves the EU — same API, same path, different host.
-// See https://www.stopforumspam.com/usage.
-export async function checkStopForumSpam(email: string, region: 'global' | 'eu' = 'global', onError?: (msg: string) => void): Promise<number | null> {
+// Sent as a POST body: Stop Forum Spam logs a GET's parameters for 5 days but
+// not a POST's contents. See https://www.stopforumspam.com/usage and /gdpr.
+//
+// `hashEmail` sends an MD5 of the address in place of the address. Stop Forum
+// Spam then skips its blacklists and its own normalisation (Gmail dots and
+// plus-tags), so some listed addresses are missed.
+export async function checkStopForumSpam(
+  email: string, region: 'global' | 'eu' = 'global', onError?: (msg: string) => void, hashEmail = false,
+): Promise<number | null> {
   try {
     const host = region === 'eu' ? 'europe.stopforumspam.org' : 'api.stopforumspam.org'
-    const res = await fetch(`https://${host}/api?email=${encodeURIComponent(email)}&json`, {
+    const res = await fetch(`https://${host}/api`, {
+      method: 'POST',
+      body: new URLSearchParams(hashEmail
+        // Stop Forum Spam can't normalise a hash, so match its lowercase form here.
+        ? { emailhash: createHash('md5').update(email.trim().toLowerCase()).digest('hex'), json: '' }
+        : { email, json: '' }),
       signal: AbortSignal.timeout(5_000),
     })
     if (!res.ok) {
       onError?.(`Stop Forum Spam returned HTTP ${res.status}`)
       return null
     }
-    const json = await res.json() as { success?: number; email?: { appears?: number; frequency?: number } }
+    type Listing = { appears?: number; frequency?: number }
+    const json = await res.json() as { success?: number; email?: Listing; emailhash?: Listing }
     if (json.success !== 1) return null
-    if (json.email?.appears !== 1) return 0
-    return json.email?.frequency ?? 1
+    const listing = hashEmail ? json.emailhash : json.email
+    if (listing?.appears !== 1) return 0
+    return listing.frequency ?? 1
   } catch (err) {
     onError?.(`Stop Forum Spam unavailable: ${(err as Error).message}`)
     return null

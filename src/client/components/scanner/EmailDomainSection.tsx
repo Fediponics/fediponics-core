@@ -48,10 +48,44 @@ export function EmailDomainSection(p: Props) {
             <SignalRow label={def.label} desc={def.desc} link={def.link} subtract={def.subtract} {...eSig(def.key)} filterText={p.filterText} />
             {p.emailSignals.stopForumSpam.enabled && (
               <div className="pl-[46px] pr-3 py-2 border-t border-gray-100 space-y-2">
-                <div className="flex items-center gap-2.5">
+                <p className="text-xs text-gray-500">
+                  By turning this on you direct Fediponics to make these lookups on your behalf,
+                  and you are responsible for confirming this is lawful for your instance.
+                </p>
+                <div className="flex items-start gap-2.5">
+                  <Toggle
+                    size="sm" aria-label="Send a hash, not the email address"
+                    on={p.emailSignals.stopForumSpam.hashEmail}
+                    onToggle={() => p.setEmailSignals({
+                      ...p.emailSignals,
+                      stopForumSpam: { ...p.emailSignals.stopForumSpam, hashEmail: !p.emailSignals.stopForumSpam.hashEmail },
+                    })}
+                  />
+                  <div className="text-xs text-gray-500 space-y-1">
+                    <p><span className="font-medium text-gray-700">Send a hash, not the email address.</span> Recommended.</p>
+                    {p.emailSignals.stopForumSpam.hashEmail ? (
+                      <p>
+                        Only a one-way MD5 hash of each registrant's email is sent, so the address itself never leaves Fediponics.
+                        Stop Forum Spam has no data processing agreement, which makes this the safer choice under privacy laws such as GDPR.
+                        The trade-off is fewer matches: Stop Forum Spam{' '}
+                        <a href="https://www.stopforumspam.com/usage" target="_blank" rel="noopener noreferrer" className="underline hover:text-gray-700">
+                          can't tidy up a hashed address
+                        </a>{' '}
+                        (Gmail dots and +tags) and skips its blacklists.
+                      </p>
+                    ) : (
+                      <p>
+                        Each registrant's full email address is sent to Stop Forum Spam. This catches more spam accounts,
+                        but Stop Forum Spam has no data processing agreement, so check that sharing addresses with it
+                        is acceptable under the privacy laws that apply to you.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {!p.emailSignals.stopForumSpam.hashEmail && <div className="flex items-center gap-2.5">
                   <Toggle size="sm" on={p.emailSignals.stopForumSpam.useBlacklist} onToggle={() => p.setEmailSignals({ ...p.emailSignals, stopForumSpam: { ...p.emailSignals.stopForumSpam, useBlacklist: !p.emailSignals.stopForumSpam.useBlacklist } })} />
                   <span className="text-xs text-gray-500">Use <a href="https://www.stopforumspam.com/usage" target="_blank" rel="noopener noreferrer" className="underline hover:text-gray-700">auto-blacklist</a> results (frequency=255). Can be overly aggresssive</span>
-                </div>
+                </div>}
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-gray-500 font-medium">Query region:</span>
                   <div className="flex rounded-lg border border-gray-200 overflow-hidden text-xs">
@@ -72,7 +106,7 @@ export function EmailDomainSection(p: Props) {
                 </div>
                 {p.sfsRegion === 'eu' && (
                   <p className="text-xs text-gray-500">
-                    Registrant emails are sent only to Stop Forum Spam's EU-region server (europe.stopforumspam.org).
+                    Lookups are sent only to Stop Forum Spam's EU-region server (europe.stopforumspam.org).
                   </p>
                 )}
               </div>

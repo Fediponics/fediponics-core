@@ -113,6 +113,9 @@ export const SIGNAL_LABELS: Record<string, string> = {
   crossInviteSkeleton: 'Near-identical invite request across instances',
   crossDisplayName: 'Display name reused across instances',
   crossBio: 'Bio text reused across instances',
+  crossProfileFields: 'Profile fields reused across instances',
+  crossLinkDomain: 'Link domain reused across instances',
+  crossUsername: 'Username reused across instances',
 }
 
 // Reverse lookup for views that only have the display label (stats panel).
@@ -145,6 +148,9 @@ const LEGACY_REASON_RULES: LegacyRule[] = [
   { test: (r) => r.includes('in the last') && r.startsWith('Near-identical invite request reused by'), key: 'crossInviteSkeleton' },
   { test: (r) => r.includes('in the last') && r.startsWith('Display name reused by'), key: 'crossDisplayName' },
   { test: (r) => r.includes('in the last') && r.startsWith('Bio text reused by'), key: 'crossBio' },
+  { test: (r) => r.includes('in the last') && r.startsWith('Profile fields reused by'), key: 'crossProfileFields' },
+  { test: (r) => r.includes('in the last') && r.startsWith('Profile links to '), key: 'crossLinkDomain' },
+  { test: (r) => r.includes('in the last') && r.startsWith('Username reused by'), key: 'crossUsername' },
   // username
   { test: pre('Username ends with'), key: 'trailingDigits' },
   { test: pre('Username is >50% digits'), key: 'digitRatio' },

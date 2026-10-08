@@ -85,5 +85,5 @@ export function createHashedValueCache<T>(opts: HashedValueCacheOptions) {
     return row.oldest
   }
 
-  return { get, set, purge, getSetting, allValues, count, oldestAt }
+  return { get, set, prune, purge, getSetting, allValues, count, oldestAt }
 }
