@@ -189,6 +189,45 @@ export interface ReasonCountsResult {
   debug: { total_actioned: number; has_signals: number }
 }
 
+// Rows in scanner_action_monthly_totals that aren't a signal key. Signal
+// keys never start with '*'.
+const TOTAL_ACTIONED = '*actioned'
+const TOTAL_WITH_SIGNALS = '*with_signals'
+
+const NEGATIVE_ACTION_SQL = "('silenced', 'frozen', 'suspended', 'sensitized')"
+
+// For `scanner_actions sa, json_each(SIGNALS_ARRAY_SQL) AS r`: a record whose
+// scan_signals is not a JSON array reads as having no signals, and an entry
+// that is not an object as having no key, so one bad record can't fail the
+// whole query.
+const SIGNALS_ARRAY_SQL = "CASE WHEN json_valid(sa.scan_signals) AND json_type(sa.scan_signals) = 'array' THEN sa.scan_signals ELSE '[]' END"
+const SIGNAL_KEY_SQL = "CASE WHEN r.type = 'object' THEN r.value ->> 'key' END"
+
+// Deletes action records older than the cutoff, first adding them to the
+// monthly totals so the signal breakdown still covers that period. The
+// totals name no account: an instance, a month, a signal and a count.
+export function rollUpAndDeleteScannerActions(cutoffUnixSeconds: number): void {
+  const month = "strftime('%Y-%m', sa.actioned_at, 'unixepoch')"
+  const add = (select: string) => db.prepare(`
+    INSERT INTO scanner_action_monthly_totals (instance_id, month, reason, count)
+    ${select}
+    ON CONFLICT (instance_id, month, reason) DO UPDATE SET count = count + excluded.count
+  `).run(cutoffUnixSeconds)
+  db.transaction(() => {
+    add(`SELECT sa.instance_id, ${month}, ${SIGNAL_KEY_SQL}, COUNT(*)
+         FROM scanner_actions sa, json_each(${SIGNALS_ARRAY_SQL}) AS r
+         WHERE sa.action IN ${NEGATIVE_ACTION_SQL} AND sa.actioned_at < ?
+           AND ${SIGNAL_KEY_SQL} IS NOT NULL
+         GROUP BY 1, 2, 3`)
+    add(`SELECT sa.instance_id, ${month}, '${TOTAL_ACTIONED}', COUNT(*)
+         FROM scanner_actions sa WHERE sa.action IN ${NEGATIVE_ACTION_SQL} AND sa.actioned_at < ? GROUP BY 1, 2`)
+    add(`SELECT sa.instance_id, ${month}, '${TOTAL_WITH_SIGNALS}', COUNT(*)
+         FROM scanner_actions sa
+         WHERE sa.action IN ${NEGATIVE_ACTION_SQL} AND sa.actioned_at < ? AND sa.scan_signals IS NOT NULL GROUP BY 1, 2`)
+    db.prepare('DELETE FROM scanner_actions WHERE actioned_at < ?').run(cutoffUnixSeconds)
+  })()
+}
+
 // Optional calendar window over actioned_at (unix seconds): a specific month
 // ({ year, month }), a whole year ({ year }), or all time ({}).
 export interface ReasonCountsWindow {
@@ -230,13 +269,29 @@ export function getAppScannerReasonCounts(
     return { sql: clauses.length ? ' AND ' + clauses.join(' AND ') : '', params }
   }
 
+  // The same window over the monthly totals kept for deleted records.
+  const totalsWhere = (): { sql: string; params: unknown[] } => {
+    const clauses: string[] = []
+    const params: unknown[] = []
+    if (instanceId != null) { clauses.push('instance_id = ?'); params.push(instanceId) }
+    if (validYear && validMonth) { clauses.push('month = ?'); params.push(start!.slice(0, 7)) }
+    else if (validYear) { clauses.push('month BETWEEN ? AND ?'); params.push(`${window.year}-01`, `${window.year}-12`) }
+    return { sql: clauses.length ? ' WHERE ' + clauses.join(' AND ') : '', params }
+  }
+  const kept = totalsWhere()
+  const keptTotals = new Map((db.prepare(
+    `SELECT reason, SUM(count) AS count FROM scanner_action_monthly_totals${kept.sql} GROUP BY reason`
+  ).all(...kept.params) as ReasonCount[]).map(r => [r.reason, r.count]))
+
   const dbg = buildWhere('actioned_at', 'instance_id')
   const debug = db.prepare(`
     SELECT COUNT(*) AS total_actioned,
            COUNT(scan_signals) AS has_signals
     FROM scanner_actions
-    WHERE action IN ('silenced', 'frozen', 'suspended', 'sensitized')${dbg.sql}
+    WHERE action IN ${NEGATIVE_ACTION_SQL}${dbg.sql}
   `).get(...dbg.params) as { total_actioned: number; has_signals: number }
+  debug.total_actioned += keptTotals.get(TOTAL_ACTIONED) ?? 0
+  debug.has_signals += keptTotals.get(TOTAL_WITH_SIGNALS) ?? 0
 
   // Count structured signals across negative actions, grouped by the
   // stable `key` (no string parsing, no fragmentation from variable
@@ -244,12 +299,12 @@ export function getAppScannerReasonCounts(
   // BELOW, so top-N is taken after that merge.
   const cnt = buildWhere('sa.actioned_at', 'sa.instance_id')
   const byKey = db.prepare(`
-    SELECT r.value ->> 'key' AS reason,
+    SELECT ${SIGNAL_KEY_SQL} AS reason,
            COUNT(*) AS count
     FROM scanner_actions sa,
-         json_each(sa.scan_signals) AS r
-    WHERE sa.action IN ('silenced', 'frozen', 'suspended', 'sensitized')${cnt.sql}
-    AND sa.scan_signals IS NOT NULL
+         json_each(${SIGNALS_ARRAY_SQL}) AS r
+    WHERE sa.action IN ${NEGATIVE_ACTION_SQL}${cnt.sql}
+    AND ${SIGNAL_KEY_SQL} IS NOT NULL
     GROUP BY reason
   `).all(...cnt.params) as ReasonCount[]
 
@@ -257,6 +312,9 @@ export function getAppScannerReasonCounts(
   // of legacy keys the resolver couldn't place collapsing onto a machine label),
   // then rank and take the top-N — done after the merge so the cutoff is correct.
   const byLabel = new Map<string, number>()
+  for (const [reason, count] of keptTotals) {
+    if (reason !== TOTAL_ACTIONED && reason !== TOTAL_WITH_SIGNALS) byKey.push({ reason, count })
+  }
   for (const { reason, count } of byKey) {
     const label = SIGNAL_LABELS[reason as keyof typeof SIGNAL_LABELS] ?? reason
     byLabel.set(label, (byLabel.get(label) ?? 0) + count)

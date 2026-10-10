@@ -169,6 +169,11 @@ describe('IPQS cache stats', () => {
     expect(stats.max_rows_per_type).toBe(1000)
   })
 
+  it('caps a stored ttl_days above 14', async () => {
+    db.setAppSetting('ipqs_cache_ttl_days', '60')
+    expect((await db.getIpqsCacheStats()).ttl_days).toBe(14)
+  })
+
   it('returns default ttl_days and max_rows_per_type when not configured', async () => {
     const stats = await db.getIpqsCacheStats()
     expect(stats.ttl_days).toBe(db.IPQS_CACHE_DEFAULTS.ttl_days)

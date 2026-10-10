@@ -244,7 +244,7 @@ export async function checkStopForumSpam(
 // Gravatar: if a real gravatar exists for this email, it's a real-person signal (reduce score).
 export async function checkGravatar(email: string, onError?: (msg: string) => void): Promise<boolean> {
   try {
-    const hash = createHash('md5').update(email.trim().toLowerCase()).digest('hex')  // nosemgrep: ajinabraham.njsscan.crypto.crypto_node.node_md5
+    const hash = createHash('sha256').update(email.trim().toLowerCase()).digest('hex')
     const res = await fetch(`https://www.gravatar.com/avatar/${hash}?d=404`, {
       method: 'HEAD',
       signal: AbortSignal.timeout(5_000),
@@ -361,13 +361,7 @@ export interface IpqsIpResult {
   last_reported_at: string | null
 }
 
-export interface IpqsIpOptions {
-  username?: string
-  email?: string
-  userLanguage?: string
-}
-
-export async function checkIpqsIp(apiKey: string, ip: string, opts?: IpqsIpOptions, onError?: (msg: string) => void): Promise<IpqsIpResult | null> {
+export async function checkIpqsIp(apiKey: string, ip: string, onError?: (msg: string) => void): Promise<IpqsIpResult | null> {
   try {
     const params = new URLSearchParams({
       strictness: '1',
@@ -375,9 +369,6 @@ export async function checkIpqsIp(apiKey: string, ip: string, opts?: IpqsIpOptio
       lighter_penalties: 'true',
       fast: 'false',
     })
-    if (opts?.username) params.set('username', opts.username)
-    if (opts?.email) params.set('email', opts.email)
-    if (opts?.userLanguage) params.set('user_language', opts.userLanguage)
     const url = `https://www.ipqualityscore.com/api/json/ip/${encodeURIComponent(apiKey)}/${encodeURIComponent(ip)}?${params}`
     const res = await fetch(url, { signal: AbortSignal.timeout(10_000) })
     if (!res.ok) return null

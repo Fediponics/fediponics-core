@@ -83,6 +83,43 @@ describe('getLatestTokenForInstance', () => {
     expect(token!.username).toBe('bob')
   })
 
+  it('passes over a token whose credential was erased, and returns none when every one was', () => {
+    const raw = db.default
+    const insert = raw.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    const erased = db.newId()
+    const usable = db.newId()
+    insert.run(usable, instanceId, 'tok-usable', 'Bearer', 'read', 'alice', 1000)
+    insert.run(erased, instanceId, 'tok-erased', 'Bearer', 'read', 'bob', 2000)
+    db.setScannerPreferredToken(instanceId, erased)
+    // What clearStoredCredential leaves behind: the row, with an empty credential.
+    const erase = raw.prepare("UPDATE tokens SET access_token = '' WHERE id = ?")
+    erase.run(erased)
+    expect(db.getLatestTokenForInstance(instanceId)!.username).toBe('alice')
+
+    erase.run(usable)
+    expect(db.getLatestTokenForInstance(instanceId)).toBeNull()
+  })
+
+  it('protects and offers the token actually in use, not an erased one', () => {
+    const raw = db.default
+    const insert = raw.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    const erasedNewest = db.newId()
+    const inUse = db.newId()
+    insert.run(inUse, instanceId, 'tok-b', 'Bearer', 'read', 'bob', 1000)
+    insert.run(erasedNewest, instanceId, '', 'Bearer', 'read', 'alice', 2000)
+    db.updateScannerConfig(instanceId, { enabled: true })
+
+    // The scanner runs on bob's token, so that is the one sign-out must keep.
+    expect(db.getLatestTokenForInstance(instanceId)!.id).toBe(inUse)
+    expect(db.isTokenInUseByAnyFeature(instanceId, inUse)).toBe(true)
+    expect(db.isTokenInUseByAnyFeature(instanceId, erasedNewest)).toBe(false)
+    expect(db.getTokensForInstance(instanceId).map(t => t.username)).toEqual(['bob'])
+  })
+
   it('decrypts access_token (returns raw string for unencrypted test rows)', () => {
     const raw = db.default
     raw.prepare(

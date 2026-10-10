@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import crypto from 'crypto'
+import { FULL_SCOPES } from './oauth-scopes.js'
 
 process.env.DB_PATH = ':memory:'
 process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
@@ -14,8 +15,6 @@ vi.mock('./ssrf.js', async () => {
   const actual = await vi.importActual<typeof import('./ssrf.js')>('./ssrf.js')
   return { ...actual, instanceFetch: instanceFetchSpy }
 })
-
-const FULL_SCOPES = 'read write:statuses admin:read admin:write'
 
 async function loadApp(hooks: import('./create-app.js').CoreAppHooks = {}) {
   vi.resetModules()

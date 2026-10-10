@@ -55,7 +55,7 @@ function DetailRow({ label, value, blurred }: { label: string; value: string; bl
   )
 }
 
-export default function AccountDetailTab({ accountId, instanceUrl, appRole }: { accountId: string; instanceUrl: string; appRole: 'owner' | 'admin' | 'user' }) {
+export default function AccountDetailTab({ accountId, instanceUrl }: { accountId: string; instanceUrl: string }) {
   const navigate = useNavigate()
   const demoMode = (() => { try { return localStorage.getItem('demoMode') === '1' } catch { return false } })()
   const [account, setAccount] = useState<AdminAccountDetail | null>(null)
@@ -389,7 +389,6 @@ export default function AccountDetailTab({ accountId, instanceUrl, appRole }: { 
           <ScanResultPanel
             lastResult={dryRunResult}
             instanceUrl={instanceUrl}
-            appRole={appRole}
             onDismiss={() => setDryRunResult(null)}
             onActionTaken={() => fetchAccount()}
             onAccountRejected={() => navigate(`/${new URL(instanceUrl).hostname}/accounts`)}

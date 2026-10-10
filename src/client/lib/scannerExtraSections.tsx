@@ -57,3 +57,23 @@ export function isScannerExtraSignal(key: string): boolean {
 export function getScannerExtraSections(): ScannerExtraSection[] {
   return sections
 }
+
+// Shown under the scanner's enable switch, for anything a deployment needs
+// an admin to know before turning the scanner on.
+export interface ScannerEnableNoticeProps {
+  scannerEnabled: boolean
+  // Runs the "Filter checks" search, which opens the matching section.
+  showChecks: (query: string) => void
+}
+
+export type ScannerEnableNotice = (props: ScannerEnableNoticeProps) => ReactNode
+
+const enableNotices: ScannerEnableNotice[] = []
+
+export function registerScannerEnableNotice(notice: ScannerEnableNotice): void {
+  if (!enableNotices.includes(notice)) enableNotices.push(notice)
+}
+
+export function getScannerEnableNotices(): ScannerEnableNotice[] {
+  return enableNotices
+}

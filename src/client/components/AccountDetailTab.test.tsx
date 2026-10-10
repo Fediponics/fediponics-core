@@ -60,10 +60,10 @@ function defaultFetch(handlers: Record<string, () => unknown> = {}) {
   })
 }
 
-function renderTab(appRole: 'owner' | 'admin' | 'user' = 'admin') {
+function renderTab() {
   return render(
     <MemoryRouter>
-      <AccountDetailTab accountId="a1" instanceUrl="https://mastodon.example" appRole={appRole} />
+      <AccountDetailTab accountId="a1" instanceUrl="https://mastodon.example" />
     </MemoryRouter>
   )
 }

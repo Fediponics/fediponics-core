@@ -217,6 +217,53 @@ describe('scanner-stats', () => {
   })
 
   describe('getAppScannerReasonCounts', () => {
+    it('is not stopped by a record whose signals are corrupt or the wrong shape', () => {
+      const at = (iso: string) => Math.floor(Date.parse(iso) / 1000)
+      const raw = rawDb as RawDb
+      insertAction(raw, instanceId, { actionedAt: at('2025-03-10T00:00:00Z'), signals: [{ key: 'trailingDigits' }] })
+      const bad = raw.prepare("INSERT INTO scanner_actions (instance_id, account_id, action, actioned_at, scan_signals) VALUES (?, 'acct1', 'suspended', ?, ?)")
+      for (const signals of ['{not json', '{"key":"digitRatio"}', '["digitRatio", 7, null]', '"text"']) {
+        bad.run(instanceId, at('2025-03-11T00:00:00Z'), signals)
+      }
+
+      const before = db.getAppScannerReasonCounts(instanceId, { year: 2025, month: 3 })
+      expect(before.counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+      expect(before.debug).toEqual({ total_actioned: 5, has_signals: 5 })
+
+      db.rollUpAndDeleteScannerActions(at('2025-06-01T00:00:00Z'))
+      const left = (rawDb as unknown as { prepare(sql: string): { get(): { n: number } } })
+        .prepare('SELECT COUNT(*) AS n FROM scanner_actions').get().n
+      expect(left).toBe(0)
+      expect(db.getAppScannerReasonCounts(instanceId, { year: 2025, month: 3 })).toEqual(before)
+    })
+
+    it('keeps the same counts after old action records are rolled up and deleted', () => {
+      const at = (iso: string) => Math.floor(Date.parse(iso) / 1000)
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: at('2025-03-10T00:00:00Z'), signals: [{ key: 'trailingDigits' }, { key: 'digitRatio' }] })
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: at('2025-03-20T00:00:00Z'), signals: [{ key: 'trailingDigits' }] })
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: at('2025-03-25T00:00:00Z') })
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: at('2025-04-02T00:00:00Z'), signals: [{ key: 'digitRatio' }] })
+      insertAction(rawDb as RawDb, instanceId, { action: 'unsilenced', actionedAt: at('2025-03-11T00:00:00Z'), signals: [{ key: 'digitRatio' }] })
+      const before = {
+        march: db.getAppScannerReasonCounts(instanceId, { year: 2025, month: 3 }),
+        year: db.getAppScannerReasonCounts(instanceId, { year: 2025 }),
+        all: db.getAppScannerReasonCounts(),
+      }
+      expect(before.march.debug).toEqual({ total_actioned: 3, has_signals: 2 })
+
+      // Cuts through March: two of its records go, one stays live.
+      db.rollUpAndDeleteScannerActions(at('2025-03-22T00:00:00Z'))
+      db.rollUpAndDeleteScannerActions(at('2025-03-22T00:00:00Z'))
+      const left = (rawDb as unknown as { prepare(sql: string): { get(): { n: number } } })
+        .prepare('SELECT COUNT(*) AS n FROM scanner_actions').get().n
+      expect(left).toBe(2)
+
+      expect(db.getAppScannerReasonCounts(instanceId, { year: 2025, month: 3 })).toEqual(before.march)
+      expect(db.getAppScannerReasonCounts(instanceId, { year: 2025 })).toEqual(before.year)
+      expect(db.getAppScannerReasonCounts()).toEqual(before.all)
+      expect(db.getAppScannerReasonCounts(instanceId, { year: 2024 }).counts).toEqual([])
+    })
+
     it('counts signals grouped by their resolved label', () => {
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })

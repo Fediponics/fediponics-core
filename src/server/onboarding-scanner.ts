@@ -32,6 +32,7 @@ import { DEFAULT_MAX_POSTS_PER_HOUR } from '../shared/onboarding-limits.js'
 import { hasProfileImage, cleanHtml } from './scanner-scoring-account.js'
 import { isScannerGloballyDisabled } from './scanner-state.js'
 import { nowUnix } from './db/time.js'
+import { getScannerEntitlements } from './entitlements-hooks.js'
 
 const TICK_INTERVAL_MS = 5 * 60 * 1000
 // "Recently sent" retention: rows older than this are deleted, not just
@@ -297,6 +298,8 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
   // App-wide operator kill switch: when set, no automated Mastodon activity
   // should happen at all, not even reconciliation bookkeeping.
   if (isScannerGloballyDisabled()) return
+  // A plan without onboarding (or a lapsed one) sends nothing, even with posts still enabled.
+  if (!getScannerEntitlements(instanceId).onboardingEnabled) return
 
   const token = await getOnboardingToken(instanceId)
   if (!token) return

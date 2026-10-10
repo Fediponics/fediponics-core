@@ -857,6 +857,8 @@ export function getIntervalScanConcurrency(): { active: number; queued: number; 
 }
 
 async function runIntervalScan(instanceId: string, options: RunScanOptions): Promise<void> {
+  // Paused, not stopped: the timer keeps ticking and the next run goes ahead once allowed.
+  if (!getScannerEntitlements(instanceId).scheduledScanningEnabled) return
   await acquireIntervalScanSlot()
   try {
     await runScan(instanceId, false, options)

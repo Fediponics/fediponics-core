@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import crypto from 'crypto'
+import { FULL_SCOPES } from './oauth-scopes.js'
 
 process.env.DB_PATH = ':memory:'
 process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
@@ -295,7 +296,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
   function expectReconsentRedirect(res: { headers: Record<string, string | string[] | undefined> }) {
     const location = String(res.headers.location)
     expect(location).toMatch(/^https:\/\/test\.social\/oauth\/authorize\?/)
-    expect(new URL(location).searchParams.get('scope')).toBe('read write:statuses admin:read admin:write')
+    expect(new URL(location).searchParams.get('scope')).toBe(FULL_SCOPES)
     const state = new URL(location).searchParams.get('state')
     expect([res.headers['set-cookie'] ?? []].flat().join(';')).toContain(`oauth_state_${state}=1`)
   }

@@ -30,6 +30,9 @@ export interface Instance {
   client_secret: string | null
   oauth_state: string | null
   registered_scope: string | null
+  // The app registered before the last re-registration; see mastodon-revoke.ts.
+  prev_client_id?: string | null
+  prev_client_secret?: string | null
 }
 
 export interface InstanceListItem {
@@ -134,6 +137,14 @@ export function getInstanceDetail(instanceId: string): InstanceDetail | null {
   }
 }
 
+export function previousApp(row: Record<string, unknown>): Pick<Instance, 'prev_client_id' | 'prev_client_secret'> {
+  const rawSecret = row.prev_client_secret as string | null
+  return {
+    prev_client_id: (row.prev_client_id as string | null) || null,
+    prev_client_secret: rawSecret ? decrypt(rawSecret) : null,
+  }
+}
+
 export function getInstanceById(instanceId: string): Instance | null {
   const row = db
     .prepare('SELECT * FROM instances WHERE id = ?')
@@ -147,6 +158,7 @@ export function getInstanceById(instanceId: string): Instance | null {
     client_secret: rawSecret != null ? decrypt(rawSecret) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
+    ...previousApp(row),
   }
 }
 
@@ -163,6 +175,7 @@ export function getInstanceByUrl(instanceUrl: string): Instance | null {
     client_secret: rawSecret != null ? decrypt(rawSecret) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
+    ...previousApp(row),
   }
 }
 
@@ -230,8 +243,14 @@ export function listAbandonedInstances(olderThan: number, limit: number): { id: 
 }
 
 export function updateInstanceCredentials(instanceId: string, clientId: string, clientSecret: string, scope: string): void {
-  db.prepare('UPDATE instances SET client_id = ?, client_secret = ?, registered_scope = ? WHERE id = ?')
-    .run(clientId, encrypt(clientSecret), scope, instanceId)
+  // Keeps the app being replaced, so tokens issued to it can still be revoked.
+  db.prepare(`
+    UPDATE instances SET
+      prev_client_id = CASE WHEN client_id != '' AND client_id != ? THEN client_id ELSE prev_client_id END,
+      prev_client_secret = CASE WHEN client_id != '' AND client_id != ? THEN client_secret ELSE prev_client_secret END,
+      client_id = ?, client_secret = ?, registered_scope = ?
+    WHERE id = ?
+  `).run(clientId, clientId, clientId, encrypt(clientSecret), scope, instanceId)
 }
 
 export function clearInstanceCredentials(instanceId: string): boolean {

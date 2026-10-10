@@ -123,10 +123,7 @@ export async function scoreAccount(
       if (options.ipVendor === 'abuseipdb') {
         ipqsIpPromise = checkAbuseIpdbIp(options.ipqsApiKey, account.ip, onServiceError)
       } else {
-        ipqsIpPromise = checkIpqsIp(options.ipqsApiKey, account.ip, {
-          username: account.username,
-          email: emailNorm ?? undefined,
-        }, onServiceError)
+        ipqsIpPromise = checkIpqsIp(options.ipqsApiKey, account.ip, onServiceError)
       }
     }
   }

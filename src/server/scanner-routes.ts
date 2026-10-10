@@ -1,8 +1,7 @@
 // ─── Audience: per-instance scanner functionality for the *Mastodon*
 // admins/moderators who are this app's customers. Do NOT add
 // `requireAppAdminOrOwner` here — that's for cross-tenant app-admin
-// actions only. Exception: `GET /feedback` lists feedback across ALL
-// instances and requires the app-admin role.
+// actions only.
 import { Router, Request, Response } from 'express'
 import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, getInstanceSetting, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getLatestTokenForInstance, getScannerPreferredTokenId, clearOrphanTokensForInstance } from './db/index.js'
 import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState } from './scanner.js'
@@ -11,7 +10,7 @@ import { getSessionIdFromRequest } from './auth.js'
 import { ACTION_MESSAGE_MAX_LENGTH } from '../shared/scanner-defaults.js'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig, MiscSignalsConfig } from '../shared/scanner-signal-configs.js'
 import { sparseSignalGroup, DEFAULT_MISC_SIGNALS } from '../shared/scanner-signal-configs.js'
-import { SCANNER_CONFIG_DEFAULTS as D } from './db/scanner-config-defaults.js'
+import { SCANNER_CONFIG_DEFAULTS as D, MAX_ACCOUNT_AGE_DAYS_LIMIT } from './db/scanner-config-defaults.js'
 import { tokenHasScope } from '../shared/scope.js'
 import {
   stored, applyBool, applyIntInRange, isValidTimezone, isValidSignalConfig, keepStoredStopForumSpamOptions,
@@ -25,18 +24,20 @@ import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringC
 import { reportSettingDiff } from './setting-change-hooks.js'
 import statsRouter from './scanner-stats-routes.js'
 import keysRouter from './scanner-keys-routes.js'
-import feedbackRouter from './scanner-feedback-routes.js'
 
 const router = Router()
 
 // The settings that decide whether registrant data goes to a third party,
-// with unset values resolved to their defaults (see setting-change-hooks.ts).
+// with unset values resolved to their defaults (see setting-change-hooks.ts),
+// plus whether automatic scanning is on at all.
 function thirdPartySettings(config: ScannerConfig, instanceUrl: string): Record<string, string | null> {
   return {
+    'scanner.enabled': String(config.enabled),
     'stop_forum_spam.enabled': String(config.email_signals.stopForumSpam.enabled),
     'stop_forum_spam.hash_email': String(config.email_signals.stopForumSpam.hashEmail),
     'stop_forum_spam.region': getInstanceSetting(instanceUrl, 'sfs_region') === 'eu' ? 'eu' : 'global',
     'gravatar.enabled': String(config.email_signals.gravatar.enabled),
+    'tor_exit.enabled': String(config.ip_signals.torExit.enabled),
     'ip_reputation.vendor': getInstanceSetting(instanceUrl, 'ip_reputation_vendor') === 'abuseipdb' ? 'abuseipdb' : 'ipqs',
     'ipqs.enabled': String(getInstanceSetting(instanceUrl, 'ipqs_enabled') !== '0'),
     'abuseipdb.enabled': String(getInstanceSetting(instanceUrl, 'abuseipdb_enabled') !== '0'),
@@ -45,7 +46,6 @@ function thirdPartySettings(config: ScannerConfig, instanceUrl: string): Record<
 
 router.use(statsRouter)
 router.use(keysRouter)
-router.use(feedbackRouter)
 
 // GET /api/scanner/status
 router.get('/status', (req: Request, res: Response) => {
@@ -131,7 +131,7 @@ router.post('/config', (req: Request, res: Response) => {
   if (suspend !== prevConfig.suspend_threshold) patch.suspend_threshold = stored(suspend, D.suspend_threshold)
   applyBool(wpPatch, body.suspend_enabled, 'suspend_enabled', D.suspend_enabled)
 
-  applyIntInRange(wpPatch, body.max_account_age_days, 'max_account_age_days', 1, 365, D.max_account_age_days)
+  applyIntInRange(wpPatch, body.max_account_age_days, 'max_account_age_days', 1, MAX_ACCOUNT_AGE_DAYS_LIMIT, D.max_account_age_days)
   if ('timezone' in body) {
     const tz = (body.timezone ?? null) as string | null
     if (tz === null || isValidTimezone(tz)) patch.timezone = tz

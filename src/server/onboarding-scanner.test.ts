@@ -141,6 +141,24 @@ describe('runOnboardingTick', () => {
     expect(dbMocks.deleteOldSignupQueueEntries).toHaveBeenCalled()
   })
 
+  it('sends nothing for an instance whose plan no longer includes onboarding', async () => {
+    const { setEntitlementsHook, clearEntitlementsCache } = await import('./entitlements-hooks.js')
+    setEntitlementsHook(() => ({
+      scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false,
+      customListsEnabled: false, onboardingEnabled: false, externalScanApiEnabled: false, scheduledScanningEnabled: false,
+    }))
+    clearEntitlementsCache()
+    try {
+      dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+      await runOnboardingTick()
+      expect(dbMocks.getOnboardingToken).not.toHaveBeenCalled()
+      expect(mastodonMocks.mastodonFetch).not.toHaveBeenCalled()
+    } finally {
+      setEntitlementsHook(null)
+      clearEntitlementsCache()
+    }
+  })
+
   it('skips an instance with no stored token', async () => {
     dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
     dbMocks.getOnboardingToken.mockReturnValue(null)
@@ -779,6 +797,18 @@ describe('runOnboardingTick', () => {
     expect(dbMocks.deleteOldOnboardingSends).toHaveBeenCalledTimes(1)
     expect(dbMocks.deleteStaleUnconfirmedSignups).toHaveBeenCalledTimes(1)
     expect(dbMocks.deleteOldSignupQueueEntries).toHaveBeenCalledTimes(1)
+  })
+
+  // The Privacy Policy and DPA state these periods.
+  it('deletes send records after 182 days and queue entries after 200', async () => {
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([])
+    const before = Math.floor(Date.now() / 1000)
+
+    await runOnboardingTick()
+
+    const day = 24 * 60 * 60
+    expect(before - dbMocks.deleteOldOnboardingSends.mock.calls[0][0]).toBeCloseTo(182 * day, -1)
+    expect(before - dbMocks.deleteOldSignupQueueEntries.mock.calls[0][0]).toBeCloseTo(200 * day, -1)
   })
 })
 

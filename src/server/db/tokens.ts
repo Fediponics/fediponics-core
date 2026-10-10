@@ -1,5 +1,5 @@
 import db from './client.js'
-import { decrypt, ENC_PREFIX } from '../encryption.js'
+import { decrypt, encrypt, ENC_PREFIX } from '../encryption.js'
 import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
 import { SENSITIVE_INSTANCE_KEYS } from './instances.js'
@@ -14,30 +14,34 @@ export interface TokenSummary {
   scope: string
 }
 
-// Which token id a feature should use: the pinned one if it still exists,
-// else the most recently created one for the instance. Single source of
-// truth for the fallback rule — resolvePreferredOrLatestToken below just
-// adds the full (decrypted) row on top of this id.
-function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
-  const row = preferredId
-    ? db.prepare('SELECT id FROM tokens WHERE id = ? AND instance_id = ?').get(preferredId, instanceId) as { id: string } | undefined
-      ?? db.prepare('SELECT id FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as { id: string } | undefined
-    : db.prepare('SELECT id FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as { id: string } | undefined
-  return row?.id ?? null
+// An instance's tokens that can still be used, the preferred one first and
+// then newest first. One whose credential was erased (see
+// clearStoredCredential) keeps its row but is left out: it can't run a scan,
+// so it must not be chosen, protected or offered either. Single source of
+// truth for that rule.
+function usableTokenRows(instanceId: string, preferredId: string | null): (Record<string, unknown> & { accessToken: string })[] {
+  const rows = db.prepare('SELECT * FROM tokens WHERE instance_id = ? ORDER BY (id = ?) DESC, created_at DESC')
+    .all(instanceId, preferredId) as Record<string, unknown>[]
+  return rows
+    .map(row => ({ ...row, accessToken: decrypt(row.access_token as string) }))
+    .filter(row => row.accessToken !== '')
 }
 
-// Resolves the effective token given an already-looked-up preferred token
-// id. Shared by the bot scanner and onboarding, so the
-// row/decrypt mapping can't drift between them.
+// Which token id a feature should use: the pinned one if it is still usable,
+// else the most recently created usable one for the instance.
+function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
+  return (usableTokenRows(instanceId, preferredId)[0]?.id as string | undefined) ?? null
+}
+
+// The same choice with the full (decrypted) row. Shared by the bot scanner
+// and onboarding, so the mapping can't drift between them.
 export function resolvePreferredOrLatestToken(instanceId: string, preferredId: string | null): Token | null {
-  const id = resolvePreferredOrLatestTokenId(instanceId, preferredId)
-  if (!id) return null
-  const row = db.prepare('SELECT * FROM tokens WHERE id = ?').get(id) as Record<string, unknown> | undefined
+  const row = usableTokenRows(instanceId, preferredId)[0]
   if (!row) return null
   return {
     id: row.id as string,
     instance_id: row.instance_id as string,
-    access_token: decrypt(row.access_token as string),
+    access_token: row.accessToken,
     token_type: row.token_type as string,
     scope: row.scope as string,
     username: row.username as string | null,
@@ -91,10 +95,15 @@ export function getLatestTokenForInstance(instanceId: string): Token | null {
   return resolvePreferredOrLatestToken(instanceId, config?.preferred_token_id ?? null)
 }
 
+// The accounts a feature can be pinned to: usable tokens only, newest first.
 export function getTokensForInstance(instanceId: string): TokenSummary[] {
-  return db
-    .prepare('SELECT id, username, display_name, created_at, scope FROM tokens WHERE instance_id = ? ORDER BY created_at DESC')
-    .all(instanceId) as TokenSummary[]
+  return usableTokenRows(instanceId, null).map(row => ({
+    id: row.id as string,
+    username: row.username as string | null,
+    display_name: row.display_name as string | null,
+    created_at: row.created_at as number,
+    scope: row.scope as string,
+  }))
 }
 
 // Features that pin a token via a `preferred_token_id` column, plus how to
@@ -187,6 +196,16 @@ export function downgradeToken(tokenId: string): void {
     clearPreferredTokenReferences(tokenId)
     db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
     db.prepare('UPDATE tokens SET scope = NULL WHERE id = ?').run(tokenId)
+  })()
+}
+
+// Destroys a token's credential and sessions but keeps its row and pins.
+// The row is what ties (instance_id, username) to the app user, so the
+// same person can sign in again and upsertToken refills it.
+export function clearStoredCredential(tokenId: string): void {
+  db.transaction(() => {
+    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+    db.prepare('UPDATE tokens SET access_token = ?, scope = NULL WHERE id = ?').run(encrypt(''), tokenId)
   })()
 }
 

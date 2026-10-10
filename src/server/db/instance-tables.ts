@@ -4,7 +4,7 @@
 // Deleted first, in this order: onboarding_post_sends references onboarding_posts.
 export const INSTANCE_FEATURE_TABLES = [
   'onboarding_post_sends', 'onboarding_posts', 'onboarding_signup_queue', 'onboarding_config',
-  'scanner_actions', 'account_scan_results', 'scanner_feedback', 'scanner_run_stats', 'scanner_daily_stats',
+  'scanner_actions', 'scanner_action_monthly_totals', 'account_scan_results', 'scanner_run_stats', 'scanner_daily_stats',
   'notification_channels',
 ] as const
 

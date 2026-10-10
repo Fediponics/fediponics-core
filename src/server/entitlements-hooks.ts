@@ -25,6 +25,9 @@ export interface ScannerEntitlements {
   // any /api gate a deployment applies — without this it would keep serving
   // on-demand scans that gate would otherwise refuse.
   externalScanApiEnabled: boolean
+  // Whether the scheduled scanner may run. False pauses it without turning
+  // it off, so it picks up again by itself when this becomes true.
+  scheduledScanningEnabled: boolean
 }
 
 const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
@@ -34,6 +37,7 @@ const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
   customListsEnabled: true,
   onboardingEnabled: true,
   externalScanApiEnabled: true,
+  scheduledScanningEnabled: true,
 }
 
 let resolver: ((instanceId: string) => ScannerEntitlements) | null = null

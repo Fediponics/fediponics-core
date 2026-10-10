@@ -16,6 +16,10 @@ import { migration as migration014 } from './014-iftas-action-adopted-existing.j
 import { migration as migration015 } from './015-remove-iftas.js'
 import { migration as migration016 } from './016-pin-stop-forum-spam.js'
 import { migration as migration017 } from './017-pin-gravatar-and-plain-sfs.js'
+import { migration as migration018 } from './018-drop-scanner-feedback.js'
+import { migration as migration019 } from './019-instance-previous-oauth-app.js'
+import { migration as migration020 } from './020-pin-tor-exit.js'
+import { migration as migration021 } from './021-scanner-action-monthly-totals.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -35,4 +39,8 @@ export const migrations: IMigration[] = [
   migration015,
   migration016,
   migration017,
+  migration018,
+  migration019,
+  migration020,
+  migration021,
 ]

@@ -254,6 +254,11 @@ describe('createHashedValueCache', () => {
       m.index.setAppSetting('test_cache_ttl_days', '9')
       expect(cache.getSetting('ttl_days')).toBe(9)
     })
+
+    it('caps a stored TTL above 14 days', () => {
+      m.index.setAppSetting('test_cache_ttl_days', '60')
+      expect(cache.getSetting('ttl_days')).toBe(14)
+    })
   })
 
   describe('reporting helpers', () => {

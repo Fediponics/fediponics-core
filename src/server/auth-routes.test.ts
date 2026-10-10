@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import dns from 'dns'
 import dnsPromises from 'dns/promises'
+import { FULL_SCOPES } from './oauth-scopes.js'
 
 process.env.DB_PATH = ':memory:'
 
@@ -276,7 +277,7 @@ describe('POST /auth/login — SSRF guards on user-supplied instance hostname', 
 // run the whole flow against an attacker-run Mastodon that approves
 // instantly, signing the victim into the attacker's account (login CSRF).
 describe('POST /auth/login — cross-site protection', () => {
-  const mastodon = 'read write:statuses admin:read admin:write'
+  const mastodon = FULL_SCOPES
   afterEach(() => { delete process.env.INSTANCE_DOMAIN; vi.restoreAllMocks() })
 
   async function setup() {
@@ -399,7 +400,7 @@ describe('POST /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     // re-registration (no network) and returns the instance's OAuth authorize URL.
     // Reaching that URL proves the second-instance guard did not fire.
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
-      .run(globalThis.crypto.randomUUID(), 'https://allowed.social', 'cid', 'csec', 'read write:statuses admin:read admin:write')
+      .run(globalThis.crypto.randomUUID(), 'https://allowed.social', 'cid', 'csec', FULL_SCOPES)
     vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
       [{ address: '93.184.216.34', family: 4 }] as unknown as dns.LookupAddress,
     )

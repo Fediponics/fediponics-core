@@ -64,7 +64,6 @@ function renderPanel(props: Partial<Parameters<typeof ScanResultPanel>[0]> = {})
       <ScanResultPanel
         lastResult={props.lastResult ?? result()}
         instanceUrl={props.instanceUrl ?? 'https://mastodon.example'}
-        appRole={props.appRole ?? 'admin'}
         onDismiss={onDismiss}
         onActionTaken={props.onActionTaken}
         onAccountRejected={props.onAccountRejected}
@@ -271,45 +270,3 @@ describe('ScanResultPanel — take action', () => {
   })
 })
 
-describe('ScanResultPanel — feedback panel', () => {
-  it('shows the feedback panel for dry runs when the app role is admin or owner', async () => {
-    vi.stubGlobal('fetch', vi.fn())
-    renderPanel({ appRole: 'admin' })
-    await userEvent.click(screen.getByText('75'))
-    expect(screen.getByText('Send feedback')).toBeInTheDocument()
-  })
-
-  it('hides the feedback panel for a plain user role', async () => {
-    vi.stubGlobal('fetch', vi.fn())
-    renderPanel({ appRole: 'user' })
-    await userEvent.click(screen.getByText('75'))
-    expect(screen.queryByText('Send feedback')).not.toBeInTheDocument()
-  })
-
-  it('submits feedback with a note and shows a success message', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
-    vi.stubGlobal('fetch', fetchMock)
-    renderPanel()
-    await userEvent.click(screen.getByText('75'))
-    await userEvent.click(screen.getByText('Send feedback'))
-
-    await userEvent.type(screen.getByPlaceholderText(/Add a note/), 'looks like a real user')
-    await userEvent.click(screen.getByRole('button', { name: 'Submit' }))
-
-    await waitFor(() => {
-      const call = fetchMock.mock.calls.find(([url]) => url === '/api/scanner/feedback')
-      expect(call).toBeDefined()
-      expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ note: 'looks like a real user' })
-    })
-    expect(await screen.findByText('Feedback submitted — thank you.')).toBeInTheDocument()
-  })
-
-  it('shows an error message when feedback submission fails', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: 'nope' }, false)))
-    renderPanel()
-    await userEvent.click(screen.getByText('75'))
-    await userEvent.click(screen.getByText('Send feedback'))
-    await userEvent.click(screen.getByRole('button', { name: 'Submit' }))
-    expect(await screen.findByText('nope')).toBeInTheDocument()
-  })
-})

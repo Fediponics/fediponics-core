@@ -8,7 +8,7 @@ import {
   DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
   sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup,
 } from '../../shared/scanner-signal-configs.js'
-import { SCANNER_CONFIG_DEFAULTS as D, type ScannerConfigDefaultKey } from './scanner-config-defaults.js'
+import { SCANNER_CONFIG_DEFAULTS as D, MAX_ACCOUNT_AGE_DAYS_LIMIT, type ScannerConfigDefaultKey } from './scanner-config-defaults.js'
 import { getScannerEntitlements } from '../entitlements-hooks.js'
 import { nowUnix } from './time.js'
 
@@ -238,7 +238,7 @@ export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
     freeze_enabled: rawFreezeOn,
     suspend_threshold: repaired.suspend,
     suspend_enabled: rawSuspendOn,
-    max_account_age_days: safeInt(row.max_account_age_days, 'max_account_age_days') ?? D.max_account_age_days,
+    max_account_age_days: Math.min(safeInt(row.max_account_age_days, 'max_account_age_days') ?? D.max_account_age_days, MAX_ACCOUNT_AGE_DAYS_LIMIT),
     last_run_at: row.last_run_at as number | null,
     timezone: row.timezone as string | null,
     suspicious_tlds_custom: safeJsonParse<string[]>(row.suspicious_tlds_custom, isStringArray, 'suspicious_tlds_custom'),

@@ -233,6 +233,20 @@ describe('token_will_be_deleted_on_logout on GET/POST /api/scanner/config', () =
     expect(res.status).toBe(200)
     expect(res.body.token_will_be_deleted_on_logout).toBe(false)
   })
+
+  it('never looks at accounts older than 7 days, whatever is sent or already stored', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const send = (days: number) => request(env.app).post('/api/scanner/config')
+      .set('Cookie', cookie).set('x-requested-with', 'test').send({ max_account_age_days: days })
+
+    await send(5)
+    await send(200)
+    expect(env.db.getOrCreateScannerConfig(instanceId).max_account_age_days).toBe(5)
+
+    // A value saved before the limit existed.
+    env.db.default.prepare('UPDATE bot_scanner_config SET max_account_age_days = 365 WHERE instance_id = ?').run(instanceId)
+    expect(env.db.getOrCreateScannerConfig(instanceId).max_account_age_days).toBe(7)
+  })
 })
 
 describe('POST /api/scanner/clear-orphan-tokens', () => {
@@ -718,7 +732,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
 
   const ungated = () => env.setEntitlementsHook(() => ({
     scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-      externalScanApiEnabled: true,
+      externalScanApiEnabled: true, scheduledScanningEnabled: true,
   }))
 
   it('drops a custom list field when the caller\'s plan does not include custom lists', async () => {
@@ -756,7 +770,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves misc_signals.mxCustomProviders normally when the caller\'s plan includes custom lists', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -931,7 +945,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves a caller-added commercial keyword list (and a custom word override) normally when entitled', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -1343,86 +1357,6 @@ describe('POST /api/scanner/clear-alerts', () => {
       .post('/api/scanner/clear-alerts')
       .set('x-requested-with', 'test')
     expect(res.status).toBe(401)
-  })
-})
-
-describe('POST /api/scanner/feedback', () => {
-  let env: Awaited<ReturnType<typeof loadApp>>
-  beforeEach(async () => { env = await loadApp() })
-
-  function makeEntry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-    return {
-      account_id: '123',
-      username: 'spambot',
-      email: 'spam@example.com',
-      score: 75,
-      raw_score: 75,
-      reasons: ['suspicious username'],
-      predicted_action: 'silenced',
-      account_status: { suspended: false, silenced: false, disabled: false, approved: true, confirmed: true },
-      created_at: '2024-01-01T00:00:00Z',
-      domain: null,
-      ip: null,
-      ip_country_code: null,
-      ips: [],
-      invite_request: null,
-      display_name: 'Spam Bot',
-      bio: '',
-      avatar: '',
-      header: '',
-      bot: false,
-      profile_fields: [],
-      followers_count: 0,
-      following_count: 0,
-      statuses_count: 0,
-      last_status_at: null,
-      ...overrides,
-    }
-  }
-
-  it('returns 400 when entry is missing', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({})
-    expect(res.status).toBe(400)
-  })
-
-  it('returns 400 when note is not a string', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({ entry: makeEntry(), note: 123 })
-    expect(res.status).toBe(400)
-  })
-
-  it('saves a valid feedback entry and returns ok', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({ entry: makeEntry(), note: 'looks spammy' })
-    expect(res.status).toBe(200)
-    expect(res.body.ok).toBe(true)
-  })
-
-  it('sanitizes unknown fields from entry (drops extra properties)', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({ entry: makeEntry({ __proto__: 'pwned', injected: '<script>alert(1)</script>' }), note: '' })
-    expect(res.status).toBe(200)
-  })
-
-  it('GET /feedback returns 403 for a non-app-admin session', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .get('/api/scanner/feedback')
-      .set('Cookie', cookie)
-    expect(res.status).toBe(403)
   })
 })
 

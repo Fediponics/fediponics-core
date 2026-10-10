@@ -240,7 +240,8 @@ export const DEFAULT_POST_SIGNALS: PostSignalsConfig = {
 }
 
 export const DEFAULT_IP_SIGNALS: IpSignalsConfig = {
-  torExit: { enabled: true, score: 35 },
+  // Off until an admin turns it on: the lookup sends the signup IP to the Tor Project's DNS list.
+  torExit: { enabled: false, score: 35 },
   sharedIp: { enabled: true, score: 30 },
   knownVpsHost: { enabled: false, score: 25 },
   mobileNetwork: { enabled: false, score: 15 },

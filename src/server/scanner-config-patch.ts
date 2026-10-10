@@ -2,6 +2,7 @@
 // its preview sibling. Split out of scanner-routes.ts since none of this
 // depends on Express — it only transforms request bodies into a DB patch
 // or an in-memory override.
+import { MAX_ACCOUNT_AGE_DAYS_LIMIT } from './db/scanner-config-defaults.js'
 import { updateScannerConfig, areEnabledThresholdsOrdered, normalizeThresholds } from './db/index.js'
 import { DEFAULT_COMMERCIAL_KEYWORD_LISTS } from '../shared/scanner-defaults.js'
 import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, MxProviderEntry } from '../shared/scanner-defaults.js'
@@ -250,7 +251,7 @@ export function buildPreviewConfig(
   c.suspend_threshold = t.normalized.suspend
   setBool('silence_enabled'); setBool('freeze_enabled'); setBool('suspend_enabled')
 
-  if (typeof body.max_account_age_days === 'number' && body.max_account_age_days >= 1 && body.max_account_age_days <= 365)
+  if (typeof body.max_account_age_days === 'number' && body.max_account_age_days >= 1 && body.max_account_age_days <= MAX_ACCOUNT_AGE_DAYS_LIMIT)
     c.max_account_age_days = body.max_account_age_days
 
   if ('timezone' in body) {

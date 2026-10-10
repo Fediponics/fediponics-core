@@ -26,6 +26,7 @@ import OverviewTab from './OverviewTab.tsx'
 import OverviewBillboard from 'saas_else_core/components/OverviewBillboard'
 import BillingBanner from 'saas_else_core/components/BillingBanner'
 import TermsNoticeBanner from 'saas_else_core/components/TermsNoticeBanner'
+import DashboardNotices from 'saas_else_core/components/DashboardNotices'
 import { renderAppTab } from 'saas_else_core/lib/appTabs'
 
 // Shows real tab content, or the upsell, based on plan entitlement.
@@ -65,6 +66,7 @@ export default function DashboardContent({
 }: DashboardContentProps) {
   return (
     <main className="flex-1 overflow-y-auto sm:p-6">
+      {isCurrentAuthedHost && <DashboardNotices />}
       {isCurrentAuthedHost && <TermsNoticeBanner />}
       {isCurrentAuthedHost && <BillingBanner activeTab={activeTab} />}
       {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard />}
@@ -77,7 +79,7 @@ export default function DashboardContent({
           </div>
         )}
         {isCurrentAuthedHost && activeTab === 'overview' && <OverviewTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
-        {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} /> : <AccountsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />)}
+        {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} /> : <AccountsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />)}
         {isCurrentAuthedHost && activeTab === 'reports' && (
           <GatedTab locked={auth.entitlements?.reports === false} feature="reports">
             {reportDetailId ? <ReportDetailTab reportId={reportDetailId} instanceUrl={auth.instance_url ?? ''} /> : <ReportsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}

@@ -18,7 +18,7 @@ import { ScannerStatusBanners } from './scanner/ScannerStatusBanners.tsx'
 import { ScannerActionRow } from './scanner/ScannerActionRow.tsx'
 import { SIGNAL_FOCUS_PARAM, signalFilterText, ipqsSigs } from './scanner/scoring-signal-defs.ts'
 import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
-import { getScannerExtraSections, getScannerExtraSearch, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
+import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
 import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
 import { validateRegexGroup, MAX_REGEX_LINES } from '../../shared/scanner-regex.ts'
 import type { ClientEntitlements } from '../auth-types.ts'
@@ -391,6 +391,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     </div>
   ) : null
 
+  const enableNotices = getScannerEnableNotices()
+
   // Built here (not inline in JSX) so the ref-backed register cache has a clean
   // statement to annotate: React Compiler can't model this imperative handle
   // registry, but the ref use is deferred to child callbacks, never render.
@@ -520,43 +522,55 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           open. Renders null when count is 0. */}
       <OrphanTokenBanner count={config?.orphan_token_count ?? 0} onClear={clearOrphanTokens} />
 
-      {/* Enable toggle card */}
-      <div className={`bg-white border rounded-xl p-5 transition-colors ${config?.enabled ? 'border-green-200' : 'border-gray-200'}`}>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={toggleEnabled}
-            disabled={saving || form.ephemeralTokenMode}
-            title={form.ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
-            className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-              config?.enabled ? 'bg-green-500' : 'bg-gray-200'
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                config?.enabled ? 'translate-x-6' : 'translate-x-1'
+      {/* Enable toggle card. A deployment's notice joins onto its bottom edge. */}
+      <div>
+        <div className={`bg-white border p-5 transition-colors ${enableNotices.length > 0 ? 'rounded-t-xl' : 'rounded-xl'} ${config?.enabled ? 'border-green-200' : 'border-gray-200'}`}>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={toggleEnabled}
+              disabled={saving || form.ephemeralTokenMode}
+              title={form.ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
+              className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                config?.enabled ? 'bg-green-500' : 'bg-gray-200'
               }`}
-            />
-          </button>
-          <div>
-            <p className="font-semibold text-gray-900">Automatic scanning</p>
-            <p className="text-xs text-gray-500 mt-0.5">
-              {webhookInfo?.webhook_active && !form.intervalEnabled
-                ? 'Scores new accounts immediately when Mastodon pushes an account.created webhook.'
-                : 'Periodically checks the 80 newest local accounts and scores them for bot-like signals.'}
-              {config?.enabled
-                ? config.last_run_at
-                  ? ` Last run: ${formatDateTime(new Date(config.last_run_at))}`
-                  : ' Running now for the first time…'
-                : ' Currently stopped.'}
-            </p>
-            {form.ephemeralTokenMode && (
-              <p className="text-xs text-indigo-700 mt-1">
-                Disabled while ephemeral mode is on — there's no long-lived token for a scheduler or webhook to use.
-                Trigger scans externally via the bot-scanner API instead.
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  config?.enabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+            <div>
+              <p className="font-semibold text-gray-900">Automatic scanning</p>
+              <p className="text-xs text-gray-500 mt-0.5">
+                {webhookInfo?.webhook_active && !form.intervalEnabled
+                  ? 'Scores new accounts immediately when Mastodon pushes an account.created webhook.'
+                  : 'Periodically checks the 80 newest local accounts and scores them for bot-like signals.'}
+                {config?.enabled
+                  ? config.last_run_at
+                    ? ` Last run: ${formatDateTime(new Date(config.last_run_at))}`
+                    : ' Running now for the first time…'
+                  : ' Currently stopped.'}
               </p>
-            )}
+              {form.ephemeralTokenMode && (
+                <p className="text-xs text-indigo-700 mt-1">
+                  Disabled while ephemeral mode is on — there's no long-lived token for a scheduler or webhook to use.
+                  Trigger scans externally via the bot-scanner API instead.
+                </p>
+              )}
+            </div>
           </div>
         </div>
+        {enableNotices.map((Notice, i) => (
+          <Notice
+            key={i}
+            scannerEnabled={Boolean(config?.enabled)}
+            showChecks={(query) => {
+              setFilterText(query)
+              document.getElementById('scanner-extra-sections')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }}
+          />
+        ))}
       </div>
 
       {/* Settings card */}
@@ -773,7 +787,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
         {/* Deployment-specific extra sections (e.g. SaaS cross-instance signals).
             Empty in the self-hosted build. */}
-        {extraSections}
+        <div id="scanner-extra-sections">{extraSections}</div>
 
         {/* IP reputation integration */}
         <IpqsConfigSection
@@ -826,7 +840,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           <ScanResultPanel
             lastResult={lastResult}
             instanceUrl={instanceUrl}
-            appRole={appRole}
             onDismiss={() => setLastResult(null)}
           />
         </div>

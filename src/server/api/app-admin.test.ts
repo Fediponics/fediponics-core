@@ -116,17 +116,17 @@ describe('app-admin routes', () => {
     it('PUT /api/app/ipqs-cache/settings accepts valid ttl_days and max_rows_per_type', async () => {
       const { cookie } = await seedAdminSession(env)
       const res = await request(env.app).put('/api/app/ipqs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test')
-        .send({ ttl_days: 30, max_rows_per_type: 1000 })
+        .send({ ttl_days: 7, max_rows_per_type: 1000 })
       expect(res.status).toBe(200)
-      expect(res.body.ttl_days).toBe(30)
+      expect(res.body.ttl_days).toBe(7)
       expect(res.body.max_rows_per_type).toBe(1000)
     })
 
-    it('rejects a ttl_days outside 1-365', async () => {
+    it('rejects a ttl_days outside 1-14', async () => {
       const { cookie } = await seedAdminSession(env)
-      const res = await request(env.app).put('/api/app/ipqs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test').send({ ttl_days: 400 })
+      const res = await request(env.app).put('/api/app/ipqs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test').send({ ttl_days: 15 })
       expect(res.status).toBe(400)
-      expect(res.body.error).toContain('1–365')
+      expect(res.body.error).toContain('1–14')
     })
 
     it('rejects a non-integer ttl_days', async () => {
@@ -182,17 +182,17 @@ describe('app-admin routes', () => {
     it('PUT /api/app/sfs-cache/settings accepts valid ttl_days and max_rows', async () => {
       const { cookie } = await seedAdminSession(env)
       const res = await request(env.app).put('/api/app/sfs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test')
-        .send({ ttl_days: 30, max_rows: 1000 })
+        .send({ ttl_days: 7, max_rows: 1000 })
       expect(res.status).toBe(200)
-      expect(res.body.ttl_days).toBe(30)
+      expect(res.body.ttl_days).toBe(7)
       expect(res.body.max_rows).toBe(1000)
     })
 
-    it('rejects a ttl_days outside 1-365', async () => {
+    it('rejects a ttl_days outside 1-14', async () => {
       const { cookie } = await seedAdminSession(env)
-      const res = await request(env.app).put('/api/app/sfs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test').send({ ttl_days: 400 })
+      const res = await request(env.app).put('/api/app/sfs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test').send({ ttl_days: 15 })
       expect(res.status).toBe(400)
-      expect(res.body.error).toContain('1–365')
+      expect(res.body.error).toContain('1–14')
     })
 
     it('rejects a non-integer ttl_days', async () => {

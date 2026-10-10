@@ -107,3 +107,43 @@ describe('maybeRefreshActiveUsers', () => {
     errSpy.mockRestore()
   })
 })
+
+describe('the scheduled scanner', () => {
+  let db: Awaited<ReturnType<typeof load>>['db']
+  let scanner: Awaited<ReturnType<typeof load>>['scanner']
+  let hooks: typeof import('./entitlements-hooks.js')
+
+  beforeEach(async () => {
+    instanceFetchSpy.mockReset().mockResolvedValue(jsonResponse({}, 500))
+    ;({ db, scanner } = await load())
+    hooks = await import('./entitlements-hooks.js')
+  })
+
+  function seedEnabledInstance() {
+    const inst = db.insertInstance('https://a.test', 'cid', 'sec', 'read admin:read admin:write')
+    db.default.prepare(
+      "INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok', 'Bearer', 'read', 'alice')"
+    ).run(db.newId(), inst.id)
+    db.updateScannerConfig(inst.id, { enabled: true })
+    return inst
+  }
+  const allow = (scheduledScanningEnabled: boolean) => hooks.setEntitlementsHook(() => ({
+    scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true,
+    onboardingEnabled: true, externalScanApiEnabled: true, scheduledScanningEnabled,
+  }))
+
+  it('is paused while the plan does not allow it, and runs when it does', async () => {
+    const inst = seedEnabledInstance()
+    allow(false)
+    scanner.startScanner(inst.id)
+    await new Promise(r => setTimeout(r, 50))
+    scanner.stopScanner(inst.id)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+
+    allow(true)
+    hooks.clearEntitlementsCache()
+    scanner.startScanner(inst.id)
+    await vi.waitFor(() => expect(instanceFetchSpy).toHaveBeenCalled())
+    scanner.stopScanner(inst.id)
+  })
+})

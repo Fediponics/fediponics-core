@@ -342,7 +342,9 @@ describe('scoreAccount', () => {
       vi.mocked(dns.checkTorExitNode).mockResolvedValueOnce(true)
       vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ ...baseIpqsIp, proxy: true, vpn: true, tor: true })
       const { scoreAccount } = await import('./scanner-scoring.js')
-      const { reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), { ipqsApiKey: 'testkey' })
+      const { reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey', ipSignals: { ...DEFAULT_IP_SIGNALS, torExit: { enabled: true, score: 35 } },
+      })
       expect(reasons.some(r => r.includes('Tor exit node'))).toBe(true)
       expect(reasons.some(r => r.includes('proxy') && r.includes('IPQualityScore'))).toBe(false)
       expect(reasons.some(r => r.includes('VPN') && r.includes('IPQualityScore'))).toBe(false)

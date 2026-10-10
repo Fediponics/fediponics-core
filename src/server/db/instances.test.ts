@@ -62,6 +62,21 @@ describe('instances', () => {
       expect(updated.client_secret).toBe('new-sec')
       expect(updated.registered_scope).toBe('read')
     })
+
+    it('keeps the app it replaces, so tokens issued to it can still be revoked', () => {
+      const inst = seedInstance()
+      db.updateInstanceCredentials(inst.id, 'new-cid', 'new-sec', 'read')
+      const updated = db.getInstanceById(inst.id)!
+      expect(updated.prev_client_id).toBe('cid')
+      expect(updated.prev_client_secret).toBe(inst.client_secret)
+    })
+
+    it('does not record cleared credentials as the previous app', () => {
+      const inst = seedInstance()
+      db.clearInstanceCredentials(inst.id)
+      db.updateInstanceCredentials(inst.id, 'new-cid', 'new-sec', 'read')
+      expect(db.getInstanceById(inst.id)!.prev_client_id).toBeNull()
+    })
   })
 
   describe('clearInstanceCredentials', () => {

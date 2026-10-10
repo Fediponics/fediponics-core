@@ -434,6 +434,8 @@ describe('checkGravatar', () => {
     const [urlA] = fetchSpy.mock.calls[0] as [string]
     const [urlB] = fetchSpy.mock.calls[1] as [string]
     expect(urlA).toBe(urlB)
+    // SHA-256 of "person@example.com", not the address or an MD5.
+    expect(urlA).toContain('/avatar/542d240129883c019e106e3b1b2d3f3cb3537c43c425364de8e951d5a3083345')
   })
 })
 
@@ -507,21 +509,18 @@ describe('checkIpqsIp', () => {
   it('returns null and reports onError when success is falsy', async () => {
     mockFetch({ body: { success: false, message: 'rate limited' } })
     const onError = vi.fn()
-    const result = await checkIpqsIp('key', '1.2.3.4', undefined, onError)
+    const result = await checkIpqsIp('key', '1.2.3.4', onError)
     expect(result).toBeNull()
     expect(onError).toHaveBeenCalledWith(expect.stringContaining('rate limited'))
   })
 
-  it('includes optional username/email/userLanguage in the query params when provided', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue({
-      status: 200, ok: true, json: () => Promise.resolve({ success: true }),
-    })
-    vi.stubGlobal('fetch', fetchSpy)
-    await checkIpqsIp('key', '1.2.3.4', { username: 'alice', email: 'a@example.com', userLanguage: 'en' })
-    const [url] = fetchSpy.mock.calls[0] as [string]
-    expect(url).toContain('username=alice')
-    expect(url).toContain('email=a%40example.com')
-    expect(url).toContain('user_language=en')
+  it('sends only the IP, never the username or email', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) })
+    vi.stubGlobal('fetch', fetchMock)
+    await checkIpqsIp('key', '1.2.3.4')
+    const url = fetchMock.mock.calls[0][0] as string
+    expect(url).toContain('/api/json/ip/key/1.2.3.4?')
+    expect(url).not.toMatch(/username=|email=/)
   })
 
   it('returns null on non-2xx HTTP status without throwing', async () => {

@@ -10,6 +10,10 @@ import { nowUnix } from './time.js'
 //
 // `table` is always a fixed literal from the call site, never user
 // input, so interpolating it into SQL is safe.
+// Longest a cached reputation result may go unused before it expires. A
+// stored setting can shorten this, never lengthen it.
+export const REPUTATION_CACHE_MAX_TTL_DAYS = 14
+
 export interface HashedValueCacheOptions {
   table: string
   settingsPrefix: string
@@ -27,7 +31,8 @@ export function createHashedValueCache<T>(opts: HashedValueCacheOptions) {
 
   function getSetting(key: 'ttl_days' | 'max_rows'): number {
     const raw = getAppSetting(`${opts.settingsPrefix}_${key}`)
-    return raw !== null ? Number(raw) : opts.defaults[key]
+    const n = raw !== null ? Number(raw) : opts.defaults[key]
+    return key === 'ttl_days' ? Math.min(n, REPUTATION_CACHE_MAX_TTL_DAYS) : n
   }
 
   async function get(rawKey: string): Promise<T | null> {

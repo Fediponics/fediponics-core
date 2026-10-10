@@ -9,7 +9,9 @@ import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalIns
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 import { checkAdministratorPermission } from './instance-admin-check.js'
 import { decrypt } from './encryption.js'
-import { INSTANCE_FEATURE_TABLES } from './db/instance-tables.js'
+import { revokeMastodonToken } from './mastodon-revoke.js'
+import { READ_SCOPES, FULL_SCOPES } from './oauth-scopes.js'
+import { createInstanceDeleter } from './instance-deletion.js'
 import { nowUnix } from './db/time.js'
 import { detectInstanceSoftware, NON_MASTODON_SOFTWARE } from './instance-software.js'
 
@@ -45,11 +47,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   const APP_URL = process.env.APP_URL
   const REDIRECT_URI = APP_URL ? `${APP_URL}/auth/callback` : `http://localhost:${SERVER_PORT}/auth/callback`
   const FRONTEND_URL = APP_URL ?? `http://localhost:${process.env.VITE_PORT ?? '5180'}`
-  // New signups get READ_SCOPES only; write needs an explicit /auth/elevate.
   // The app registers with the union (FULL_SCOPES) so Mastodon allows
   // either subset without re-registration.
-  const READ_SCOPES = 'read admin:read'
-  const FULL_SCOPES = 'read write:statuses admin:read admin:write'
   const APP_REGISTER_SCOPES = FULL_SCOPES
   const MASTODON_TIMEOUT_MS = 10_000
   const APP_NAME = 'Fediponics'
@@ -197,17 +196,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
 
     if (!instance || !instance.client_id || !scopesEqual(instance.registered_scope, APP_REGISTER_SCOPES)) {
-      const regRes = await instanceFetch(`${instanceUrl}/api/v1/apps`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
-        body: JSON.stringify({
-          client_name: APP_NAME,
-          redirect_uris: REDIRECT_URI,
-          scopes: APP_REGISTER_SCOPES,
-          website: APP_URL ?? `http://localhost:${SERVER_PORT}`,
-        }),
-      })
+      const regRes = await registerApp(instanceUrl)
   
       if (!regRes.ok) {
         // A missing endpoint means a non-Mastodon API (e.g. Misskey); other
@@ -290,6 +279,34 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   })
 
+  function registerApp(instanceUrl: string) {
+    return instanceFetch(`${instanceUrl}/api/v1/apps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      body: JSON.stringify({
+        client_name: APP_NAME,
+        redirect_uris: REDIRECT_URI,
+        scopes: APP_REGISTER_SCOPES,
+        website: APP_URL ?? `http://localhost:${SERVER_PORT}`,
+      }),
+    })
+  }
+
+  // Mastodon only grants scopes the app was registered with, so an instance
+  // registered under an older scope list is re-registered before elevating.
+  // Returns the client id to authorize with, or null if that failed.
+  async function currentClientId(
+    instance: { id: string; instance_url: string; client_id: string | null; registered_scope: string | null },
+  ): Promise<string | null> {
+    if (instance.client_id && scopesEqual(instance.registered_scope, APP_REGISTER_SCOPES)) return instance.client_id
+    const regRes = await registerApp(instance.instance_url)
+    if (!regRes.ok) return null
+    const regData = (await regRes.json()) as { client_id: string; client_secret: string }
+    updateInstanceCredentials(instance.id, regData.client_id, regData.client_secret, APP_REGISTER_SCOPES)
+    return regData.client_id
+  }
+
   // Starts a FULL_SCOPES flow bound to this browser; returns the authorize URL.
   function startElevation(
     req: Request, res: Response,
@@ -324,34 +341,16 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
 
     const rawReturn = typeof req.query.return_to === 'string' ? req.query.return_to : null
     const returnTo = isSafeReturnTo(rawReturn) ? rawReturn : '/'
-    res.redirect(startElevation(req, res, session.instance, returnTo))
-  })
-  
-  // Best-effort revocation at Mastodon, used by downgrade so the next
-  // login re-prompts for consent instead of silently reusing the prior
-  // grant. Errors are logged and swallowed — local cleanup must still
-  // proceed if Mastodon is unreachable. Body is form-encoded per RFC 7009
-  // (Doorkeeper); JSON is non-spec and has been observed silently ignored.
-  async function revokeMastodonToken(
-    instanceUrl: string, clientId: string, clientSecret: string, accessToken: string,
-  ): Promise<boolean> {
+    let clientId: string | null
     try {
-      const res = await instanceFetch(`${instanceUrl}/oauth/revoke`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
-        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, token: accessToken }).toString(),
-      })
-      if (!res.ok) {
-        console.warn(`[auth] Mastodon /oauth/revoke returned ${res.status} for ${instanceUrl}`)
-        return false
-      }
-      return true
+      clientId = await currentClientId(session.instance)
     } catch (err) {
-      console.warn(`[auth] Mastodon /oauth/revoke failed for ${instanceUrl}:`, err)
-      return false
+      console.error('[auth] elevate re-registration failed:', err)
+      clientId = null
     }
-  }
+    if (!clientId) { res.status(502).send(`Could not reach ${session.instance.instance_url} to grant write access. Please try again.`); return }
+    res.redirect(startElevation(req, res, { ...session.instance, client_id: clientId }, returnTo))
+  })
   
   // POST /auth/downgrade — revoke the token at Mastodon, then delete it
   // locally. Revoking clears Mastodon's stored authorization for this
@@ -364,17 +363,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   router.post('/downgrade', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
-    // client_id/secret must be set for a session to exist, but guard
-    // anyway and skip revoke if missing — local cleanup still runs.
-    let revoked = false
-    if (session.instance.client_id && session.instance.client_secret) {
-      revoked = await revokeMastodonToken(
-        session.instance.instance_url,
-        session.instance.client_id,
-        session.instance.client_secret,
-        session.token.access_token,
-      )
-    }
+    // Best-effort: local cleanup still runs if Mastodon is unreachable.
+    const revoked = await revokeMastodonToken(session.instance, session.token.access_token)
     downgradeToken(session.token.id)
     if (getOrCreateScannerConfig(session.instance.id).ephemeral_token_mode) {
       stopScanner(session.instance.id)
@@ -765,43 +755,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     res.json({ ok: true, color: normalized })
   })
   
-  // `withFeatureData: false` leaves feature rows in place, so the final
-  // DELETE fails its FK check for an instance that still has any.
-  const deleteInstanceData = db.transaction((instance_id: string, instance_url: string, withFeatureData = true) => {
-    db.prepare('DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE instance_id = ?)').run(instance_id)
-    // Before tokens: bot_scanner_config and onboarding_config can pin one.
-    if (withFeatureData) {
-      for (const table of INSTANCE_FEATURE_TABLES) {
-        db.prepare(`DELETE FROM ${table} WHERE instance_id = ?`).run(instance_id)
-      }
-      db.prepare('DELETE FROM ipqs_cache WHERE instance_url = ?').run(instance_url)
-    }
-    db.prepare('DELETE FROM bot_scanner_config WHERE instance_id = ?').run(instance_id)
-    db.prepare('DELETE FROM tokens WHERE instance_id = ?').run(instance_id)
-    db.prepare('DELETE FROM blocked_app_users WHERE instance_url = ?').run(instance_url)
-    db.prepare('DELETE FROM instance_settings WHERE instance_url = ?').run(instance_url)
-    db.prepare('DELETE FROM webhook_deliveries WHERE instance_id = ?').run(instance_id)
-    hooks.onDeleteInstance?.(instance_id)
-    db.prepare('DELETE FROM pending_oauth_states WHERE instance_id = ?').run(instance_id)
-    db.prepare('DELETE FROM instances WHERE id = ?').run(instance_id)
-  })
-
-  // Runs onInstanceDeleted once the deletion above has committed. Never
-  // rethrows: the instance is already gone, so reporting a 500 here would
-  // tell the caller their deletion failed when it didn't.
-  //
-  // Deliberately awaited before the response, despite possibly putting a
-  // network call on a user-facing DELETE. Backgrounding the hook would mean a
-  // crash or deploy in the gap silently skips its cleanup. A bounded wait on
-  // an action the user explicitly confirmed is the better trade; hook
-  // implementations should enforce their own timeouts.
-  const afterInstanceDeleted = async (instance_id: string) => {
-    try {
-      await hooks.onInstanceDeleted?.(instance_id)
-    } catch (err) {
-      Sentry.captureException(err)
-    }
-  }
+  const { deleteInstanceData, afterInstanceDeleted } = createInstanceDeleter(hooks)
 
   // Instances registered by an OAuth start nobody finished. Throttled, since
   // it runs on every start; one still referenced by feature data fails its

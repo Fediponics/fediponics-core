@@ -161,8 +161,8 @@ export async function hasScannerActionForAccount(instanceId: string, accountId: 
 }
 
 // sinceTimestamp (unix seconds), when given, restricts results to a
-// plan-based retention window — a display-only restriction, nothing is
-// ever deleted (see entitlements-hooks.ts's actionLogRetentionDays).
+// plan-based window — a display-only restriction that deletes nothing
+// (see entitlements-hooks.ts's actionLogRetentionDays).
 export async function getScannerActionsForAccount(
   instanceId: string,
   accountId: string,
@@ -206,8 +206,8 @@ export async function getLatestActionsByAccount(
 }
 
 // sinceTimestamp (unix seconds), when given, restricts results to a
-// plan-based retention window — a display-only restriction, nothing is
-// ever deleted (see entitlements-hooks.ts's actionLogRetentionDays).
+// plan-based window — a display-only restriction that deletes nothing
+// (see entitlements-hooks.ts's actionLogRetentionDays).
 export async function getScannerActionLog(
   instanceId: string,
   limit: number,
