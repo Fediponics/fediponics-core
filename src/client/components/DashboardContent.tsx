@@ -25,7 +25,6 @@ import CacheAdminTab from './CacheAdminTab.tsx'
 import OverviewTab from './OverviewTab.tsx'
 import OverviewBillboard from 'saas_else_core/components/OverviewBillboard'
 import BillingBanner from 'saas_else_core/components/BillingBanner'
-import TermsNoticeBanner from 'saas_else_core/components/TermsNoticeBanner'
 import DashboardNotices from 'saas_else_core/components/DashboardNotices'
 import { renderAppTab } from 'saas_else_core/lib/appTabs'
 
@@ -67,7 +66,6 @@ export default function DashboardContent({
   return (
     <main className="flex-1 overflow-y-auto sm:p-6">
       {isCurrentAuthedHost && <DashboardNotices />}
-      {isCurrentAuthedHost && <TermsNoticeBanner />}
       {isCurrentAuthedHost && <BillingBanner activeTab={activeTab} />}
       {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard />}
       <InstanceChrome active={showInstanceChrome} color={instanceColor} host={instanceHost ?? null}>
