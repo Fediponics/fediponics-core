@@ -13,7 +13,7 @@ export function safeJsonParse<T>(raw: unknown, validate: (v: unknown) => v is T,
     return null
   }
   if (!validate(parsed)) {
-    Sentry.captureException(new Error(`safeJsonParse: shape mismatch for field "${field}", value ${JSON.stringify(parsed).slice(0, 200)}`))
+    Sentry.captureException(new Error(`safeJsonParse: shape mismatch for field "${field}"`))
     return null
   }
   return parsed

@@ -305,7 +305,7 @@ export async function applyAccountAction(
     console.error(`[scanner:${instanceId}] Failed to action account ${account.username}:`, err)
     Sentry.withScope(scope => {
       scope.setTag('instanceId', String(instanceId))
-      scope.setTag('username', account.username)
+      scope.setTag('accountId', account.id)
       Sentry.captureException(err)
     })
     return { didAction: false, scopeError: false }
