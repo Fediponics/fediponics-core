@@ -221,6 +221,8 @@ export async function checkStopForumSpam(
       method: 'POST',
       body: new URLSearchParams(hashEmail
         // Stop Forum Spam can't normalise a hash, so match its lowercase form here.
+        // MD5 is the format its API defines for `emailhash`; not our choice of hash.
+        // nosemgrep: ajinabraham.njsscan.crypto.crypto_node.node_md5
         ? { emailhash: createHash('md5').update(email.trim().toLowerCase()).digest('hex'), json: '' }
         : { email, json: '' }),
       signal: AbortSignal.timeout(5_000),
