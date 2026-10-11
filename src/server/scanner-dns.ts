@@ -59,7 +59,7 @@ export async function checkDomainMx(domain: string): Promise<DomainDnsResult> {
 
 // RDAP (RFC 7483). rdap.org redirects to the authoritative registry, so
 // we don't maintain the IANA bootstrap registry ourselves. Cached in
-// domain_rdap_cache (30d hit / 1d miss); top email domains are skipped by
+// domain_rdap_cache (14d hit / 1d miss); top email domains are skipped by
 // the caller. In-flight requests are deduped and bounded so a scan of
 // ~80 mixed domains can't fan out 80 simultaneous requests and trigger
 // rate-limiting.

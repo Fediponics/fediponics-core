@@ -28,6 +28,15 @@ describe('runRetentionSweep', () => {
     expect(count('sfs_cache')).toBe(0)
   })
 
+  it('deletes expired domain registration cache rows', async () => {
+    await env.db.setDomainRdapCacheEntry('example.com', null)
+    env.rawDb.prepare('UPDATE domain_rdap_cache SET fetched_at = ?').run(Math.floor(Date.now() / 1000) - 30 * 86400)
+
+    await env.runRetentionSweep()
+
+    expect(count('domain_rdap_cache')).toBe(0)
+  })
+
   it('keeps rows that have not expired', async () => {
     await env.db.setIpqsCacheEntry('ip', '203.0.113.7', { fraud_score: 1 })
     await env.db.setSfsCacheEntry('a@example.com', 3)
