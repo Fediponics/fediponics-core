@@ -54,15 +54,33 @@ describe('Delete instance as a Mastodon administrator (multi-tenant)', () => {
     expect(instanceExists(env, instanceId)).toBe(true)
   })
 
-  it('falls back to the sign-in answer when Mastodon is unreachable', async () => {
+  it('falls back to the sign-in answer once scheduled checks have failed for a long streak', async () => {
     instanceFetchSpy.mockRejectedValue(new Error('unreachable'))
     const admin = await env.seedSession()
-    env.db.prepare('UPDATE tokens SET is_instance_admin = 1 WHERE id = ?').run(admin.tokenId)
+    env.db.prepare('UPDATE tokens SET is_instance_admin = 1, staff_check_failures = 5 WHERE id = ?').run(admin.tokenId)
     const unknown = await env.seedSession({ instanceUrl: 'https://unknown.social' })
+    env.db.prepare('UPDATE tokens SET staff_check_failures = 5 WHERE id = ?').run(unknown.tokenId)
 
     expect((await del(env, unknown.cookie)).status).toBe(403)
     expect((await del(env, admin.cookie)).status).toBe(200)
     expect(instanceExists(env, admin.instanceId)).toBe(false)
+  })
+
+  it('does not trust the sign-in answer on one failed check, such as a rate limit the caller caused', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    env.db.prepare('UPDATE tokens SET is_instance_admin = 1 WHERE id = ?').run(tokenId)
+
+    for (const failure of [
+      async () => new Response('{}', { status: 429 }),
+      async () => new Response('{}', { status: 503 }),
+      async () => { throw new Error('unreachable') },
+    ]) {
+      instanceFetchSpy.mockImplementation(failure)
+      const res = await del(env, cookie)
+      expect(res.status).toBe(503)
+      expect(res.body.error).toContain('try again')
+    }
+    expect(instanceExists(env, instanceId)).toBe(true)
   })
 
   it('asks an administrator whose token was revoked to sign in again', async () => {
@@ -80,7 +98,8 @@ describe('Delete instance as a Mastodon administrator (multi-tenant)', () => {
   it('uses the sign-in answer for a linked instance whose stored token is unreadable', async () => {
     const current = await env.seedSession()
     const linked = await env.seedSession({ instanceUrl: 'https://linked.social', appUserId: current.appUserId })
-    env.db.prepare("UPDATE tokens SET access_token = 'not-encrypted', is_instance_admin = 1 WHERE id = ?").run(linked.tokenId)
+    // Carries the encryption prefix but is not valid ciphertext, so it can't be decrypted.
+    env.db.prepare("UPDATE tokens SET access_token = 'enc:v1:garbage', is_instance_admin = 1 WHERE id = ?").run(linked.tokenId)
 
     const res = await del(env, current.cookie, `/auth/credentials/instance/${linked.tokenId}`)
 

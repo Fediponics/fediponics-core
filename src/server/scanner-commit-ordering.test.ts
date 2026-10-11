@@ -187,4 +187,30 @@ describe('scan results commit', () => {
     expect(db.getOrCreateScannerConfig(instanceId).enabled).toBe(false)
     expect(getState(instanceId).lastRunError).toMatch(/admin:write/)
   })
+  it('handles an unfrozen account once: one log entry, one reversal notice, however many scans follow', async () => {
+    const { db, instanceId, runScan } = await setup()
+    const recordReversed = vi.fn().mockResolvedValue(undefined)
+    const { setScannerScoringHook } = await import('./scanner-hooks.js')
+    setScannerScoringHook({ scoreBatch: async () => new Map(), recordActioned: async () => {}, recordReversed })
+
+    // The scanner froze this account earlier; an admin has since unfrozen it in Mastodon.
+    await db.recordScannerAction({
+      instanceId, accountId: oneAccount.id, action: 'frozen', source: 'scanner', username: oneAccount.username, score: 95, notify: false,
+    })
+    vi.stubGlobal('fetch', mockFetch([
+      { match: 'admin/accounts?limit=1', status: 200, body: [] },
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [{ ...oneAccount, disabled: false }] },
+    ]))
+
+    await runScan(instanceId)
+    await runScan(instanceId)
+    await runScan(instanceId)
+
+    const logged = db.default.prepare('SELECT action FROM scanner_actions WHERE instance_id = ? ORDER BY id').all(instanceId)
+    expect(logged).toEqual([{ action: 'frozen' }, { action: 'unfrozen' }])
+    expect(recordReversed).toHaveBeenCalledTimes(1)
+    expect(recordReversed.mock.calls[0][0].accountIds).toEqual([oneAccount.id])
+    setScannerScoringHook(null)
+  })
 })

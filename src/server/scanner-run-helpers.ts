@@ -97,18 +97,17 @@ export async function mapWithConcurrency<T, R>(
 }
 
 // When a scanner action was manually reversed, decides which reversal
-// record to write ('frozen' has none). Only fires while the scanner's own
+// record to write. Only fires while the scanner's own
 // action is still the latest log entry — otherwise it's already
 // recorded/superseded, and writing again would let this guard and the
 // state-detection guard alternate spurious rows on every scan.
 export function reversalActionToRecord(
   prevAction: Exclude<Action, 'none'>,
   latestLoggedAction: ScannerAction | undefined,
-): 'unsuspended' | 'unsilenced' | null {
+): 'unsuspended' | 'unsilenced' | 'unfrozen' | null {
   const reversalAction =
     prevAction === 'suspended' ? 'unsuspended' as const :
-    prevAction === 'silenced' ? 'unsilenced' as const : null
-  if (!reversalAction) return null
+    prevAction === 'silenced' ? 'unsilenced' as const : 'unfrozen' as const
   return latestLoggedAction === prevAction ? reversalAction : null
 }
 

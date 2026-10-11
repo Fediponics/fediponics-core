@@ -1,4 +1,4 @@
-import { dbClient } from './client.js'
+import db, { dbClient } from './client.js'
 import { decrypt } from '../encryption.js'
 import { nowUnix } from './time.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
@@ -38,6 +38,16 @@ export async function markTokenStaffVerified(token: TokenDueForStaffReverify, ro
      WHERE id = ? AND access_token = ?`,
     [nowUnix(), roleName, isInstanceAdmin ? 1 : 0, token.id, token.stored_token]
   )
+}
+
+// 5 failures ≈ 31h unconfirmed: the server has been failing for a while.
+export const PROLONGED_FAILURE_COUNT = 5
+
+// Whether the scheduled staff checks for this token have failed for a
+// prolonged streak. Evidence a request can't fake.
+export function staffChecksFailingForLong(tokenId: string): boolean {
+  const row = db.prepare('SELECT staff_check_failures FROM tokens WHERE id = ?').get(tokenId) as { staff_check_failures: number } | undefined
+  return (row?.staff_check_failures ?? 0) >= PROLONGED_FAILURE_COUNT
 }
 
 // Schedules the next attempt; returns the consecutive-failure count.

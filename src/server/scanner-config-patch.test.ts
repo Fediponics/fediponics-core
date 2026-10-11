@@ -276,6 +276,55 @@ describe('buildPreviewConfig', () => {
     expect(env.db.getOrCreateScannerConfig(instanceId).misc_signals.suspiciousTlds.score).toEqual(before.misc_signals.suspiciousTlds.score)
   })
 
+  it('never sends more to a third-party lookup than the saved settings allow', () => {
+    // Saved: Stop Forum Spam on with hashing; Gravatar and Tor off.
+    const saved = {
+      ...base,
+      email_signals: { ...base.email_signals, stopForumSpam: { ...base.email_signals.stopForumSpam, enabled: true, hashEmail: true } },
+    }
+    const body = {
+      // hashEmail left out, as a stale tab or an API caller might.
+      email_signals: {
+        ...saved.email_signals,
+        stopForumSpam: { enabled: true, score: 100, useBlacklist: false },
+        gravatar: { enabled: true, score: 10 },
+      },
+      ip_signals: { ...saved.ip_signals, torExit: { enabled: true, score: 35 } },
+    }
+    const result = env.patch.buildPreviewConfig(body, saved)
+    if ('error' in result) throw new Error(result.error)
+    expect(result.email_signals.stopForumSpam).toMatchObject({ enabled: true, hashEmail: true })
+    expect(result.email_signals.gravatar.enabled).toBe(false)
+    expect(result.ip_signals.torExit.enabled).toBe(false)
+
+    const unhashed = { ...saved.email_signals.stopForumSpam, hashEmail: false }
+    const plain = env.patch.buildPreviewConfig({ email_signals: { ...saved.email_signals, stopForumSpam: unhashed } }, saved)
+    if ('error' in plain) throw new Error(plain.error)
+    expect(plain.email_signals.stopForumSpam.hashEmail).toBe(true)
+  })
+
+  it('lets a preview turn a third-party lookup off or keep a saved one on', () => {
+    const saved = {
+      ...base,
+      email_signals: {
+        ...base.email_signals,
+        stopForumSpam: { ...base.email_signals.stopForumSpam, enabled: true },
+        gravatar: { ...base.email_signals.gravatar, enabled: true },
+      },
+    }
+    const sfsOff = { ...saved.email_signals.stopForumSpam, enabled: false }
+    const off = env.patch.buildPreviewConfig({ email_signals: { ...saved.email_signals, stopForumSpam: sfsOff } }, saved)
+    if ('error' in off) throw new Error(off.error)
+    expect(off.email_signals.stopForumSpam.enabled).toBe(false)
+    expect(off.email_signals.gravatar.enabled).toBe(true)
+
+    // Stop Forum Spam is off in the saved settings: a preview cannot switch it on.
+    const sfsOn = { ...base.email_signals.stopForumSpam, enabled: true }
+    const on = env.patch.buildPreviewConfig({ email_signals: { ...base.email_signals, stopForumSpam: sfsOn } }, base)
+    if ('error' in on) throw new Error(on.error)
+    expect(on.email_signals.stopForumSpam.enabled).toBe(false)
+  })
+
   it('applies an enabled/score pair even when the score equals the code default', () => {
     // Regression guard for the difference from POST /config: buildPreviewConfig
     // assigns values directly (no stored()-style null-for-default collapsing),

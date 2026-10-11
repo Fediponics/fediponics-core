@@ -77,13 +77,14 @@ describe('reversalActionToRecord', () => {
     expect(reversalActionToRecord('silenced', 'silenced')).toBe('unsilenced')
   })
 
-  it('returns null for frozen — no reverse action type exists', () => {
-    expect(reversalActionToRecord('frozen', 'frozen')).toBeNull()
+  it('records unfrozen when the scanner freeze is still the latest log entry', () => {
+    expect(reversalActionToRecord('frozen', 'frozen')).toBe('unfrozen')
   })
 
   it('returns null when the reversal was already recorded', () => {
     expect(reversalActionToRecord('suspended', 'unsuspended')).toBeNull()
     expect(reversalActionToRecord('silenced', 'unsilenced')).toBeNull()
+    expect(reversalActionToRecord('frozen', 'unfrozen')).toBeNull()
   })
 
   // Regression: suspended → unsuspended (recorded) → manually silenced.

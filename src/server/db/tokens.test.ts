@@ -102,6 +102,39 @@ describe('getLatestTokenForInstance', () => {
     expect(db.getLatestTokenForInstance(instanceId)).toBeNull()
   })
 
+  it('skips a token that cannot be decrypted instead of failing the whole instance', () => {
+    const raw = db.default
+    const insert = raw.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    const good = db.newId()
+    const broken = db.newId()
+    insert.run(good, instanceId, 'tok-good', 'Bearer', 'read', 'alice', 1000)
+    // Newest, and carries the encryption prefix without being valid ciphertext.
+    insert.run(broken, instanceId, 'enc:v1:garbage', 'Bearer', 'read', 'bob', 2000)
+
+    expect(db.getLatestTokenForInstance(instanceId)!.username).toBe('alice')
+    expect(db.getTokensForInstance(instanceId).map(t => t.username)).toEqual(['alice'])
+  })
+
+  it('does not count or clear an erased token as an orphan, so its link to the user survives', () => {
+    const raw = db.default
+    const insert = raw.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    const erased = db.newId()
+    const leaked = db.newId()
+    insert.run(erased, instanceId, 'tok-erased', 'Bearer', 'read', 'alice', 1000)
+    insert.run(leaked, instanceId, 'tok-leaked', 'Bearer', 'read', 'bob', 2000)
+    // What clearStoredCredential leaves behind: the row, with an empty credential.
+    raw.prepare("UPDATE tokens SET access_token = '' WHERE id = ?").run(erased)
+
+    // Neither has a session; only the one still holding a credential is an orphan.
+    expect(db.countOrphanTokensForInstance(instanceId)).toBe(1)
+    expect(db.clearOrphanTokensForInstance(instanceId)).toBe(1)
+    expect(raw.prepare('SELECT id FROM tokens WHERE instance_id = ?').all(instanceId)).toEqual([{ id: erased }])
+  })
+
   it('protects and offers the token actually in use, not an erased one', () => {
     const raw = db.default
     const insert = raw.prepare(

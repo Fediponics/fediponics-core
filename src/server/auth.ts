@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, clearInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances } from './db/index.js'
+import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, clearInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
@@ -787,21 +787,21 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
 
   // App owners and admins may delete any instance they're linked to. In SaaS
   // mode the instance is the customer's, so its Mastodon administrators may
-  // too: checked live, falling back to the sign-in answer when Mastodon is
-  // unreachable so a shut-down server's data can still be deleted.
-  // access_token is null when the stored token can't be decrypted; that is
-  // treated like an unreachable server.
+  // too: checked live. The sign-in answer is used only when the stored token
+  // can't be decrypted (access_token null) or the scheduled staff checks have
+  // been failing for a long streak, so a shut-down server's data can still be
+  // deleted. A single failed check, which the caller can cause, is not enough.
   async function mayDeleteInstance(
     appUserId: string | null,
-    token: { instance_url: string; access_token: string | null; is_instance_admin: number | null },
-  ): Promise<'allowed' | 'forbidden' | 'sign_in_again'> {
+    token: { id: string; instance_url: string; access_token: string | null; is_instance_admin: number | null },
+  ): Promise<'allowed' | 'forbidden' | 'sign_in_again' | 'try_again'> {
     if (isAppAdminOrOwner(appUserId)) return 'allowed'
     if (!multiTenant) return 'forbidden'
-    const live = token.access_token === null
-      ? 'unknown'
-      : await checkAdministratorPermission(token.instance_url, token.access_token)
+    const storedAnswer = token.is_instance_admin === 1 ? 'allowed' : 'forbidden'
+    if (token.access_token === null) return storedAnswer
+    const live = await checkAdministratorPermission(token.instance_url, token.access_token)
     if (live === 'token_rejected') return 'sign_in_again'
-    if (live === 'unknown') return token.is_instance_admin === 1 ? 'allowed' : 'forbidden'
+    if (live === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'
     return live === 'admin' ? 'allowed' : 'forbidden'
   }
   const DELETE_INSTANCE_FORBIDDEN = multiTenant
@@ -811,7 +811,10 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   // stored answer isn't trusted on its own, so they prove it by signing in.
   const DELETE_INSTANCE_SIGN_IN_AGAIN =
     'Fediponics no longer has access to this Mastodon instance, so we could not confirm you are an administrator. Sign in again, then delete the instance.'
-  function refuseInstanceDeletion(res: Response, verdict: 'forbidden' | 'sign_in_again'): void {
+  const DELETE_INSTANCE_TRY_AGAIN =
+    'Could not confirm your role with your Mastodon instance. Please try again later. If the server has shut down, contact us and we will delete the data.'
+  function refuseInstanceDeletion(res: Response, verdict: 'forbidden' | 'sign_in_again' | 'try_again'): void {
+    if (verdict === 'try_again') { res.status(503).json({ error: DELETE_INSTANCE_TRY_AGAIN }); return }
     res.status(403).json({ error: verdict === 'sign_in_again' ? DELETE_INSTANCE_SIGN_IN_AGAIN : DELETE_INSTANCE_FORBIDDEN })
   }
   function decryptOrNull(value: string): string | null {
@@ -823,6 +826,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const session = await requireSession(req, res)
     if (!session) return
     const allowed = await mayDeleteInstance(session.token.app_user_id, {
+      id: session.token.id,
       instance_url: session.instance.instance_url,
       access_token: session.token.access_token,
       is_instance_admin: session.token.is_instance_admin,
@@ -858,7 +862,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       else res.status(403).json({ error: DELETE_INSTANCE_FORBIDDEN })
       return
     }
-    const allowed = await mayDeleteInstance(app_user_id, { ...target, access_token: decryptOrNull(target.access_token) })
+    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: decryptOrNull(target.access_token) })
     if (allowed !== 'allowed') {
       refuseInstanceDeletion(res, allowed)
       return

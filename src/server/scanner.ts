@@ -294,9 +294,9 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
             const reversalAction = reversalActionToRecord(
               prevAction, allLatestActionsByAccount.get(account.id)?.action
             )
-            // Once per reversal; 'frozen' has no reversal record to key off.
-            if (reversalAction || prevAction === 'frozen') reversedAccountIds.push(account.id)
+            // Once per reversal: the record written here is what stops a repeat.
             if (reversalAction) {
+              reversedAccountIds.push(account.id)
               await recordScannerAction({
                 instanceId, accountId: account.id, action: reversalAction,
                 source: 'admin', username: account.username, score: null,

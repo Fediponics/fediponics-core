@@ -126,7 +126,7 @@ export function ScannerActionRow(p: Props) {
           </button>
           <span className="text-xs text-gray-500">
             {p.dryRunUseUnsaved
-              ? 'Previews using your current unsaved changes — no changes will be made.'
+              ? 'Previews using your current unsaved changes — no changes will be made. Stop Forum Spam, Gravatar and Tor lookups run only if they are already saved as on.'
               : p.isDirty
                 ? 'Previews using saved settings — unsaved edits above are ignored. Toggle to "Unsaved changes" to include them.'
                 : 'Previews what the scanner would do against recent accounts — no changes will be made.'}
@@ -149,7 +149,7 @@ export function ScannerActionRow(p: Props) {
             />
             <span className="text-xs text-gray-500">
               {p.dryRunUseUnsaved
-                ? 'Scores specific accounts using your unsaved changes — no changes will be made.'
+                ? 'Scores specific accounts using your unsaved changes — no changes will be made. Stop Forum Spam, Gravatar and Tor lookups run only if they are already saved as on.'
                 : p.isDirty
                   ? 'Scores by handle using saved settings — unsaved edits above are ignored.'
                   : 'Scores specific local accounts by handle — no changes will be made and the max-age filter is bypassed.'}

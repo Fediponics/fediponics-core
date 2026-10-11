@@ -29,6 +29,7 @@ const ACTION_LABEL: Record<ScannerAction, string> = {
   sensitized: 'Sensitive',
   unsuspended: 'Unsuspend',
   unsilenced: 'Unsilence',
+  unfrozen: 'Unfreeze',
   approved: 'Approve',
   rejected: 'Reject',
 }
@@ -42,6 +43,7 @@ const ACTION_EMOJI: Record<ScannerAction, string> = {
   sensitized: '🙈',
   unsuspended: '✅',
   unsilenced: '✅',
+  unfrozen: '✅',
   approved: '✅',
   rejected: '🚫',
 }

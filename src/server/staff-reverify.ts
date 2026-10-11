@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/node'
-import { getTokensDueForStaffReverify, markTokenStaffVerified, recordStaffCheckFailure, endSessionsForToken, type TokenDueForStaffReverify } from './db/index.js'
+import { getTokensDueForStaffReverify, markTokenStaffVerified, recordStaffCheckFailure, endSessionsForToken, PROLONGED_FAILURE_COUNT, type TokenDueForStaffReverify } from './db/index.js'
 import { instanceFetch } from './ssrf.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 
@@ -17,8 +17,6 @@ const BACKOFF_MAX_SECONDS = 24 * 60 * 60
 export function staffCheckBackoffSeconds(failures: number): number {
   return Math.min(BACKOFF_BASE_SECONDS * 2 ** (failures - 1), BACKOFF_MAX_SECONDS)
 }
-// 5 failures ≈ 31h unconfirmed.
-const PROLONGED_FAILURE_COUNT = 5
 
 // 401 revoked token, 403 disabled/unapproved login, 422 no user (Api::BaseController#require_user!).
 const DEFINITIVE_REJECTIONS = new Set([401, 403, 422])

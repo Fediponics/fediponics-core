@@ -282,5 +282,31 @@ export function buildPreviewConfig(
     if (entry.key in body) target[entry.key] = resolveNestedSignalGroup(entry, target[entry.key] as object, body[entry.key])
   }
 
-  return c
+  return keepSavedLookupLimits(c, baseConfig)
+}
+
+// A preview may send Registrant data only where the saved settings already
+// do: it can turn a third-party lookup off or hash more, never the reverse.
+function keepSavedLookupLimits(preview: ScannerConfig, saved: ScannerConfig): ScannerConfig {
+  const out = { ...preview }
+  if (preview.email_signals && saved.email_signals) {
+    const email = keepStoredStopForumSpamOptions(preview.email_signals, saved.email_signals)
+    const savedSfs = saved.email_signals.stopForumSpam
+    out.email_signals = {
+      ...email,
+      stopForumSpam: {
+        ...email.stopForumSpam,
+        enabled: savedSfs.enabled && email.stopForumSpam.enabled === true,
+        hashEmail: savedSfs.hashEmail || email.stopForumSpam.hashEmail,
+      },
+      gravatar: { ...email.gravatar, enabled: saved.email_signals.gravatar.enabled && email.gravatar?.enabled === true },
+    }
+  }
+  if (preview.ip_signals && saved.ip_signals) {
+    out.ip_signals = {
+      ...preview.ip_signals,
+      torExit: { ...preview.ip_signals.torExit, enabled: saved.ip_signals.torExit.enabled && preview.ip_signals.torExit?.enabled === true },
+    }
+  }
+  return out
 }

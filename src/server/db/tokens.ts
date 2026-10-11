@@ -19,24 +19,33 @@ export interface TokenSummary {
 // clearStoredCredential) keeps its row but is left out: it can't run a scan,
 // so it must not be chosen, protected or offered either. Single source of
 // truth for that rule.
-function usableTokenRows(instanceId: string, preferredId: string | null): (Record<string, unknown> & { accessToken: string })[] {
+//
+// Lazy, so picking one token decrypts only until the first usable row, and a
+// row that can't be decrypted is skipped rather than failing the others.
+function* usableTokenRows(instanceId: string, preferredId: string | null): Generator<Record<string, unknown> & { accessToken: string }> {
   const rows = db.prepare('SELECT * FROM tokens WHERE instance_id = ? ORDER BY (id = ?) DESC, created_at DESC')
     .all(instanceId, preferredId) as Record<string, unknown>[]
-  return rows
-    .map(row => ({ ...row, accessToken: decrypt(row.access_token as string) }))
-    .filter(row => row.accessToken !== '')
+  for (const row of rows) {
+    const accessToken = readCredential(row.access_token as string)
+    if (accessToken) yield { ...row, accessToken }
+  }
+}
+
+// '' = erased by clearStoredCredential; null = can't be decrypted.
+function readCredential(stored: string): string | null {
+  try { return decrypt(stored) } catch { return null }
 }
 
 // Which token id a feature should use: the pinned one if it is still usable,
 // else the most recently created usable one for the instance.
 function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
-  return (usableTokenRows(instanceId, preferredId)[0]?.id as string | undefined) ?? null
+  return (usableTokenRows(instanceId, preferredId).next().value?.id as string | undefined) ?? null
 }
 
 // The same choice with the full (decrypted) row. Shared by the bot scanner
 // and onboarding, so the mapping can't drift between them.
 export function resolvePreferredOrLatestToken(instanceId: string, preferredId: string | null): Token | null {
-  const row = usableTokenRows(instanceId, preferredId)[0]
+  const row = usableTokenRows(instanceId, preferredId).next().value
   if (!row) return null
   return {
     id: row.id as string,
@@ -97,7 +106,7 @@ export function getLatestTokenForInstance(instanceId: string): Token | null {
 
 // The accounts a feature can be pinned to: usable tokens only, newest first.
 export function getTokensForInstance(instanceId: string): TokenSummary[] {
-  return usableTokenRows(instanceId, null).map(row => ({
+  return [...usableTokenRows(instanceId, null)].map(row => ({
     id: row.id as string,
     username: row.username as string | null,
     display_name: row.display_name as string | null,
@@ -212,17 +221,25 @@ export function clearStoredCredential(tokenId: string): void {
 // "Orphan" = a token whose sessions all expired without explicit logout —
 // the leak ephemeral mode surfaces, since no token should outlive its
 // session. Matches getSessionById's SESSION_MAX_AGE_SECONDS freshness check.
-export function countOrphanTokensForInstance(instanceId: string): number {
-  const row = db.prepare(`
-    SELECT COUNT(*) AS n FROM tokens t
+// A row whose credential was erased (clearStoredCredential) holds no token
+// to leak and is kept on purpose, so it is not an orphan.
+function orphanTokenIds(instanceId: string, exceptTokenId?: string): string[] {
+  const rows = db.prepare(`
+    SELECT t.id, t.access_token FROM tokens t
     WHERE t.instance_id = ?
       AND NOT EXISTS (
         SELECT 1 FROM sessions s
         WHERE s.token_id = t.id
           AND s.last_used_at > ?
       )
-  `).get(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { n: number }
-  return row.n
+  `).all(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { id: string; access_token: string }[]
+  return rows
+    .filter(r => r.id !== exceptTokenId && readCredential(r.access_token) !== '')
+    .map(r => r.id)
+}
+
+export function countOrphanTokensForInstance(instanceId: string): number {
+  return orphanTokenIds(instanceId).length
 }
 
 // Deletes every orphan token for this instance and any sessions still
@@ -230,22 +247,8 @@ export function countOrphanTokensForInstance(instanceId: string): number {
 // token from being reaped if a race briefly made it look orphaned.
 export function clearOrphanTokensForInstance(instanceId: string, exceptTokenId?: string): number {
   return db.transaction(() => {
-    const exclusion = exceptTokenId != null ? ' AND t.id != ?' : ''
-    const cutoff = nowUnix() - SESSION_MAX_AGE_SECONDS
-    const params: unknown[] = exceptTokenId != null
-      ? [instanceId, cutoff, exceptTokenId]
-      : [instanceId, cutoff]
-    const rows = db.prepare(`
-      SELECT t.id FROM tokens t
-      WHERE t.instance_id = ?
-        AND NOT EXISTS (
-          SELECT 1 FROM sessions s
-          WHERE s.token_id = t.id
-            AND s.last_used_at > ?
-        )${exclusion}
-    `).all(...params) as Array<{ id: number }>
-    if (rows.length === 0) return 0
-    const ids = rows.map(r => r.id)
+    const ids = orphanTokenIds(instanceId, exceptTokenId)
+    if (ids.length === 0) return 0
     const placeholders = ids.map(() => '?').join(',')
     db.prepare(`DELETE FROM sessions WHERE token_id IN (${placeholders})`).run(...ids)
     db.prepare(`DELETE FROM tokens WHERE id IN (${placeholders})`).run(...ids)
