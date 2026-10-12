@@ -54,6 +54,10 @@ export interface ScannerScoringHook {
   // Called when an admin reverses an action, so a hook can retract what
   // recordActioned persisted for those accounts. Optional; must not throw.
   recordReversed?(ctx: ScannerReversedContext): Promise<void>
+
+  // Which of `among` recordActioned still holds something for. Lets the scan
+  // check accounts that have left its window for a reversal. Optional.
+  heldAccountIds?(ctx: { instanceId: string; instanceUrl: string; among: string[] }): Promise<string[]>
 }
 
 let hook: ScannerScoringHook | null = null

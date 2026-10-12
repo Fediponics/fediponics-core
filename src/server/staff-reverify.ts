@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { getTokensDueForStaffReverify, markTokenStaffVerified, recordStaffCheckFailure, endSessionsForToken, PROLONGED_FAILURE_COUNT, type TokenDueForStaffReverify } from './db/index.js'
-import { instanceFetch } from './ssrf.js'
+import { verifyCredentials } from './mastodon-verify-credentials.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 
 // Re-checks the staff role behind each live session daily, signing out anyone
@@ -9,7 +9,6 @@ const REVERIFY_INTERVAL_MS = Number(process.env.STAFF_REVERIFY_INTERVAL_MS) || 2
 const TICK_INTERVAL_MS = 30 * 60 * 1000
 // Max checks per tick; the rest wait for the next one.
 const BATCH_SIZE = 50
-const VERIFY_TIMEOUT_MS = 10_000
 
 // Failed checks back off 1h, 2h, 4h … up to a day, so dead instances don't hog the batch.
 const BACKOFF_BASE_SECONDS = 60 * 60
@@ -18,37 +17,18 @@ export function staffCheckBackoffSeconds(failures: number): number {
   return Math.min(BACKOFF_BASE_SECONDS * 2 ** (failures - 1), BACKOFF_MAX_SECONDS)
 }
 
-// 401 revoked token, 403 disabled/unapproved login, 422 no user (Api::BaseController#require_user!).
-const DEFINITIVE_REJECTIONS = new Set([401, 403, 422])
-
 export type StaffReverifyOutcome = 'verified' | 'signed_out' | 'retry'
 
 export async function reverifyToken(token: TokenDueForStaffReverify): Promise<StaffReverifyOutcome> {
   const who = `@${token.username ?? '?'} on ${token.instance_url}`
-  let res: Awaited<ReturnType<typeof instanceFetch>>
-  try {
-    res = await instanceFetch(`${token.instance_url}/api/v1/accounts/verify_credentials`, {
-      headers: { Authorization: `Bearer ${token.access_token}` },
-      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
-    })
-  } catch (err) {
-    // Unreachable: not evidence either way.
-    return retryLater(token, who, `unreachable (${err instanceof Error ? err.message : String(err)})`)
-  }
-
-  if (DEFINITIVE_REJECTIONS.has(res.status)) {
-    if (await endSessionsForToken(token) > 0) console.log(`[staff-reverify] ${who}: Mastodon returned ${res.status}, signed out`)
+  const check = await verifyCredentials(token.instance_url, token.access_token)
+  // Not evidence either way.
+  if (check.result === 'unknown') return retryLater(token, who, check.reason)
+  if (check.result === 'rejected') {
+    if (await endSessionsForToken(token) > 0) console.log(`[staff-reverify] ${who}: Mastodon returned ${check.status}, signed out`)
     return 'signed_out'
   }
-  // 429, 5xx and anything else unexpected are transient.
-  if (!res.ok) return retryLater(token, who, `HTTP ${res.status}`)
-
-  let account: { role?: { name?: string; permissions?: unknown } | null }
-  try {
-    account = await res.json() as typeof account
-  } catch {
-    return retryLater(token, who, 'unparseable response')
-  }
+  const { account } = check
   const perms = parseRolePermissions(account)
   if (!hasStaffPermissions(perms)) {
     if (await endSessionsForToken(token) > 0) console.log(`[staff-reverify] ${who}: no longer holds a staff role, signed out`)

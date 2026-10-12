@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, clearInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances } from './db/index.js'
+import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, clearInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
@@ -8,7 +8,6 @@ import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 import { checkAdministratorPermission } from './instance-admin-check.js'
-import { decrypt } from './encryption.js'
 import { revokeMastodonToken } from './mastodon-revoke.js'
 import { READ_SCOPES, FULL_SCOPES } from './oauth-scopes.js'
 import { createInstanceDeleter } from './instance-deletion.js'
@@ -825,10 +824,6 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (verdict === 'try_again') { res.status(503).json({ error: DELETE_INSTANCE_TRY_AGAIN }); return }
     res.status(403).json({ error: verdict === 'sign_in_again' ? DELETE_INSTANCE_SIGN_IN_AGAIN : DELETE_INSTANCE_FORBIDDEN })
   }
-  function decryptOrNull(value: string): string | null {
-    try { return decrypt(value) } catch { return null }
-  }
-
   // DELETE /auth/credentials/instance — delete all data for the current session's Mastodon instance
   router.delete('/credentials/instance', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
@@ -870,7 +865,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       else res.status(403).json({ error: DELETE_INSTANCE_FORBIDDEN })
       return
     }
-    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: decryptOrNull(target.access_token) })
+    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: readCredential(target.access_token) })
     if (allowed !== 'allowed') {
       refuseInstanceDeletion(res, allowed)
       return

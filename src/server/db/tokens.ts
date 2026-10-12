@@ -32,7 +32,7 @@ function* usableTokenRows(instanceId: string, preferredId: string | null): Gener
 }
 
 // '' = erased by clearStoredCredential; null = can't be decrypted.
-function readCredential(stored: string): string | null {
+export function readCredential(stored: string): string | null {
   try { return decrypt(stored) } catch { return null }
 }
 

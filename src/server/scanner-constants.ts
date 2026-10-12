@@ -12,6 +12,9 @@ export const ISO6393_TO_6391: Record<string, string> = {
 
 export const MASTODON_TIMEOUT_MS = 20_000
 
+// Requests left in a token's rate-limit window for the interactive session.
+export const INTERACTIVE_RESERVE = 100
+
 // Max per-account scoring/action tasks in flight during a scan. Each task can
 // make several requests (Mastodon statuses/following, IPQS, DNS), so this caps
 // the burst a scan puts on the instance and external services.

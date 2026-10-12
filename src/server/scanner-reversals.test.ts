@@ -1,0 +1,69 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+process.env.DB_PATH = ':memory:'
+
+const mastodonFetch = vi.fn()
+
+async function load() {
+  vi.resetModules()
+  vi.doMock('./scanner-mastodon.js', async (original) => ({
+    ...(await original<typeof import('./scanner-mastodon.js')>()),
+    mastodonFetch,
+  }))
+  const { seedSession } = await import('./test-helpers.js')
+  const { instanceId } = await seedSession({ instanceUrl: 'https://a.social' })
+  const db = (await import('./db/index.js')).default
+  const { recordScannerAction } = await import('./db/index.js')
+  const { setScannerScoringHook } = await import('./scanner-hooks.js')
+  const { retractListedReversals } = await import('./scanner-reversals.js')
+  const held: string[] = []
+  const recordReversed = vi.fn(async () => {})
+  setScannerScoringHook({
+    scoreBatch: async () => new Map(), recordReversed,
+    heldAccountIds: async (ctx) => held.filter(id => ctx.among.includes(id)),
+  })
+  const act = (accountId: string, action: 'suspended' | 'silenced' | 'frozen') => {
+    held.push(accountId)
+    return recordScannerAction({ instanceId, accountId, action, username: `u${accountId}`, score: 90, notify: false })
+  }
+  const run = (listed: { id: string }[] = [], scanned: string[] = []) =>
+    retractListedReversals(instanceId, 'https://a.social', listed as never, new Set(scanned))
+  const actions = (accountId: string) =>
+    (db.prepare('SELECT action FROM scanner_actions WHERE account_id = ? ORDER BY id').all(accountId) as { action: string }[]).map(r => r.action)
+  return { act, run, actions, recordReversed, setScannerScoringHook }
+}
+
+const account = (id: string, state: Partial<{ suspended: boolean; silenced: boolean; disabled: boolean }> = {}) =>
+  ({ id, username: `u${id}`, suspended: false, silenced: false, disabled: false, ...state })
+
+describe('reversals outside the scan window', () => {
+  let env: Awaited<ReturnType<typeof load>>
+  beforeEach(async () => {
+    mastodonFetch.mockReset()
+    env = await load()
+  })
+
+  it('does nothing, and fetches nothing, without a hook that holds accounts', async () => {
+    env.setScannerScoringHook(null)
+    await env.run()
+    expect(mastodonFetch).not.toHaveBeenCalled()
+  })
+
+  it('retracts an account reinstated in Mastodon that the listing still shows', async () => {
+    await env.act('1', 'suspended')
+    await env.act('2', 'suspended')
+    await env.run([account('1'), account('2', { suspended: true })])
+    expect(mastodonFetch).not.toHaveBeenCalled()
+    expect(env.recordReversed).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['1'] }))
+    expect(env.actions('1')).toEqual(['suspended', 'unsuspended'])
+    expect(env.actions('2')).toEqual(['suspended'])
+  })
+
+  it('leaves accounts the scan itself handles, and ones it did not fetch, alone', async () => {
+    await env.act('1', 'suspended')
+    await env.act('2', 'suspended')
+    await env.run([account('1')], ['1'])
+    expect(mastodonFetch).not.toHaveBeenCalled()
+    expect(env.recordReversed).not.toHaveBeenCalled()
+  })
+})

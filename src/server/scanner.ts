@@ -11,7 +11,8 @@ import type { ScannerConfig } from './db/scanner-config.js'
 import type { ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
 import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
-import { SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
+import { wasReversed, retractListedReversals } from './scanner-reversals.js'
+import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { instanceFetch } from './ssrf.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { ScannerActionTrigger } from '../shared/scanner-action-types.js'
@@ -206,7 +207,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // up to 2 Mastodon requests per account (statuses + first-following) —
     // counted below by mirroring scoreAccount's fetch conditions — and a real
     // run may add 1 action POST per account.
-    const INTERACTIVE_RESERVE = 100
     const firstFollowEnabled = (scoringOptions.activitySignals ?? DEFAULT_ACTIVITY_SIGNALS).firstFollowBskyBridgy.enabled
     const scoringFetches = toScan.reduce((n, a) =>
       n +
@@ -279,11 +279,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
       const prevAction = prevActionsByAccountId.get(account.id)
       if (prevAction) {
-        const wasReversed =
-          (prevAction === 'suspended' && !account.suspended) ||
-          (prevAction === 'frozen' && !account.disabled) ||
-          (prevAction === 'silenced' && !account.silenced)
-        if (wasReversed) {
+        if (wasReversed(prevAction, account)) {
           if (action !== 'none') {
             reasons.push('Action skipped — account was manually reinstated by an admin')
             action = 'none'
@@ -405,6 +401,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
           instanceId, instanceUrl: instance_url, accountIds: reversedAccountIds,
         })
       }
+      await retractListedReversals(instanceId, instance_url, accounts, new Set(toScanIds))
     }
 
     let actioned = 0, silenced = 0, frozen = 0, suspended = 0

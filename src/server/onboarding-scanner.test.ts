@@ -216,7 +216,7 @@ describe('runOnboardingTick', () => {
 
   it('uploads the attached image and passes its media id to postStatus', async () => {
     dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
-    dbMocks.getOnboardingToken.mockReturnValue(TOKEN)
+    dbMocks.getOnboardingToken.mockReturnValue({ ...TOKEN, scope: 'read:accounts write:statuses write:media' })
     dbMocks.getInstanceById.mockReturnValue(INSTANCE)
     mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
     dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ has_media: true, media_alt_text: 'A photo' })])
@@ -232,6 +232,30 @@ describe('runOnboardingTick', () => {
     expect(mastodonMocks.postStatus).toHaveBeenCalledWith(
       'https://example.social', 'tok', 'Welcome, @alice!', 'unlisted', 'onboarding-1-acct-1', ['media-1'], undefined
     )
+  })
+
+  it('holds back only the image post when the token cannot upload media, and still sends text posts', async () => {
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getOnboardingToken.mockReturnValue(TOKEN) // write:statuses without write:media
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ id: 1, has_media: true }), makePost({ id: 2 })])
+    dbMocks.claimOnboardingSend.mockReturnValue(42)
+
+    await runOnboardingTick()
+
+    expect(mastodonMocks.uploadMedia).not.toHaveBeenCalled()
+    expect(dbMocks.claimOnboardingSend).toHaveBeenCalledTimes(1)
+    expect(mastodonMocks.postStatus).toHaveBeenCalledTimes(1)
+    expect(mastodonMocks.postStatus).toHaveBeenCalledWith(
+      'https://example.social', 'tok', 'Welcome, @alice!', 'unlisted', 'onboarding-2-acct-1', [], undefined
+    )
+    // The warning is worked out when the tab asks for it, not stored.
+    const { imagePostsHeldBackWarning } = await import('./onboarding-scanner.js')
+    expect(imagePostsHeldBackWarning(TOKEN, [{ has_media: true }])).toContain('sign out and sign in again')
+    expect(imagePostsHeldBackWarning(TOKEN, [{ has_media: false }])).toBeNull()
+    expect(imagePostsHeldBackWarning({ scope: 'write:statuses write:media' }, [{ has_media: true }])).toBeNull()
+    expect(imagePostsHeldBackWarning({ scope: 'read:accounts' }, [{ has_media: true }])).toBeNull()
   })
 
   it('quotes the resolved status (with its own text) for a quote-type post', async () => {
