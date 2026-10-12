@@ -33,6 +33,9 @@ export interface AuthHooks {
   // An existing user linked an instance nobody had signed in to before.
   // A deployment can set up per-instance state here; a failure aborts the sign-in.
   onNewInstanceLinked?: (instanceId: string) => void | Promise<void>
+  // The first person to sign in for an instance must hold the Administrator
+  // permission. SaaS sets it: that sign-in accepts the Terms for the operator.
+  firstConnectionNeedsAdmin?: boolean
   // SaaS mode: any Mastodon instance may sign in. OSS default (false): the
   // app is locked to INSTANCE_DOMAIN and refuses logins until it's set.
   multiTenant?: boolean
@@ -490,6 +493,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const blocked = db.prepare('SELECT 1 FROM blocked_app_users WHERE username = ? AND instance_url = ?').get(username, instance.instance_url)
     if (blocked) {
       res.redirect(`${FRONTEND_URL}/signin?error=blocked`)
+      return
+    }
+
+    if (hooks.firstConnectionNeedsAdmin && !hasAdministratorPermission(perms) && !isInstanceActivated(instance.id)) {
+      res.redirect(`${FRONTEND_URL}/signin?error=admin_must_connect`)
       return
     }
   

@@ -65,7 +65,8 @@ export default function DashboardContent({
 }: DashboardContentProps) {
   return (
     <main className="flex-1 overflow-y-auto sm:p-6">
-      {isCurrentAuthedHost && <DashboardNotices />}
+      {isCurrentAuthedHost && <DashboardNotices key={auth.instance_url} />}
+      {isCurrentAuthedHost && <TermsNoticeBanner />}
       {isCurrentAuthedHost && <BillingBanner activeTab={activeTab} />}
       {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard />}
       <InstanceChrome active={showInstanceChrome} color={instanceColor} host={instanceHost ?? null}>

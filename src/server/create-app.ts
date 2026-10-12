@@ -94,6 +94,7 @@ export interface CoreAppHooks {
   // SaaS mode: allow any Mastodon instance to sign in. Omitted = locked
   // to process.env.INSTANCE_DOMAIN.
   multiTenant?: AuthHooks['multiTenant']
+  firstConnectionNeedsAdmin?: AuthHooks['firstConnectionNeedsAdmin']
   // Extra signup modes PUT /api/app/settings accepts (e.g. 'invite_only').
   extraSignupModes?: string[]
 }
@@ -406,6 +407,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     onInstanceDeleted: hooks.onInstanceDeleted,
     onNewInstanceLinked: hooks.onNewInstanceLinked,
     multiTenant: hooks.multiTenant,
+    firstConnectionNeedsAdmin: hooks.firstConnectionNeedsAdmin,
   }))
   for (const r of hooks.authRouters ?? []) app.use('/auth', r)
 
