@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError } from './scanner-mastodon.js'
+import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError } from './scanner-mastodon.js'
 import { scoreAccount, type ScoringOptions } from './scanner-scoring.js'
 import type { DryRunEntry, DomainDnsResult, IpReputationResult, IpqsEmailResult } from './scanner-types.js'
 import type { ScannerConfig } from './db/scanner-config.js'
@@ -231,6 +231,31 @@ export async function scoreAccountForPreview(params: {
   }
 }
 
+const ACTION_STATUS_FIELD = {
+  suspended: 'suspended',
+  frozen: 'disabled',
+  silenced: 'silenced',
+} as const satisfies Record<Exclude<Action, 'none'>, keyof AccountStatus>
+
+// Whether the account is now in the state `action` sets, having not been
+// before. Any lookup failure counts as "no" so the original error is reported.
+async function actionLanded(
+  instance_url: string,
+  access_token: string,
+  accountId: string,
+  action: Exclude<Action, 'none'>,
+  before: AccountStatus,
+): Promise<boolean> {
+  const field = ACTION_STATUS_FIELD[action]
+  if (before[field]) return false
+  try {
+    const { data } = await mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${accountId}`)
+    return (data as Partial<AccountStatus>)[field] === true
+  } catch {
+    return false
+  }
+}
+
 export async function applyAccountAction(
   instanceId: string,
   instance_url: string,
@@ -251,8 +276,7 @@ export async function applyAccountAction(
 ): Promise<{ didAction: boolean; scopeError: boolean }> {
   const type = ACTION_TYPE[action]
   const text = buildActionMessage(action, config, account)
-  try {
-    await mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text })
+  const recordApplied = async () => {
     // An account we just actioned must never be onboarded — drop it from
     // the queue here, saving the onboarding tick a per-account fetch.
     deleteSignupQueueEntriesForAccount(instanceId, account.id)
@@ -274,6 +298,10 @@ export async function applyAccountAction(
       ipReputation,
       emailReputation,
     })
+  }
+  try {
+    await mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text })
+    await recordApplied()
     return { didAction: true, scopeError: false }
   } catch (err) {
     if (err instanceof RateLimitError) throw err
@@ -301,10 +329,18 @@ export async function applyAccountAction(
       console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — account no longer exists on the instance`)
       return { didAction: false, scopeError: false }
     }
+    // Mastodon commits the action before its follow-up jobs, so a 5xx can
+    // still mean it landed — check, or the next scan credits it to a moderator.
+    if (isServerError(err) && await actionLanded(instance_url, access_token, account.id, action, accountStatus)) {
+      console.warn(`[scanner:${instanceId}] Mastodon returned an error actioning ${account.username}, but the ${type} was applied — recording it`)
+      await recordApplied()
+      return { didAction: true, scopeError: false }
+    }
     console.error(`[scanner:${instanceId}] Failed to action account ${account.username}:`, err)
     Sentry.withScope(scope => {
       scope.setTag('instanceId', String(instanceId))
       scope.setTag('accountId', account.id)
+      scope.setTag('action', type)
       Sentry.captureException(err)
     })
     return { didAction: false, scopeError: false }

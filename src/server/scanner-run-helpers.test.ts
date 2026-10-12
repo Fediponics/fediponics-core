@@ -16,6 +16,7 @@ vi.mock('./scanner-mastodon.js', () => ({
   isOutsideScopesError: vi.fn().mockReturnValue(false),
   isDuplicateEmailError: vi.fn().mockReturnValue(false),
   isRecordNotFoundError: vi.fn().mockReturnValue(false),
+  isServerError: vi.fn().mockReturnValue(false),
 }))
 
 import {
@@ -25,7 +26,7 @@ import {
 } from './scanner-run-helpers.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError } from './scanner-mastodon.js'
+import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError } from './scanner-mastodon.js'
 
 describe('mapWithConcurrency', () => {
   it('returns results in input order', async () => {
@@ -516,6 +517,52 @@ describe('applyAccountAction', () => {
     const result = await call()
     expect(result).toEqual({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('records the action when a 5xx turns out to have been applied', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: true }, next: null })
+    const result = await call()
+    expect(result).toEqual({ didAction: true, scopeError: false })
+    expect(mastodonFetch).toHaveBeenCalledWith('https://test.social', 'token', '/api/v1/admin/accounts/a1')
+    expect(recordScannerAction).toHaveBeenCalledWith(expect.objectContaining({
+      accountId: 'a1', action: 'silenced', source: 'scanner', score: 60,
+    }))
+    expect(deleteSignupQueueEntriesForAccount).toHaveBeenCalledWith('1', 'a1')
+  })
+
+  it('checks the state the action sets, not just any negative state', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
+    const result = await call({ action: 'frozen' })
+    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('returns didAction:false when a 5xx left the account unchanged', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: false }, next: null })
+    const result = await call()
+    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('returns didAction:false when the follow-up lookup after a 5xx fails', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch).mockRejectedValueOnce(new Error('still down'))
+    const result = await call()
+    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('does not look the account up after a non-5xx failure', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('server exploded'))
+    await call()
+    expect(mastodonFetch).not.toHaveBeenCalled()
   })
 })
 

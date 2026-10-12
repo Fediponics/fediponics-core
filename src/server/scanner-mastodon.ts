@@ -47,7 +47,9 @@ export class MastodonHttpError extends Error {
   // here that's worth recovering rather than just erroring.
   body: string
   constructor(method: string, path: string, status: number, body = '') {
-    super(`Mastodon ${method} ${path} → ${status}${body ? `: ${body}` : ''}`)
+    // An HTML error page says nothing useful — keep it on .body only.
+    const detail = /^\s*<(!doctype|html)/i.test(body) ? 'HTML error page' : body
+    super(`Mastodon ${method} ${path} → ${status}${detail ? `: ${detail}` : ''}`)
     this.name = 'MastodonHttpError'
     this.status = status
     this.method = method
@@ -96,6 +98,12 @@ export function isDuplicateEmailError(err: unknown): boolean {
 // or anything a retry fixes.
 export function isRecordNotFoundError(err: unknown): boolean {
   return err instanceof MastodonHttpError && err.status === 404 && err.body.includes('Record not found')
+}
+
+// A 5xx on a mutation is ambiguous: Mastodon may have committed the change
+// and then failed on a later step (e.g. enqueueing the notification).
+export function isServerError(err: unknown): boolean {
+  return err instanceof MastodonHttpError && err.status >= 500
 }
 
 // Best-effort rate-limit capture from an arbitrary fetch Response. Tolerant of
