@@ -533,29 +533,64 @@ describe('applyAccountAction', () => {
   })
 
   it('checks the state the action sets, not just any negative state', async () => {
-    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
-    vi.mocked(isServerError).mockReturnValueOnce(true)
-    vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch)
+      .mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
+      .mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
     const result = await call({ action: 'frozen' })
     expect(result).toEqual({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
-  it('returns didAction:false when a 5xx left the account unchanged', async () => {
-    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+  it('retries once when a 5xx left the account unchanged, and records the retry', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockResolvedValueOnce({})
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: false }, next: null })
     const result = await call()
+    expect(result).toEqual({ didAction: true, scopeError: false })
+    expect(mastodonRequest).toHaveBeenCalledTimes(2)
+    expect(recordScannerAction).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives up after one retry when the account is still unchanged', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch)
+      .mockResolvedValueOnce({ data: { silenced: false }, next: null })
+      .mockResolvedValueOnce({ data: { silenced: false }, next: null })
+    const result = await call()
     expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(mastodonRequest).toHaveBeenCalledTimes(2)
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
-  it('returns didAction:false when the follow-up lookup after a 5xx fails', async () => {
+  it('records the action when the retry returns a 5xx but was applied', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch)
+      .mockResolvedValueOnce({ data: { silenced: false }, next: null })
+      .mockResolvedValueOnce({ data: { silenced: true }, next: null })
+    const result = await call()
+    expect(result).toEqual({ didAction: true, scopeError: false })
+    expect(recordScannerAction).toHaveBeenCalledTimes(1)
+  })
+
+  it('rethrows a RateLimitError from the retry', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new RateLimitError('reset'))
+    vi.mocked(isServerError).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: false }, next: null })
+    await expect(call()).rejects.toBeInstanceOf(RateLimitError)
+    expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('does not retry when the follow-up lookup after a 5xx fails', async () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockRejectedValueOnce(new Error('still down'))
     const result = await call()
     expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(mastodonRequest).toHaveBeenCalledTimes(1)
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
