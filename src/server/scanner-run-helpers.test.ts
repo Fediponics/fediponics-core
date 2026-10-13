@@ -427,9 +427,10 @@ describe('applyAccountAction', () => {
   const call = (overrides: {
     action?: Parameters<typeof applyAccountAction>[4]
     trigger?: Parameters<typeof applyAccountAction>[13]
+    instanceId?: string
   } = {}) =>
     applyAccountAction(
-      '1', 'https://test.social', 'token', actionAccount,
+      overrides.instanceId ?? '1', 'https://test.social', 'token', actionAccount,
       overrides.action ?? 'silenced', 60, 65, ['reason'], [], accountStatus, cfg(), null, null,
       overrides.trigger,
     )
@@ -533,65 +534,74 @@ describe('applyAccountAction', () => {
   })
 
   it('checks the state the action sets, not just any negative state', async () => {
-    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new Error('500'))
-    vi.mocked(isServerError).mockReturnValueOnce(true).mockReturnValueOnce(true)
-    vi.mocked(mastodonFetch)
-      .mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
-      .mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
     const result = await call({ action: 'frozen' })
     expect(result).toEqual({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
-  it('retries once when a 5xx left the account unchanged, and records the retry', async () => {
-    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockResolvedValueOnce({})
+  it('returns didAction:false when a 5xx left the account unchanged', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: false }, next: null })
-    const result = await call()
-    expect(result).toEqual({ didAction: true, scopeError: false })
-    expect(mastodonRequest).toHaveBeenCalledTimes(2)
-    expect(recordScannerAction).toHaveBeenCalledTimes(1)
-  })
-
-  it('gives up after one retry when the account is still unchanged', async () => {
-    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new Error('500'))
-    vi.mocked(isServerError).mockReturnValueOnce(true).mockReturnValueOnce(true)
-    vi.mocked(mastodonFetch)
-      .mockResolvedValueOnce({ data: { silenced: false }, next: null })
-      .mockResolvedValueOnce({ data: { silenced: false }, next: null })
     const result = await call()
     expect(result).toEqual({ didAction: false, scopeError: false })
-    expect(mastodonRequest).toHaveBeenCalledTimes(2)
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
-  it('records the action when the retry returns a 5xx but was applied', async () => {
-    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new Error('500'))
-    vi.mocked(isServerError).mockReturnValueOnce(true).mockReturnValueOnce(true)
-    vi.mocked(mastodonFetch)
-      .mockResolvedValueOnce({ data: { silenced: false }, next: null })
-      .mockResolvedValueOnce({ data: { silenced: true }, next: null })
-    const result = await call()
-    expect(result).toEqual({ didAction: true, scopeError: false })
-    expect(recordScannerAction).toHaveBeenCalledTimes(1)
-  })
-
-  it('rethrows a RateLimitError from the retry', async () => {
-    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500')).mockRejectedValueOnce(new RateLimitError('reset'))
-    vi.mocked(isServerError).mockReturnValueOnce(true)
-    vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: false }, next: null })
-    await expect(call()).rejects.toBeInstanceOf(RateLimitError)
-    expect(recordScannerAction).not.toHaveBeenCalled()
-  })
-
-  it('does not retry when the follow-up lookup after a 5xx fails', async () => {
+  it('returns didAction:false when the follow-up lookup after a 5xx fails', async () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockRejectedValueOnce(new Error('still down'))
     const result = await call()
     expect(result).toEqual({ didAction: false, scopeError: false })
-    expect(mastodonRequest).toHaveBeenCalledTimes(1)
     expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('rethrows a RateLimitError from the follow-up lookup after a 5xx', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+    vi.mocked(isServerError).mockReturnValueOnce(true)
+    vi.mocked(mastodonFetch).mockRejectedValueOnce(new RateLimitError('reset'))
+    await expect(call()).rejects.toBeInstanceOf(RateLimitError)
+    expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('sends action requests for one instance one at a time', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    vi.mocked(mastodonRequest).mockImplementation(async () => {
+      maxInFlight = Math.max(maxInFlight, ++inFlight)
+      await new Promise(r => setTimeout(r, 5))
+      inFlight--
+      return {}
+    })
+    const results = await Promise.all([call(), call(), call()])
+    vi.mocked(mastodonRequest).mockReset()
+    expect(maxInFlight).toBe(1)
+    expect(results).toEqual(Array(3).fill({ didAction: true, scopeError: false }))
+  })
+
+  it('does not hold up another instance', async () => {
+    let release = () => {}
+    vi.mocked(mastodonRequest)
+      .mockImplementationOnce(() => new Promise(r => { release = () => r({}) }))
+      .mockResolvedValueOnce({})
+    const blocked = call()
+    const other = await call({ instanceId: '2' })
+    expect(other).toEqual({ didAction: true, scopeError: false })
+    release()
+    await blocked
+  })
+
+  it('still sends the next action after one fails', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({})
+    const results = await Promise.all([call(), call()])
+    expect(results).toEqual([
+      { didAction: false, scopeError: false },
+      { didAction: true, scopeError: false },
+    ])
   })
 
   it('does not look the account up after a non-5xx failure', async () => {

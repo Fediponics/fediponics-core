@@ -238,22 +238,37 @@ const ACTION_STATUS_FIELD = {
 } as const satisfies Record<Exclude<Action, 'none'>, keyof AccountStatus>
 
 // Whether the account is now in the state `action` sets, having not been
-// before. Null when that can't be told, so the original error is reported.
+// before. A lookup failure other than a rate limit counts as "no" so the
+// original error is reported.
 async function actionLanded(
   instance_url: string,
   access_token: string,
   accountId: string,
   action: Exclude<Action, 'none'>,
   before: AccountStatus,
-): Promise<boolean | null> {
+): Promise<boolean> {
   const field = ACTION_STATUS_FIELD[action]
-  if (before[field]) return null
+  if (before[field]) return false
   try {
     const { data } = await mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${accountId}`)
     return (data as Partial<AccountStatus>)[field] === true
-  } catch {
-    return null
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err
+    return false
   }
+}
+
+// Mastodon rolls back concurrent suspends of accounts sharing an email, so
+// action requests go one at a time per instance.
+const actionQueues = new Map<string, Promise<void>>()
+function runActionSerially<T>(instanceId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (actionQueues.get(instanceId) ?? Promise.resolve()).then(fn)
+  const tail = run.then(() => {}, () => {})
+  actionQueues.set(instanceId, tail)
+  void tail.then(() => {
+    if (actionQueues.get(instanceId) === tail) actionQueues.delete(instanceId)
+  })
+  return run
 }
 
 export async function applyAccountAction(
@@ -299,64 +314,52 @@ export async function applyAccountAction(
       emailReputation,
     })
   }
-  const attempt = async (canRetry: boolean): Promise<{ didAction: boolean; scopeError: boolean }> => {
-    try {
-      await mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text })
-      await recordApplied()
-      return { didAction: true, scopeError: false }
-    } catch (err) {
-      if (err instanceof RateLimitError) throw err
-      if (err instanceof Error && err.name === 'TimeoutError') {
-        console.warn(`[scanner:${instanceId}] Mastodon action POST timed out for ${account.username}`)
-        return { didAction: false, scopeError: false }
-      }
-      // A 403 "outside authorized scopes" means the token lacks admin:write
-      // — token-wide, not per-account, so don't spam Sentry; the caller
-      // surfaces one warning.
-      if (isOutsideScopesError(err)) {
-        console.warn(`[scanner:${instanceId}] Account action skipped — token lacks admin:write scope`)
-        return { didAction: false, scopeError: true }
-      }
-      // A pre-existing duplicate email on the instance, not a bug on our end
-      // or anything a retry fixes — skip it without Sentry noise.
-      if (isDuplicateEmailError(err)) {
-        console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — instance reports a duplicate email on this account`)
-        return { didAction: false, scopeError: false }
-      }
-      // The account is already gone by the time we act on it — actioned or
-      // deleted directly on the instance in the window since our lookup.
-      // Not a bug on our end or anything a retry fixes.
-      if (isRecordNotFoundError(err)) {
-        console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — account no longer exists on the instance`)
-        return { didAction: false, scopeError: false }
-      }
-      // Mastodon commits the action before its follow-up jobs, so a 5xx can
-      // still mean it landed — check, or the next scan credits it to a moderator.
-      if (isServerError(err)) {
-        const landed = await actionLanded(instance_url, access_token, account.id, action, accountStatus)
-        if (landed) {
-          console.warn(`[scanner:${instanceId}] Mastodon returned an error actioning ${account.username}, but the ${type} was applied — recording it`)
-          await recordApplied()
-          return { didAction: true, scopeError: false }
-        }
-        // Rolled back, e.g. concurrent suspends of accounts sharing an email
-        // collide inside Mastodon — a second attempt goes through.
-        if (landed === false && canRetry) {
-          console.warn(`[scanner:${instanceId}] Mastodon returned an error actioning ${account.username} and the ${type} was not applied — retrying once`)
-          return attempt(false)
-        }
-      }
-      console.error(`[scanner:${instanceId}] Failed to action account ${account.username}:`, err)
-      Sentry.withScope(scope => {
-        scope.setTag('instanceId', String(instanceId))
-        scope.setTag('accountId', account.id)
-        scope.setTag('action', type)
-        Sentry.captureException(err)
-      })
+  try {
+    await runActionSerially(instanceId, () => mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text }))
+    await recordApplied()
+    return { didAction: true, scopeError: false }
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      console.warn(`[scanner:${instanceId}] Mastodon action POST timed out for ${account.username}`)
       return { didAction: false, scopeError: false }
     }
+    // A 403 "outside authorized scopes" means the token lacks admin:write
+    // — token-wide, not per-account, so don't spam Sentry; the caller
+    // surfaces one warning.
+    if (isOutsideScopesError(err)) {
+      console.warn(`[scanner:${instanceId}] Account action skipped — token lacks admin:write scope`)
+      return { didAction: false, scopeError: true }
+    }
+    // A pre-existing duplicate email on the instance, not a bug on our end
+    // or anything a retry fixes — skip it without Sentry noise.
+    if (isDuplicateEmailError(err)) {
+      console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — instance reports a duplicate email on this account`)
+      return { didAction: false, scopeError: false }
+    }
+    // The account is already gone by the time we act on it — actioned or
+    // deleted directly on the instance in the window since our lookup.
+    // Not a bug on our end or anything a retry fixes.
+    if (isRecordNotFoundError(err)) {
+      console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — account no longer exists on the instance`)
+      return { didAction: false, scopeError: false }
+    }
+    // Mastodon commits the action before its follow-up jobs, so a 5xx can
+    // still mean it landed — check, or the next scan credits it to a moderator.
+    if (isServerError(err) && await actionLanded(instance_url, access_token, account.id, action, accountStatus)) {
+      console.warn(`[scanner:${instanceId}] Mastodon returned an error actioning ${account.username}, but the ${type} was applied — recording it`)
+      await recordApplied()
+      return { didAction: true, scopeError: false }
+    }
+    console.error(`[scanner:${instanceId}] Failed to action account ${account.username}:`, err)
+    Sentry.withScope(scope => {
+      scope.setTag('instanceId', String(instanceId))
+      scope.setTag('accountId', account.id)
+      scope.setTag('action', type)
+      Sentry.captureException(err)
+    })
+    return { didAction: false, scopeError: false }
   }
-  return attempt(true)
 }
 
 // Resolves inviter IDs currently negatively actioned: DB records first
