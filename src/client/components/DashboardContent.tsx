@@ -25,6 +25,8 @@ import CacheAdminTab from './CacheAdminTab.tsx'
 import OverviewTab from './OverviewTab.tsx'
 import OverviewBillboard from 'saas_else_core/components/OverviewBillboard'
 import BillingBanner from 'saas_else_core/components/BillingBanner'
+import TermsNoticeBanner from 'saas_else_core/components/TermsNoticeBanner'
+import DashboardFooter from 'saas_else_core/components/DashboardFooter'
 import DashboardNotices from 'saas_else_core/components/DashboardNotices'
 import { renderAppTab } from 'saas_else_core/lib/appTabs'
 
@@ -122,6 +124,7 @@ export default function DashboardContent({
           { activeTab, detailSegment, thirdSegment, auth }
         )}
       </InstanceChrome>
+      <DashboardFooter />
     </main>
   )
 }
