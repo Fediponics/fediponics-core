@@ -59,6 +59,19 @@ describe('reversals outside the scan window', () => {
     expect(env.actions('2')).toEqual(['suspended'])
   })
 
+  it('retracts by the account\'s state even when a moderator logged other actions since', async () => {
+    await env.act('3', 'silenced')
+    const { recordScannerAction } = await import('./db/index.js')
+    const instanceId = (await import('./db/index.js')).default.prepare('SELECT id FROM instances').get() as { id: string }
+    for (const action of ['suspended', 'unsuspended'] as const) {
+      await recordScannerAction({ instanceId: instanceId.id, accountId: '3', action, source: 'admin', username: 'u3', score: null, notify: false })
+    }
+    await env.run([account('3')])
+    expect(env.recordReversed).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['3'] }))
+    // No reversal row: the moderator's own entries are the latest.
+    expect(env.actions('3')).toEqual(['silenced', 'suspended', 'unsuspended'])
+  })
+
   it('leaves accounts the scan itself handles, and ones it did not fetch, alone', async () => {
     await env.act('1', 'suspended')
     await env.act('2', 'suspended')

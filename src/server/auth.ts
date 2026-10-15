@@ -805,7 +805,10 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (isAppAdminOrOwner(appUserId)) return 'allowed'
     if (!multiTenant) return 'forbidden'
     const storedAnswer = token.is_instance_admin === 1 ? 'allowed' : 'forbidden'
-    if (token.access_token === null) return storedAnswer
+    // Unreadable, or erased after a lapse: nothing to check with, so the role
+    // recorded at sign-in decides. Signing in again may be impossible if the
+    // server has shut down, and deleting must still be possible.
+    if (!token.access_token) return storedAnswer
     const live = await checkAdministratorPermission(token.instance_url, token.access_token)
     if (live === 'token_rejected') return 'sign_in_again'
     if (live === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'

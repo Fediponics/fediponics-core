@@ -107,6 +107,23 @@ describe('Delete instance as a Mastodon administrator (multi-tenant)', () => {
     expect(instanceExists(env, linked.instanceId)).toBe(false)
   })
 
+  it('uses the sign-in answer, without calling Mastodon, for a linked instance whose token was erased after a lapse', async () => {
+    const current = await env.seedSession()
+    const admin = await env.seedSession({ instanceUrl: 'https://linked.social', appUserId: current.appUserId })
+    const moderator = await env.seedSession({ instanceUrl: 'https://modded.social', appUserId: current.appUserId })
+    const { clearStoredCredential } = await import('./db/index.js')
+    clearStoredCredential(admin.tokenId)
+    clearStoredCredential(moderator.tokenId)
+    env.db.prepare('UPDATE tokens SET is_instance_admin = 1 WHERE id = ?').run(admin.tokenId)
+    env.db.prepare('UPDATE tokens SET is_instance_admin = 0 WHERE id = ?').run(moderator.tokenId)
+
+    expect((await del(env, current.cookie, `/auth/credentials/instance/${moderator.tokenId}`)).status).toBe(403)
+    expect((await del(env, current.cookie, `/auth/credentials/instance/${admin.tokenId}`)).status).toBe(200)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+    expect(instanceExists(env, admin.instanceId)).toBe(false)
+    expect(instanceExists(env, moderator.instanceId)).toBe(true)
+  })
+
   it('checks the role held on the linked instance being deleted, not the current one', async () => {
     const current = await env.seedSession()
     const linked = await env.seedSession({ instanceUrl: 'https://linked.social', appUserId: current.appUserId })

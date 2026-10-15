@@ -22,6 +22,7 @@ import type { AnyPatch, ConfigPatch } from './scanner-config-patch.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
 import { reportSettingDiff } from './setting-change-hooks.js'
+import { isDryRunScanRequest } from './scanner-dry-run.js'
 import statsRouter from './scanner-stats-routes.js'
 import keysRouter from './scanner-keys-routes.js'
 
@@ -341,7 +342,7 @@ router.post('/clear-alerts', (req: Request, res: Response) => {
 // POST /api/scanner/run — Mastodon admin/moderator only (per-instance)
 const SCAN_RUN_DEBOUNCE_MS = parseInt(process.env.SCAN_RUN_DEBOUNCE_MS || '5000', 10)
 router.post('/run', async (req: Request, res: Response) => {
-  const dryRun = req.query.dry_run === 'true' || req.body?.dry_run === true
+  const dryRun = isDryRunScanRequest(req.query, req.body)
   const instanceId = req.session!.instance.id
   const { isScanning, lastRunAt } = getScannerState(instanceId)
   if (isScanning) {
