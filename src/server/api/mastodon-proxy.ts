@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express'
 import type { ActiveSession } from '../db/index.js'
 import { recordScannerAction } from '../db/index.js'
-import { isCleared, liftedScannerActions } from '../scanner-reversals.js'
+import { isCleared } from '../scanner-reversals.js'
 import { getScannerScoringHook } from '../scanner-hooks.js'
 import { assertAllowedMastodonMutation, ForbiddenMastodonActionError } from '../mastodon-guards.js'
 import { tokenHasScope } from '../../shared/scope.js'
@@ -361,24 +361,13 @@ router.post(
   })
 )
 
-// Whether the scanner's action on the account no longer stands and the
-// account is clear, judged from the account as Mastodon returned it after the
-// change (see scanner-reversals.ts). Never fails the request: Mastodon has
-// already made the change.
-async function undoesScannerAction(session: ActiveSession, accountId: string, account: unknown): Promise<boolean> {
-  try {
-    const raw = (account ?? {}) as { suspended?: boolean; silenced?: boolean; disabled?: boolean }
-    const state = { suspended: raw.suspended === true, silenced: raw.silenced === true, disabled: raw.disabled === true }
-    if (!isCleared(state)) return false
-    return (await liftedScannerActions(session.instance.id, new Map([[accountId, state]]))).has(accountId)
-  } catch (err) {
-    console.error(`[mastodon-proxy] could not check the scanner's action on ${accountId}:`, err)
-    return false
-  }
-}
-
-// Lets the scoring hook retract what it stored when the account was actioned.
-async function notifyReversed(session: ActiveSession, accountId: string): Promise<void> {
+// Lets the scoring hook retract what it stored when the account was actioned,
+// once the account Mastodon returned is clear (see scanner-reversals.ts): an
+// account still suspended or silenced by anyone stays known bad. The hook
+// holds nothing for an account the scanner never actioned.
+async function notifyReversed(session: ActiveSession, accountId: string, account: unknown): Promise<void> {
+  const state = (account ?? {}) as { suspended?: boolean; silenced?: boolean; disabled?: boolean }
+  if (!isCleared({ suspended: state.suspended === true, silenced: state.silenced === true, disabled: state.disabled === true })) return
   await getScannerScoringHook()?.recordReversed?.({
     instanceId: session.instance.id, instanceUrl: session.instance.instance_url, accountIds: [accountId],
   })
@@ -391,7 +380,6 @@ router.post(
     const accountId = safeId(req.params.id)
     const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsuspend`, {})
-    const retract = await undoesScannerAction(session, accountId, result)
     await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
@@ -401,7 +389,7 @@ router.post(
       score: null,
       actorUsername: session.token.username,
     })
-    if (retract) await notifyReversed(session, accountId)
+    await notifyReversed(session, accountId, result)
     return result
   })
 )
@@ -413,7 +401,6 @@ router.post(
     const accountId = safeId(req.params.id)
     const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsilence`, {})
-    const retract = await undoesScannerAction(session, accountId, result)
     await recordScannerAction({
       instanceId: session.instance.id,
       accountId,
@@ -423,7 +410,7 @@ router.post(
       score: null,
       actorUsername: session.token.username,
     })
-    if (retract) await notifyReversed(session, accountId)
+    await notifyReversed(session, accountId, result)
     return result
   })
 )

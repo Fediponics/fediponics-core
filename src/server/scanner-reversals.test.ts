@@ -15,7 +15,7 @@ async function load() {
   const db = (await import('./db/index.js')).default
   const { recordScannerAction } = await import('./db/index.js')
   const { setScannerScoringHook } = await import('./scanner-hooks.js')
-  const { retractListedReversals } = await import('./scanner-reversals.js')
+  const { retractReversals } = await import('./scanner-reversals.js')
   const held: string[] = []
   const recordReversed = vi.fn(async () => {})
   setScannerScoringHook({
@@ -26,8 +26,8 @@ async function load() {
     held.push(accountId)
     return recordScannerAction({ instanceId, accountId, action, username: `u${accountId}`, score: 90, notify: false })
   }
-  const run = (listed: { id: string }[] = [], scanned: string[] = []) =>
-    retractListedReversals(instanceId, 'https://a.social', listed as never, new Set(scanned))
+  const run = (listed: { id: string }[] = []) =>
+    retractReversals(instanceId, 'https://a.social', listed as never)
   const actions = (accountId: string) =>
     (db.prepare('SELECT action FROM scanner_actions WHERE account_id = ? ORDER BY id').all(accountId) as { action: string }[]).map(r => r.action)
   return { act, run, actions, recordReversed, setScannerScoringHook }
@@ -72,11 +72,18 @@ describe('reversals outside the scan window', () => {
     expect(env.actions('3')).toEqual(['silenced', 'suspended', 'unsuspended'])
   })
 
-  it('leaves accounts the scan itself handles, and ones it did not fetch, alone', async () => {
+  it('leaves accounts the scan did not fetch alone', async () => {
     await env.act('1', 'suspended')
-    await env.act('2', 'suspended')
-    await env.run([account('1')], ['1'])
+    await env.run([account('2')])
     expect(mastodonFetch).not.toHaveBeenCalled()
     expect(env.recordReversed).not.toHaveBeenCalled()
+  })
+
+  it('keeps what it holds for an account still suspended by a moderator', async () => {
+    await env.act('4', 'silenced')
+    await env.run([account('4', { suspended: true })])
+    expect(env.recordReversed).not.toHaveBeenCalled()
+    // The scanner's own silence is gone, so the reversal is still logged.
+    expect(env.actions('4')).toEqual(['silenced', 'unsilenced'])
   })
 })

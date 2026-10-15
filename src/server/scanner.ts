@@ -11,7 +11,7 @@ import type { ScannerConfig } from './db/scanner-config.js'
 import type { ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
 import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
-import { isCleared, wasReversed, retractListedReversals } from './scanner-reversals.js'
+import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { instanceFetch } from './ssrf.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
@@ -264,8 +264,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     })) ?? null
 
     const pendingUpserts: UpsertAccountScanResultOptions[] = []
-    const reversedAccountIds: string[] = []
-    const clearedAccountIds: string[] = []
     const scanResults = await mapWithConcurrency(toScan, SCAN_CONCURRENCY, async (account) => {
       const {
         raw_score: baseRawScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
@@ -281,7 +279,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       const prevAction = prevActionsByAccountId.get(account.id)
       if (prevAction) {
         if (wasReversed(prevAction, account)) {
-          if (!dryRun && isCleared(account)) clearedAccountIds.push(account.id)
           if (action !== 'none') {
             reasons.push('Action skipped — account was manually reinstated by an admin')
             action = 'none'
@@ -294,7 +291,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
             )
             // Once per reversal: the record written here is what stops a repeat.
             if (reversalAction) {
-              reversedAccountIds.push(account.id)
               await recordScannerAction({
                 instanceId, accountId: account.id, action: reversalAction,
                 source: 'admin', username: account.username, score: null,
@@ -398,19 +394,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
           instanceId, instanceUrl: instance_url, accounts: actionedAccounts,
         })
       }
-      // Retracted by the account's state, not only when a reversal row was
-      // written: a moderator's entries in between would otherwise stop it.
-      // Where the hook can say what it holds, only those are retracted.
-      const hook = getScannerScoringHook()
-      const toRetract = hook?.heldAccountIds && clearedAccountIds.length
-        ? await hook.heldAccountIds({ instanceId, instanceUrl: instance_url, among: clearedAccountIds })
-        : reversedAccountIds.filter(id => clearedAccountIds.includes(id))
-      if (toRetract.length) {
-        await hook?.recordReversed?.({
-          instanceId, instanceUrl: instance_url, accountIds: toRetract,
-        })
-      }
-      await retractListedReversals(instanceId, instance_url, accounts, new Set(toScanIds))
+      await retractReversals(instanceId, instance_url, accounts)
     }
 
     let actioned = 0, silenced = 0, frozen = 0, suspended = 0

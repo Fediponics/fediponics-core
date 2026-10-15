@@ -398,22 +398,6 @@ describe('unsuspend/unsilence — retracting what the scanner stored', () => {
     expect(recordReversed).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['r-cleared'] }))
   })
 
-  it('still reports success when the check against the scanner record fails', async () => {
-    mockSuccessResponse({ id: 'r-db-error', username: 'bot' })
-    const db = await import('../db/index.js')
-    const spy = vi.spyOn(db, 'getLatestScannerActionsByAccount').mockRejectedValueOnce(new Error('database is locked'))
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const res = await post('r-db-error', 'unsuspend')
-    expect(res.status).toBe(200)
-    expect(spy).toHaveBeenCalled()
-    spy.mockRestore()
-  })
-
-  it('leaves it alone for an account the scanner never actioned', async () => {
-    mockSuccessResponse({ id: 'r-manual', username: 'person' })
-    await post('r-manual', 'unsuspend')
-    expect(recordReversed).not.toHaveBeenCalled()
-  })
 })
 
 describe('recorded username comes from Mastodon, not the request body', () => {

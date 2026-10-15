@@ -214,9 +214,14 @@ describe('scan results commit', () => {
 
   it('handles an unfrozen account once: one log entry, one reversal notice, however many scans follow', async () => {
     const { db, instanceId, runScan } = await setup()
-    const recordReversed = vi.fn().mockResolvedValue(undefined)
+    // Like the real hook: holds the account until it is retracted.
+    const held = new Set([oneAccount.id])
+    const recordReversed = vi.fn(async ({ accountIds }: { accountIds: string[] }) => { accountIds.forEach(id => held.delete(id)) })
     const { setScannerScoringHook } = await import('./scanner-hooks.js')
-    setScannerScoringHook({ scoreBatch: async () => new Map(), recordActioned: async () => {}, recordReversed })
+    setScannerScoringHook({
+      scoreBatch: async () => new Map(), recordActioned: async () => {}, recordReversed,
+      heldAccountIds: async ({ among }) => among.filter(id => held.has(id)),
+    })
 
     // The scanner froze this account earlier; an admin has since unfrozen it in Mastodon.
     await db.recordScannerAction({
