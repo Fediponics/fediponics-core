@@ -11,14 +11,16 @@ export interface TokenDueForStaffReverify {
   stored_token: string
   username: string | null
   instance_url: string
+  app_user_id: string | null
+  instance_id: string
 }
 
 // Tokens with a live session, unverified since `verifiedBefore` and not backing
 // off; oldest first so a capped batch always progresses.
 export async function getTokensDueForStaffReverify(verifiedBefore: number, limit: number): Promise<TokenDueForStaffReverify[]> {
   const now = nowUnix()
-  const rows = await dbClient.all<{ id: string; access_token: string; username: string | null; instance_url: string }>(
-    `SELECT t.id, t.access_token, t.username, i.instance_url
+  const rows = await dbClient.all<Omit<TokenDueForStaffReverify, 'stored_token'>>(
+    `SELECT t.id, t.access_token, t.username, i.instance_url, t.app_user_id, t.instance_id
      FROM tokens t
      JOIN instances i ON i.id = t.instance_id
      WHERE (t.staff_verified_at IS NULL OR t.staff_verified_at < ?)

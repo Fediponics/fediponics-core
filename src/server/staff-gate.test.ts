@@ -32,54 +32,6 @@ function verifyCredentials(permissions: string, roleName = 'Role') {
   return new Response(JSON.stringify({ username: 'someone', display_name: 'someone', role: { name: roleName, permissions } }), { status: 200 })
 }
 
-describe('GET /auth/callback — first connection', () => {
-  const MODERATOR = '1308'
-  const ADMIN = '1'
-
-  async function firstSignIn(permissions: string, hooks: { firstConnectionNeedsAdmin?: boolean }, alreadyConnected = false) {
-    vi.resetModules()
-    const { initEncryption } = await import('./encryption.js')
-    initEncryption()
-    const { buildTestApp } = await import('./test-helpers.js')
-    const db = await import('./db/index.js')
-    const instanceId = db.newId()
-    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
-      .run(instanceId, 'https://new.social', 'cid', 'csec', 'read admin:read')
-    // Activation outlives sign-outs and token clean-up; a tokens row doesn't.
-    if (alreadyConnected) db.default.prepare('UPDATE instances SET activated_at = unixepoch() WHERE id = ?').run(instanceId)
-    instanceFetchSpy.mockReset().mockImplementation(async (url: string) => {
-      if (url.endsWith('/oauth/token')) {
-        return new Response(JSON.stringify({ access_token: 'new-token', token_type: 'Bearer', scope: 'read admin:read' }), { status: 200 })
-      }
-      if (url.endsWith('/verify_credentials')) return verifyCredentials(permissions)
-      return new Response('{}', { status: 200 })
-    })
-    const state = db.createPendingOauthState(instanceId, 'read admin:read', null)
-    return request(buildTestApp(hooks)).get(`/auth/callback?code=c&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
-  }
-
-  it('turns away a moderator who is first to connect an instance', async () => {
-    const res = await firstSignIn(MODERATOR, { firstConnectionNeedsAdmin: true })
-    expect(res.headers.location).toMatch(/error=admin_must_connect$/)
-    expect([res.headers['set-cookie'] ?? []].flat().join(';')).not.toMatch(/session=[^;]/)
-  })
-
-  it('lets an administrator connect it', async () => {
-    const res = await firstSignIn(ADMIN, { firstConnectionNeedsAdmin: true })
-    expect(res.headers.location).not.toMatch(/error=/)
-  })
-
-  it('lets a moderator in once someone has connected it', async () => {
-    const res = await firstSignIn(MODERATOR, { firstConnectionNeedsAdmin: true }, true)
-    expect(res.headers.location).not.toMatch(/error=/)
-  })
-
-  it('does not apply unless the host asks for it', async () => {
-    const res = await firstSignIn(MODERATOR, {})
-    expect(res.headers.location).not.toMatch(/error=admin_must_connect/)
-  })
-})
-
 describe('GET /auth/callback — staff gate', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })
@@ -101,6 +53,52 @@ describe('GET /auth/callback — staff gate', () => {
     const res = await signInWith('65536')
     expect(res.headers.location).toMatch(/error=not_staff/)
     expect([res.headers['set-cookie'] ?? []].flat().join(';')).not.toMatch(/session=[^;]/)
+  })
+
+  it('tells the host when someone who was staff here signs in without the role', async () => {
+    vi.resetModules()
+    const { initEncryption } = await import('./encryption.js')
+    initEncryption()
+    const { buildTestApp, seedSession } = await import('./test-helpers.js')
+    const db = await import('./db/index.js')
+    const onStaffRoleLost = vi.fn()
+    const app = buildTestApp({ onStaffRoleLost })
+    const { instanceId, tokenId, appUserId } = await seedSession()
+    db.default.prepare("UPDATE tokens SET username = 'someone' WHERE id = ?").run(tokenId)
+    instanceFetchSpy.mockImplementation(async (url: string) => {
+      if (url.endsWith('/oauth/token')) {
+        return new Response(JSON.stringify({ access_token: 'new-token', token_type: 'Bearer', scope: 'read admin:read' }), { status: 200 })
+      }
+      if (url.endsWith('/verify_credentials')) return verifyCredentials('65536')
+      return new Response('{}', { status: 200 })
+    })
+    const state = db.createPendingOauthState(instanceId, 'read admin:read', null)
+    const res = await request(app).get(`/auth/callback?code=c&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(res.headers.location).toMatch(/error=not_staff/)
+    expect(onStaffRoleLost).toHaveBeenCalledWith({ tokenId, appUserId, instanceId })
+  })
+
+  it('still sends someone to the not_staff page when the host fails to act on it', async () => {
+    vi.resetModules()
+    const { initEncryption } = await import('./encryption.js')
+    initEncryption()
+    const { buildTestApp, seedSession } = await import('./test-helpers.js')
+    const db = await import('./db/index.js')
+    const app = buildTestApp({ onStaffRoleLost: async () => { throw new Error('database is locked') } })
+    const { instanceId, tokenId } = await seedSession()
+    db.default.prepare("UPDATE tokens SET username = 'someone' WHERE id = ?").run(tokenId)
+    instanceFetchSpy.mockImplementation(async (url: string) => {
+      if (url.endsWith('/oauth/token')) {
+        return new Response(JSON.stringify({ access_token: 'new-token', token_type: 'Bearer', scope: 'read admin:read' }), { status: 200 })
+      }
+      if (url.endsWith('/verify_credentials')) return verifyCredentials('65536')
+      return new Response('{}', { status: 200 })
+    })
+    const state = db.createPendingOauthState(instanceId, 'read admin:read', null)
+    const res = await request(app).get(`/auth/callback?code=c&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/error=not_staff/)
   })
 
   it('signs in the default Moderator role, recorded as not an administrator', async () => {
@@ -218,6 +216,22 @@ describe('runStaffReverifyTick', () => {
     await env.reverify.runStaffReverifyTick()
 
     expect(liveSessions(tokenId)).toBe(0)
+  })
+
+  it('tells the host about a lost staff role, but not a refusal, which may be a firewall or a revoked token', async () => {
+    const onStaffRoleLost = vi.fn()
+    const demoted = await env.seedSession({ instanceUrl: 'https://demoted.social' })
+    const disabled = await env.seedSession({ instanceUrl: 'https://disabled.social' })
+    const revoked = await env.seedSession({ instanceUrl: 'https://revoked.social' })
+    instanceFetchSpy.mockImplementation(async (url: string) =>
+      url.startsWith('https://demoted.social') ? verifyCredentials('65536')
+        : new Response('{"error":"x"}', { status: url.startsWith('https://disabled.social') ? 403 : 401 }))
+
+    await env.reverify.runStaffReverifyTick(onStaffRoleLost)
+
+    expect(onStaffRoleLost.mock.calls).toEqual([[{ tokenId: demoted.tokenId, appUserId: demoted.appUserId, instanceId: demoted.instanceId }]])
+    // Both refused tokens are still signed out.
+    for (const t of [disabled, revoked]) expect(liveSessions(t.tokenId)).toBe(0)
   })
 
   it.each([429, 500, 503])('leaves the session alone on a transient %i and retries next tick', async (status) => {

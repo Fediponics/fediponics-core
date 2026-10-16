@@ -337,3 +337,59 @@ describe('deleteToken / downgradeToken clear all pinned-token tables at once', (
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
   })
 })
+
+describe('disconnectToken', () => {
+  async function setup() {
+    const db = await getDb()
+    const raw = db.default
+    const instanceId = db.newId()
+    raw.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+      .run(instanceId, 'https://disconnect.social', 'cid', 'csec')
+    const addUser = (role: string) => {
+      const appUserId = db.newId()
+      raw.prepare('INSERT INTO app_users (id) VALUES (?)').run(appUserId)
+      raw.prepare('INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?)').run(appUserId, role)
+      const tokenId = db.newId()
+      raw.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, app_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(tokenId, instanceId, 'tok', 'Bearer', 'admin:read admin:write', `u-${tokenId}`, appUserId)
+      return { appUserId, tokenId }
+    }
+    const credentials = () => raw.prepare('SELECT client_id FROM instances WHERE id = ?').get(instanceId) as { client_id: string }
+    const role = (appUserId: string) => raw.prepare('SELECT 1 FROM app_user_roles WHERE app_user_id = ?').get(appUserId)
+    return { db, raw, instanceId, addUser, credentials, role }
+  }
+
+  it('removes the token and its scanner pin, but keeps the instance registration while someone else is signed in', async () => {
+    const { db, raw, instanceId, addUser, credentials, role } = await setup()
+    const leaving = addUser('user')
+    addUser('user')
+    db.setScannerPreferredToken(instanceId, leaving.tokenId)
+
+    db.disconnectToken(leaving.tokenId)
+
+    expect(raw.prepare('SELECT 1 FROM tokens WHERE id = ?').get(leaving.tokenId)).toBeUndefined()
+    expect(db.getScannerPreferredTokenId(instanceId)).toBeNull()
+    expect(role(leaving.appUserId)).toBeUndefined()
+    expect(credentials().client_id).toBe('cid')
+  })
+
+  it('clears the instance registration once the last person is gone, and keeps a role the user holds through another token', async () => {
+    const { db, raw, addUser, credentials, role } = await setup()
+    const last = addUser('admin')
+    const otherInstance = db.newId()
+    raw.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+      .run(otherInstance, 'https://other.social', 'cid', 'csec')
+    raw.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, app_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(db.newId(), otherInstance, 'tok', 'Bearer', 'read', 'same-person', last.appUserId)
+
+    db.disconnectToken(last.tokenId)
+
+    expect(credentials().client_id).toBe('')
+    expect(role(last.appUserId)).toBeDefined()
+  })
+
+  it('does nothing for a token that is already gone', async () => {
+    const { db } = await setup()
+    expect(() => db.disconnectToken('missing')).not.toThrow()
+  })
+})

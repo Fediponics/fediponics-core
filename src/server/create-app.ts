@@ -94,7 +94,8 @@ export interface CoreAppHooks {
   // SaaS mode: allow any Mastodon instance to sign in. Omitted = locked
   // to process.env.INSTANCE_DOMAIN.
   multiTenant?: AuthHooks['multiTenant']
-  firstConnectionNeedsAdmin?: AuthHooks['firstConnectionNeedsAdmin']
+  actsForCustomer?: AuthHooks['actsForCustomer']
+  onStaffRoleLost?: AuthHooks['onStaffRoleLost']
   // Extra signup modes PUT /api/app/settings accepts (e.g. 'invite_only').
   extraSignupModes?: string[]
 }
@@ -407,7 +408,8 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     onInstanceDeleted: hooks.onInstanceDeleted,
     onNewInstanceLinked: hooks.onNewInstanceLinked,
     multiTenant: hooks.multiTenant,
-    firstConnectionNeedsAdmin: hooks.firstConnectionNeedsAdmin,
+    actsForCustomer: hooks.actsForCustomer,
+    onStaffRoleLost: hooks.onStaffRoleLost,
   }))
   for (const r of hooks.authRouters ?? []) app.use('/auth', r)
 
@@ -499,6 +501,8 @@ export interface StartServerOptions {
   resolveEncryptionKey?: () => Promise<void>
   // Extra clean-up for the daily retention sweep (see retention-sweep.ts).
   retentionTasks?: RetentionTask[]
+  // Must mirror createCoreApp's hook: the daily staff re-check calls it too.
+  onStaffRoleLost?: AuthHooks['onStaffRoleLost']
 }
 
 // Resolves the encryption key (via KMS in SaaS, or the raw env var already
@@ -559,7 +563,7 @@ export async function startServer(app: express.Express, options: StartServerOpti
       startScanner(instanceId, { jitterFirstRun: true })
     }
     startOnboardingTick()
-    startStaffReverifyTick()
+    startStaffReverifyTick(options.onStaffRoleLost)
     startRetentionSweep(options.retentionTasks)
     // Tells PM2 (wait_ready: true) the process is actually listening, so it
     // doesn't tear down the previous instance until this one is up.

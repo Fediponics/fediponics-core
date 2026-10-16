@@ -2,7 +2,7 @@ import db from './client.js'
 import { decrypt, encrypt, ENC_PREFIX } from '../encryption.js'
 import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
-import { SENSITIVE_INSTANCE_KEYS } from './instances.js'
+import { SENSITIVE_INSTANCE_KEYS, clearInstanceCredentials } from './instances.js'
 import { nowUnix } from './time.js'
 import { ensureScannerConfigRow } from './scanner-config.js'
 
@@ -189,6 +189,26 @@ export function deleteToken(tokenId: string): void {
     clearPreferredTokenReferences(tokenId)
     db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
     db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
+  })()
+}
+
+// Takes one linked instance off a user's account: the token and its
+// sessions, the user's role if it was their last token, and the instance's
+// OAuth registration if nobody else is signed in to it.
+export function disconnectToken(tokenId: string): void {
+  db.transaction(() => {
+    const target = db.prepare('SELECT app_user_id, instance_id FROM tokens WHERE id = ?').get(tokenId) as
+      { app_user_id: string | null; instance_id: string } | undefined
+    if (!target) return
+    clearPreferredTokenReferences(tokenId)
+    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+    db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
+    if (target.app_user_id) {
+      const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(target.app_user_id) as { cnt: number }).cnt
+      if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(target.app_user_id)
+    }
+    const instanceTokens = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE instance_id = ?').get(target.instance_id) as { cnt: number }).cnt
+    if (instanceTokens === 0) clearInstanceCredentials(target.instance_id)
   })()
 }
 

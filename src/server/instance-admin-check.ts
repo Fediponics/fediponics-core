@@ -1,4 +1,4 @@
-import { parseRolePermissions, hasAdministratorPermission } from './mastodon-roles.js'
+import { parseRolePermissions, hasAdministratorPermission, hasStaffPermissions } from './mastodon-roles.js'
 import { verifyCredentials } from './mastodon-verify-credentials.js'
 
 // 'token_rejected': Mastodon no longer accepts the token (revoked), so the
@@ -17,8 +17,17 @@ export async function checkAdministratorPermission(instanceUrl: string, accessTo
   return hasAdministratorPermission(parseRolePermissions(check.account)) ? 'admin' : 'not_admin'
 }
 
-// null = no evidence either way.
-export async function holdsAdministratorPermission(instanceUrl: string, accessToken: string): Promise<boolean | null> {
-  const check = await checkAdministratorPermission(instanceUrl, accessToken)
-  return check === 'unknown' ? null : check === 'admin'
+
+// Like checkAdministratorPermission, for any staff role (administrator or
+// moderator). 'not_staff' only when Mastodon names the account's role and it
+// has no staff permission. Every refusal (revoked token, disabled login, or a
+// firewall answering 403) is 'token_rejected', which signing in again settles,
+// so a transient 403 can never be mistaken for a lost role.
+export type StaffCheck = 'staff' | 'not_staff' | 'token_rejected' | 'unknown'
+
+export async function checkStaffRole(instanceUrl: string, accessToken: string): Promise<StaffCheck> {
+  const check = await verifyCredentials(instanceUrl, accessToken)
+  if (check.result === 'unknown') return 'unknown'
+  if (check.result === 'rejected') return 'token_rejected'
+  return hasStaffPermissions(parseRolePermissions(check.account)) ? 'staff' : 'not_staff'
 }

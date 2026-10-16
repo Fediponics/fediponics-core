@@ -17,13 +17,13 @@ function mastodonRole(permissions: string) {
     new Response(JSON.stringify({ username: 'admin', role: { name: 'Role', permissions } }), { status: 200 }))
 }
 
-async function loadApp(multiTenant: boolean) {
+async function loadApp(multiTenant: boolean, hooks: Parameters<typeof import('./test-helpers.js')['buildTestApp']>[0] = {}) {
   vi.resetModules()
   const { initEncryption } = await import('./encryption.js')
   initEncryption()
   const { buildTestApp, seedSession } = await import('./test-helpers.js')
   const db = (await import('./db/index.js')).default
-  return { app: buildTestApp({ multiTenant }), db, seedSession }
+  return { app: buildTestApp({ multiTenant, ...hooks }), db, seedSession }
 }
 
 type Env = Awaited<ReturnType<typeof loadApp>>
@@ -159,5 +159,59 @@ describe('Delete instance as a Mastodon administrator (single-instance)', () => 
     expect((await del(env, cookie)).status).toBe(403)
     expect(instanceFetchSpy).not.toHaveBeenCalled()
     expect(instanceExists(env, instanceId)).toBe(true)
+  })
+})
+
+describe('Delete instance when the host decides who acts for the customer (actsForCustomer)', () => {
+  let env: Env
+  // Who the host says may act; the Mastodon role no longer matters beyond being staff.
+  const mayAct = new Set<string>()
+  const lost = vi.fn()
+  beforeEach(async () => {
+    instanceFetchSpy.mockReset()
+    mayAct.clear()
+    lost.mockReset()
+    env = await loadApp(true, {
+      actsForCustomer: (_instanceId, appUserId) => appUserId != null && mayAct.has(appUserId),
+      onStaffRoleLost: lost,
+    })
+  })
+
+  it('lets a moderator the host allows delete the instance', async () => {
+    mastodonRole('1308')
+    const { cookie, instanceId, appUserId } = await env.seedSession()
+    mayAct.add(appUserId)
+    expect((await del(env, cookie)).status).toBe(200)
+    expect(instanceExists(env, instanceId)).toBe(false)
+  })
+
+  it('refuses an administrator the host does not allow, and says what to do', async () => {
+    mastodonRole('1')
+    const { cookie, instanceId } = await env.seedSession()
+    const res = await del(env, cookie)
+    expect(res.status).toBe(403)
+    expect(res.body.code).toBe('authority_required')
+    expect(instanceExists(env, instanceId)).toBe(true)
+  })
+
+  it('falls back to the role recorded at the last check when Mastodon has been unreachable for long', async () => {
+    instanceFetchSpy.mockRejectedValue(new Error('unreachable'))
+    const known = await env.seedSession()
+    env.db.prepare("UPDATE tokens SET role = 'Moderator', staff_check_failures = 5 WHERE id = ?").run(known.tokenId)
+    const unknown = await env.seedSession({ instanceUrl: 'https://unknown.social' })
+    env.db.prepare('UPDATE tokens SET role = NULL, staff_check_failures = 5 WHERE id = ?').run(unknown.tokenId)
+    mayAct.add(known.appUserId).add(unknown.appUserId)
+
+    expect((await del(env, unknown.cookie)).status).toBe(403)
+    expect((await del(env, known.cookie)).status).toBe(200)
+  })
+
+  it('refuses someone Mastodon no longer lists as staff, and reports it to the host', async () => {
+    mastodonRole('65536')
+    const { cookie, instanceId, appUserId, tokenId } = await env.seedSession()
+    mayAct.add(appUserId)
+    expect((await del(env, cookie)).status).toBe(403)
+    expect(instanceExists(env, instanceId)).toBe(true)
+    expect(lost).toHaveBeenCalledWith({ tokenId, appUserId, instanceId })
   })
 })
