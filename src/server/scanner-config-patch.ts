@@ -45,9 +45,9 @@ export function isValidSignalConfig(val: unknown): boolean {
   )
 }
 
-// hashEmail and useBlacklist decide what is sent to Stop Forum Spam, so a
-// missing or non-boolean value keeps the stored choice rather than falling
-// back to a default.
+// hashEmail decides what is sent to Stop Forum Spam and useBlacklist how its
+// answer scores, so a missing or non-boolean value keeps the stored choice
+// rather than falling back to a default.
 export function keepStoredStopForumSpamOptions(next: EmailSignalsConfig, stored: EmailSignalsConfig): EmailSignalsConfig {
   const sfs = next.stopForumSpam as Partial<EmailSignalsConfig['stopForumSpam']> | undefined
   if (!sfs) return { ...next, stopForumSpam: stored.stopForumSpam }

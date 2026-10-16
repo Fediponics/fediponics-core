@@ -65,6 +65,9 @@ describe('GET /auth/callback — staff gate', () => {
     const app = buildTestApp({ onStaffRoleLost })
     const { instanceId, tokenId, appUserId } = await seedSession()
     db.default.prepare("UPDATE tokens SET username = 'someone' WHERE id = ?").run(tokenId)
+    // An older row for the same person, its username in a different case.
+    const older = await seedSession({ instanceUrl: 'https://seed.social' })
+    db.default.prepare("UPDATE tokens SET username = 'Someone', instance_id = ? WHERE id = ?").run(instanceId, older.tokenId)
     instanceFetchSpy.mockImplementation(async (url: string) => {
       if (url.endsWith('/oauth/token')) {
         return new Response(JSON.stringify({ access_token: 'new-token', token_type: 'Bearer', scope: 'read admin:read' }), { status: 200 })
@@ -77,6 +80,7 @@ describe('GET /auth/callback — staff gate', () => {
 
     expect(res.headers.location).toMatch(/error=not_staff/)
     expect(onStaffRoleLost).toHaveBeenCalledWith({ tokenId, appUserId, instanceId })
+    expect(onStaffRoleLost).toHaveBeenCalledWith({ tokenId: older.tokenId, appUserId: older.appUserId, instanceId })
   })
 
   it('still sends someone to the not_staff page when the host fails to act on it', async () => {
@@ -252,6 +256,20 @@ describe('runStaffReverifyTick', () => {
     await env.reverify.runStaffReverifyTick()
 
     expect(liveSessions(tokenId)).toBe(1)
+  })
+
+  it('skips a token whose credential is erased or unreadable, and checks the rest', async () => {
+    const unreadable = await env.seedSession({ instanceUrl: 'https://unreadable.social' })
+    const erased = await env.seedSession({ instanceUrl: 'https://erased.social' })
+    const healthy = await env.seedSession({ instanceUrl: 'https://healthy.social' })
+    env.rawDb.prepare('UPDATE tokens SET access_token = ? WHERE id = ?').run('enc:v1:bad:bad:bad', unreadable.tokenId)
+    env.rawDb.prepare("UPDATE tokens SET access_token = '' WHERE id = ?").run(erased.tokenId)
+    instanceFetchSpy.mockImplementation(async () => verifyCredentials('1', 'Owner'))
+
+    await env.reverify.runStaffReverifyTick()
+
+    expect(instanceFetchSpy.mock.calls.map(([url]) => new URL(String(url)).host)).toEqual(['healthy.social'])
+    expect(verifiedAt(healthy.tokenId)).not.toBeNull()
   })
 
   it('skips a token verified within the interval', async () => {

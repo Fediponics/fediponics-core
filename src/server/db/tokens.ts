@@ -22,8 +22,8 @@ export interface TokenSummary {
 //
 // Lazy, so picking one token decrypts only until the first usable row, and a
 // row that can't be decrypted is skipped rather than failing the others.
-function* usableTokenRows(instanceId: string, preferredId: string | null): Generator<Record<string, unknown> & { accessToken: string }> {
-  const rows = db.prepare(`SELECT * FROM tokens WHERE instance_id = ? AND access_token != '${ERASED_CREDENTIAL}' ORDER BY (id = ?) DESC, created_at DESC`)
+function* usableTokenRows(instanceId: string, preferredId: string | null, columns = '*'): Generator<Record<string, unknown> & { accessToken: string }> {
+  const rows = db.prepare(`SELECT ${columns} FROM tokens WHERE instance_id = ? AND access_token != '${ERASED_CREDENTIAL}' ORDER BY (id = ?) DESC, created_at DESC`)
     .all(instanceId, preferredId) as Record<string, unknown>[]
   for (const row of rows) {
     const accessToken = readCredential(row.access_token as string)
@@ -43,7 +43,7 @@ export function readCredential(stored: string): string | null {
 // Which token id a feature should use: the pinned one if it is still usable,
 // else the most recently created usable one for the instance.
 function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
-  return (usableTokenRows(instanceId, preferredId).next().value?.id as string | undefined) ?? null
+  return (usableTokenRows(instanceId, preferredId, 'id, access_token').next().value?.id as string | undefined) ?? null
 }
 
 // The same choice with the full (decrypted) row. Shared by the bot scanner

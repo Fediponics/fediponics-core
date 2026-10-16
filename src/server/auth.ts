@@ -495,13 +495,16 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       // Someone who was staff here before and isn't now loses the instance.
       // Best-effort: a failure is reported, and they still get the not_staff page.
       if (hasAdminRead && hooks.onStaffRoleLost && username.length > 0) {
+        // Mastodon usernames ignore case, so every row differing only in case is this person.
         const previous = db.prepare('SELECT id, app_user_id FROM tokens WHERE instance_id = ? AND lower(username) = lower(?)')
-          .get(instance.id, username) as { id: string; app_user_id: string | null } | undefined
-        try {
-          if (previous) await hooks.onStaffRoleLost({ tokenId: previous.id, appUserId: previous.app_user_id, instanceId: instance.id })
-        } catch (err) {
-          console.error('[auth] onStaffRoleLost failed:', err)
-          Sentry.captureException(err)
+          .all(instance.id, username) as { id: string; app_user_id: string | null }[]
+        for (const row of previous) {
+          try {
+            await hooks.onStaffRoleLost({ tokenId: row.id, appUserId: row.app_user_id, instanceId: instance.id })
+          } catch (err) {
+            console.error('[auth] onStaffRoleLost failed:', err)
+            Sentry.captureException(err)
+          }
         }
       }
       res.redirect(`${FRONTEND_URL}/signin?error=${hasAdminRead ? 'not_staff' : 'insufficient_permissions'}`)

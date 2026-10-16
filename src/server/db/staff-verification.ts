@@ -1,5 +1,5 @@
 import db, { dbClient } from './client.js'
-import { decrypt } from '../encryption.js'
+import { readCredential } from './tokens.js'
 import { nowUnix } from './time.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
 
@@ -23,14 +23,18 @@ export async function getTokensDueForStaffReverify(verifiedBefore: number, limit
     `SELECT t.id, t.access_token, t.username, i.instance_url, t.app_user_id, t.instance_id
      FROM tokens t
      JOIN instances i ON i.id = t.instance_id
-     WHERE (t.staff_verified_at IS NULL OR t.staff_verified_at < ?)
+     WHERE t.access_token != '' AND (t.staff_verified_at IS NULL OR t.staff_verified_at < ?)
        AND (t.staff_check_next_at IS NULL OR t.staff_check_next_at <= ?)
        AND EXISTS (SELECT 1 FROM sessions s WHERE s.token_id = t.id AND s.last_used_at > ?)
      ORDER BY COALESCE(t.staff_verified_at, 0) ASC
      LIMIT ?`,
     [verifiedBefore, now, now - SESSION_MAX_AGE_SECONDS, limit]
   )
-  return rows.map(r => ({ ...r, stored_token: r.access_token, access_token: decrypt(r.access_token) }))
+  // An erased or undecryptable credential can't be checked, and mustn't stop the batch.
+  return rows.flatMap(r => {
+    const accessToken = readCredential(r.access_token)
+    return accessToken ? [{ ...r, stored_token: r.access_token, access_token: accessToken }] : []
+  })
 }
 
 // Also refreshes role fields, picking up admin/moderator changes.
