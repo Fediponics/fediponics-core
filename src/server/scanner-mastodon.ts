@@ -118,6 +118,16 @@ export function recordRateLimitFromResponse(
   captureRateLimits({ get }, accessToken)
 }
 
+const UNREACHABLE_CODES = new Set([
+  'UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ENOTFOUND', 'EAI_AGAIN',
+])
+
+// undici's "fetch failed" carries the socket error as its cause.
+export function unreachableCode(err: unknown): string | null {
+  const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code
+  return err instanceof TypeError && typeof code === 'string' && UNREACHABLE_CODES.has(code) ? code : null
+}
+
 // GET-only helper; mutation guard (assertAllowedMastodonMutation) is intentionally not applied here.
 export async function mastodonFetch(
   instanceUrl: string,
@@ -137,6 +147,9 @@ export async function mastodonFetch(
     if (err instanceof Error && err.name === 'TimeoutError') {
       throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: GET ${path}`), { name: 'TimeoutError' })
     }
+    // The instance is down or unreachable: transient like a timeout, not our bug.
+    const code = unreachableCode(err)
+    if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): GET ${path}`), { name: 'TimeoutError' })
     throw err
   }
 

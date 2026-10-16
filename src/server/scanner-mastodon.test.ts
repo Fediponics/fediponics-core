@@ -80,6 +80,20 @@ describe('mastodonFetch', () => {
     await expect(mastodonFetch(INSTANCE, TOKEN, 'https://evil.example/steal'))
       .rejects.toThrow('Refusing off-instance URL')
   })
+
+  it('treats an unreachable instance as transient, like a timeout', async () => {
+    const m = await undiciFetchMock()
+    m.mockRejectedValue(new TypeError('fetch failed', { cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }))
+    const err = await mastodonFetch(INSTANCE, TOKEN, PATH).catch(e => e)
+    expect(err).toMatchObject({ name: 'TimeoutError', message: `Could not reach example.social (UND_ERR_CONNECT_TIMEOUT): GET ${PATH}` })
+  })
+
+  it('passes other fetch failures through', async () => {
+    const m = await undiciFetchMock()
+    const failure = new TypeError('fetch failed', { cause: Object.assign(new Error('bad cert'), { code: 'CERT_HAS_EXPIRED' }) })
+    m.mockRejectedValue(failure)
+    await expect(mastodonFetch(INSTANCE, TOKEN, PATH)).rejects.toBe(failure)
+  })
 })
 
 describe('mastodonRequest', () => {
