@@ -1,5 +1,5 @@
 import db from './client.js'
-import { decrypt, encrypt, ENC_PREFIX } from '../encryption.js'
+import { decrypt, ENC_PREFIX } from '../encryption.js'
 import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
 import { SENSITIVE_INSTANCE_KEYS, clearInstanceCredentials } from './instances.js'
@@ -23,13 +23,17 @@ export interface TokenSummary {
 // Lazy, so picking one token decrypts only until the first usable row, and a
 // row that can't be decrypted is skipped rather than failing the others.
 function* usableTokenRows(instanceId: string, preferredId: string | null): Generator<Record<string, unknown> & { accessToken: string }> {
-  const rows = db.prepare('SELECT * FROM tokens WHERE instance_id = ? ORDER BY (id = ?) DESC, created_at DESC')
+  const rows = db.prepare(`SELECT * FROM tokens WHERE instance_id = ? AND access_token != '${ERASED_CREDENTIAL}' ORDER BY (id = ?) DESC, created_at DESC`)
     .all(instanceId, preferredId) as Record<string, unknown>[]
   for (const row of rows) {
     const accessToken = readCredential(row.access_token as string)
     if (accessToken) yield { ...row, accessToken }
   }
 }
+
+// What clearStoredCredential leaves in place of a token: stored as is, not
+// encrypted, so queries can skip erased rows without decrypting anything.
+export const ERASED_CREDENTIAL = ''
 
 // '' = erased by clearStoredCredential; null = can't be decrypted.
 export function readCredential(stored: string): string | null {
@@ -234,7 +238,7 @@ export function downgradeToken(tokenId: string): void {
 export function clearStoredCredential(tokenId: string): void {
   db.transaction(() => {
     db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
-    db.prepare('UPDATE tokens SET access_token = ?, scope = NULL WHERE id = ?').run(encrypt(''), tokenId)
+    db.prepare('UPDATE tokens SET access_token = ?, scope = NULL WHERE id = ?').run(ERASED_CREDENTIAL, tokenId)
   })()
 }
 
@@ -245,17 +249,15 @@ export function clearStoredCredential(tokenId: string): void {
 // to leak and is kept on purpose, so it is not an orphan.
 function orphanTokenIds(instanceId: string, exceptTokenId?: string): string[] {
   const rows = db.prepare(`
-    SELECT t.id, t.access_token FROM tokens t
-    WHERE t.instance_id = ?
+    SELECT t.id FROM tokens t
+    WHERE t.instance_id = ? AND t.access_token != '${ERASED_CREDENTIAL}'
       AND NOT EXISTS (
         SELECT 1 FROM sessions s
         WHERE s.token_id = t.id
           AND s.last_used_at > ?
       )
-  `).all(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { id: string; access_token: string }[]
-  return rows
-    .filter(r => r.id !== exceptTokenId && readCredential(r.access_token) !== '')
-    .map(r => r.id)
+  `).all(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { id: string }[]
+  return rows.filter(r => r.id !== exceptTokenId).map(r => r.id)
 }
 
 export function countOrphanTokensForInstance(instanceId: string): number {

@@ -253,8 +253,12 @@ export function updateInstanceCredentials(instanceId: string, clientId: string, 
   `).run(clientId, clientId, clientId, encrypt(clientSecret), scope, instanceId)
 }
 
+// Includes the previous OAuth app kept for revoking older tokens: with no
+// tokens left there is nothing to revoke, so no app secret is kept.
 export function clearInstanceCredentials(instanceId: string): boolean {
-  const result = db.prepare("UPDATE instances SET client_id = '', client_secret = '' WHERE id = ?").run(instanceId)
+  const result = db.prepare(
+    "UPDATE instances SET client_id = '', client_secret = '', prev_client_id = NULL, prev_client_secret = NULL WHERE id = ?"
+  ).run(instanceId)
   return result.changes > 0
 }
 

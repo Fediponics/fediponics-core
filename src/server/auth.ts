@@ -8,6 +8,7 @@ import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 import { checkAdministratorPermission, checkStaffRole } from './instance-admin-check.js'
+import { isAppAdminOrOwner } from './auth-roles.js'
 import { revokeMastodonToken } from './mastodon-revoke.js'
 import { READ_SCOPES, FULL_SCOPES } from './oauth-scopes.js'
 import { createInstanceDeleter } from './instance-deletion.js'
@@ -789,13 +790,6 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   }
 
-  function isAppAdminOrOwner(appUserId: string | null): boolean {
-    const row = appUserId
-      ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(appUserId) as { role: string } | undefined
-      : undefined
-    return row?.role === 'owner' || row?.role === 'admin'
-  }
-
   // App owners and admins may delete any instance they're linked to. In SaaS
   // mode the instance is the customer's, so its Mastodon administrators may
   // too: checked live. The sign-in answer is used only when the stored token
@@ -818,7 +812,13 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       if (staff === 'token_rejected') return 'sign_in_again'
       if (staff === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'
       if (staff === 'not_staff') {
-        await hooks.onStaffRoleLost?.({ tokenId: token.id, appUserId, instanceId: token.instance_id })
+        // Best-effort, as at sign-in: they are refused either way.
+        try {
+          await hooks.onStaffRoleLost?.({ tokenId: token.id, appUserId, instanceId: token.instance_id })
+        } catch (err) {
+          console.error('[auth] onStaffRoleLost failed:', err)
+          Sentry.captureException(err)
+        }
         return 'forbidden'
       }
       return 'allowed'

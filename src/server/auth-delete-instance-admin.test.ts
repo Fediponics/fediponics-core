@@ -206,6 +206,23 @@ describe('Delete instance when the host decides who acts for the customer (actsF
     expect((await del(env, known.cookie)).status).toBe(200)
   })
 
+  it('uses the recorded role when the credential was erased after a lapse', async () => {
+    const { cookie, instanceId, appUserId, tokenId } = await env.seedSession()
+    env.db.prepare("UPDATE tokens SET access_token = ?, role = 'Moderator' WHERE id = ?").run('', tokenId)
+    mayAct.add(appUserId)
+    expect((await del(env, cookie)).status).toBe(200)
+    expect(instanceExists(env, instanceId)).toBe(false)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('still refuses with a 403 when the host fails to act on a lost role', async () => {
+    mastodonRole('65536')
+    lost.mockRejectedValue(new Error('database is locked'))
+    const { cookie, appUserId } = await env.seedSession()
+    mayAct.add(appUserId)
+    expect((await del(env, cookie)).status).toBe(403)
+  })
+
   it('refuses someone Mastodon no longer lists as staff, and reports it to the host', async () => {
     mastodonRole('65536')
     const { cookie, instanceId, appUserId, tokenId } = await env.seedSession()

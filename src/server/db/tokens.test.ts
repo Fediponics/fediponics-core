@@ -374,7 +374,7 @@ describe('disconnectToken', () => {
   })
 
   it('clears the instance registration once the last person is gone, and keeps a role the user holds through another token', async () => {
-    const { db, raw, addUser, credentials, role } = await setup()
+    const { db, raw, instanceId, addUser, credentials, role } = await setup()
     const last = addUser('admin')
     const otherInstance = db.newId()
     raw.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
@@ -382,9 +382,17 @@ describe('disconnectToken', () => {
     raw.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, app_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(db.newId(), otherInstance, 'tok', 'Bearer', 'read', 'same-person', last.appUserId)
 
+    // Both instances once re-registered, so each keeps a previous OAuth app.
+    raw.prepare("UPDATE instances SET prev_client_id = 'old-cid', prev_client_secret = 'old-secret'").run()
+
     db.disconnectToken(last.tokenId)
 
     expect(credentials().client_id).toBe('')
+    const prev = (id: string) => raw.prepare('SELECT prev_client_id, prev_client_secret FROM instances WHERE id = ?').get(id)
+    // No app secret of any kind is kept for an instance nobody is signed in to.
+    expect(prev(instanceId)).toEqual({ prev_client_id: null, prev_client_secret: null })
+    // The other instance still has the user's token, so keeps its own.
+    expect(prev(otherInstance)).toEqual({ prev_client_id: 'old-cid', prev_client_secret: 'old-secret' })
     expect(role(last.appUserId)).toBeDefined()
   })
 
