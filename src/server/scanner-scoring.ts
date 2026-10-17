@@ -141,7 +141,7 @@ export async function scoreAccount(
     if (cached) return { country: cached.country_code ?? null, apiCall: false }
     const result = options?.ipVendor === 'abuseipdb'
       ? await checkAbuseIpdbIp(extraIpKey!, extraIp, onServiceError)
-      : await checkIpqsIp(extraIpKey!, extraIp, undefined, onServiceError)
+      : await checkIpqsIp(extraIpKey!, extraIp, onServiceError)
     if (result) await setIpqsCacheEntry(ipCacheType, extraIp, result, instanceUrl)
     return { country: result?.country_code ?? null, apiCall: true }
   }))
