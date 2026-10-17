@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { apiFetch, onRateLimitUpdate, elevationUrl } from '../lib/api.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
+import { useIsFuture } from '../lib/useIsFuture.ts'
 import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 import type { ScannerConfig, WebhookInfo, ScanRunResult } from './scanner/types.ts'
 import { TimezoneSelect } from './scanner/TimezoneSelect.tsx'
@@ -50,7 +51,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   const [lastResult, setLastResult] = useState<ScanRunResult | null>(null)
   const resultPanelRef = useRef<HTMLDivElement>(null)
   const [rateLimits, setRateLimits] = useState<{ limit: number; remaining: number; reset: string } | null>(null)
-  const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
     if (lastResult !== null) {
@@ -85,10 +85,9 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   }, [loadingConfig, focusFilter, focusSignal])
 
   useEffect(() => onRateLimitUpdate(setRateLimits), [])
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
+  // Re-renders once when the pause ends, so the paused banner clears; the
+  // countdowns tick themselves (TimeRemaining).
+  const isRateLimited = useIsFuture(config?.rate_limited_until ? Date.parse(config.rate_limited_until) : null)
   const [actionMessagesOpen, setActionMessagesOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(() => {
     try { return localStorage.getItem('botScanner.guideSeen') !== '1' } catch { return true }
@@ -364,7 +363,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
   const isActivelyScanning = config?.is_scanning || running || dryRunning || config?.is_dry_running
   const rateLimitedUntil = config?.rate_limited_until ? new Date(config.rate_limited_until) : null
-  const isRateLimited = !!rateLimitedUntil && rateLimitedUntil.getTime() > now
 
   // Warn when the scanner's *selected* token can't perform the writes the
   // scanner needs. Distinct from the session's scope (sidebar badge): the
@@ -451,7 +449,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
         writeCapableAvailable={writeCapableAvailable}
         isRateLimited={isRateLimited}
         rateLimitedUntil={rateLimitedUntil}
-        now={now}
         onClearAlerts={clearAlerts}
       />
 
@@ -830,7 +827,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           handlesRunning={handlesRunning}
           onRunHandlesDryRun={runHandlesDryRun}
           rateLimits={rateLimits}
-          now={now}
         />
       </div>
 

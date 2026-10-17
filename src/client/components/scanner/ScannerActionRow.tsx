@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { ScannerConfig } from './types.ts'
-import { formatTimeRemaining } from '../../lib/formatTimeRemaining.ts'
+import { TimeRemaining } from '../../lib/TimeRemaining.tsx'
 
 interface Props {
   scopeErrorBanner: ReactNode
@@ -28,7 +28,6 @@ interface Props {
   onRunHandlesDryRun: () => void
 
   rateLimits: { limit: number; remaining: number; reset: string } | null
-  now: number
 }
 
 // Bottom action row of the Bot Scanner settings card: save, run-now, dry-run
@@ -178,7 +177,7 @@ export function ScannerActionRow(p: Props) {
             </div>
             <span className={`text-xs whitespace-nowrap ${p.rateLimits.remaining < 150 ? 'text-amber-600' : 'text-gray-400'}`}>
               {p.rateLimits.limit - p.rateLimits.remaining}/{p.rateLimits.limit} API requests · resets{' '}
-              {formatTimeRemaining(new Date(p.rateLimits.reset), p.now)}
+              <TimeRemaining until={new Date(p.rateLimits.reset)} />
             </span>
           </div>
           {p.rateLimits.remaining < 150 && p.config?.enabled && (

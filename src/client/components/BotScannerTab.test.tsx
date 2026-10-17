@@ -376,6 +376,20 @@ describe('BotScannerTab — rate limit banner', () => {
     await renderTab(defaultConfig({ last_run_error: 'boom', rate_limited_until: new Date(Date.now() + 60 * 60 * 1000).toISOString() }))
     expect(screen.queryByText(/Scanner error:/)).not.toBeInTheDocument()
   })
+
+  it('clears the paused banner on its own when the pause ends', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { unmount } = await renderTab(defaultConfig({ last_run_error: 'boom', rate_limited_until: new Date(Date.now() + 60_000).toISOString() }))
+      expect(screen.getByText('Scanner paused — rate limit')).toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+      expect(screen.queryByText('Scanner paused — rate limit')).not.toBeInTheDocument()
+      expect(screen.getByText(/Scanner error:/)).toBeInTheDocument()
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('BotScannerTab — scan alerts (service errors & warnings)', () => {

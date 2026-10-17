@@ -1,5 +1,5 @@
 import { elevationUrl } from '../../lib/api.ts'
-import { formatTimeRemaining } from '../../lib/formatTimeRemaining.ts'
+import { TimeRemaining } from '../../lib/TimeRemaining.tsx'
 
 interface Props {
   scannerNotice: { disabled: boolean; message: string } | null
@@ -10,7 +10,6 @@ interface Props {
   writeCapableAvailable: boolean
   isRateLimited: boolean
   rateLimitedUntil: Date | null
-  now: number
   onClearAlerts: () => void
 }
 
@@ -23,7 +22,6 @@ export function ScannerStatusBanners({
   writeCapableAvailable,
   isRateLimited,
   rateLimitedUntil,
-  now,
   onClearAlerts,
 }: Props) {
   // "Grant write access" elevates whichever account is logged in, NOT
@@ -84,7 +82,7 @@ export function ScannerStatusBanners({
           <div className="flex items-center justify-between px-4 py-3">
             <div>
               <span className="text-sm font-semibold text-amber-800">Scanner paused — rate limit</span>
-              <span className="text-xs text-amber-600 ml-2">Resumes {formatTimeRemaining(rateLimitedUntil, now)}</span>
+              <span className="text-xs text-amber-600 ml-2">Resumes <TimeRemaining until={rateLimitedUntil} /></span>
             </div>
             <button onClick={onClearAlerts} className="text-xs text-amber-400 hover:text-amber-700">✕ Dismiss</button>
           </div>
