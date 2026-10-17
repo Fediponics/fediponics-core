@@ -147,8 +147,6 @@ export interface PrefetchedResponses {
   stop_forum_spam: number | null
   gravatar: boolean | null
   first_following: { acct: string } | null
-  // Distinct countries across the account's IPs (feeds multipleCountries); absent = primary IP's only.
-  ip_countries?: string[]
 }
 
 
@@ -214,5 +212,7 @@ export interface ScoringOptions {
   domainAge?: { enabled: boolean; bands: DomainAgeBand[] }
   multipleIps?: { enabled: boolean; bands: IpCountBand[] }
   multipleCountries?: { enabled: boolean; bands: IpCountBand[] }
+  // vendor calls multipleCountries may still make this run; shared across accounts
+  countryLookupBudget?: { remaining: number }
   mxCustomProviders?: { enabled: boolean; entries: MxProviderEntry[] }
 }

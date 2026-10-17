@@ -1,4 +1,4 @@
-import { DEFAULT_IP_FRAUD_BANDS, formatSignedScore } from '../shared/scanner-defaults.js'
+import { DEFAULT_IP_FRAUD_BANDS, MAX_COUNTRY_LOOKUP_IPS, formatSignedScore, formatWindowHours, type IpCountBand } from '../shared/scanner-defaults.js'
 import { countryFlag } from '../shared/countryFlag.js'
 import { matchKnownVpsHost, isHostingUsageType } from './scanner-constants.js'
 import type { IpqsIpResult } from './scanner-dns.js'
@@ -37,9 +37,6 @@ export function ipBucket(ip: string): string {
   return `${prefix.join(':')}::/64`
 }
 
-// Cap on extra vendor lookups per account for multipleCountries.
-export const MAX_COUNTRY_LOOKUP_IPS = 5
-
 // IPs besides the primary to geolocate: most recently used first, one per
 // bucket, capped to bound vendor API calls.
 export function countryLookupIps(primaryIp: string | null, ips: { ip: string; used_at: string }[] | undefined): string[] {
@@ -56,6 +53,37 @@ export function countryLookupIps(primaryIp: string | null, ips: { ip: string; us
   return out
 }
 
+// usedAt is the IP's last-used time in ms; null when unknown.
+export interface IpCountry { country: string; usedAt: number | null }
+
+// The highest-scoring tier reached (bands arrive sorted by score, see
+// buildScoringOptions). A windowed tier counts the most keys used within any
+// withinHours span, so a past burst still scores; unknown times never count.
+function matchCountBand(
+  bands: IpCountBand[],
+  entries: { key: string; usedAt: number | null }[],
+): { band: IpCountBand; keys: string[] } | null {
+  const timed = entries.filter((e): e is { key: string; usedAt: number } => e.usedAt !== null)
+  for (const band of bands) {
+    const keys = band.withinHours ? densestWindowKeys(timed, band.withinHours * 3_600_000) : [...new Set(entries.map((e) => e.key))]
+    if (keys.length >= band.count) return { band, keys }
+  }
+  return null
+}
+
+function densestWindowKeys(entries: { key: string; usedAt: number }[], spanMs: number): string[] {
+  let best: string[] = []
+  for (const end of entries) {
+    const keys = [...new Set(entries.filter((e) => e.usedAt <= end.usedAt && e.usedAt >= end.usedAt - spanMs).map((e) => e.key))]
+    if (keys.length > best.length) best = keys
+  }
+  return best
+}
+
+function windowSuffix(band: IpCountBand): string {
+  return band.withinHours ? ` within ${formatWindowHours(band.withinHours)}` : ''
+}
+
 export function scoreIpSignals(params: {
   ip: string | null
   uniqueIps: string[]
@@ -65,10 +93,12 @@ export function scoreIpSignals(params: {
   opts: ScoringOptions
   ipSignalConfig: IpSignalsConfig
   ipVendor?: 'ipqs' | 'abuseipdb'
-  // distinct country codes across the account's geolocated IPs
-  ipCountries?: string[]
+  // the account's IPs with last-used times, for windowed multipleIps tiers
+  ipHistory?: { ip: string; used_at: string }[]
+  // country of each of the account's geolocated IPs
+  ipCountries?: IpCountry[]
 }): { score: number; reasons: string[]; signals: ScoredSignal[] } {
-  const { ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts, ipSignalConfig, ipVendor, ipCountries = [] } = params
+  const { ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts, ipSignalConfig, ipVendor, ipHistory = [], ipCountries = [] } = params
   const vendorName = ipVendor === 'abuseipdb' ? 'AbuseIPDB' : 'IPQualityScore'
   let score = 0
   const reasons: string[] = []
@@ -214,23 +244,28 @@ export function scoreIpSignals(params: {
   // don't read as many IPs.
   const multipleIps = opts.multipleIps
   if (multipleIps?.enabled) {
-    const ipCount = candidateBuckets.length
-    const hit = multipleIps.bands.find((b) => ipCount >= b.count)
+    const lastUsed = new Map<string, number>()
+    for (const { ip: histIp, used_at } of ipHistory) {
+      const t = Date.parse(used_at)
+      const bucket = ipBucket(histIp)
+      if (!Number.isNaN(t) && t > (lastUsed.get(bucket) ?? -Infinity)) lastUsed.set(bucket, t)
+    }
+    const hit = matchCountBand(multipleIps.bands, candidateBuckets.map((b) => ({ key: b, usedAt: lastUsed.get(b) ?? null })))
     if (hit) {
-      score += hit.score
-      sig('multipleIps', hit.score, String(ipCount))
-      reasons.push(`Account has used ${ipCount} different IPs (≥${hit.count}) (+${hit.score})`)
+      score += hit.band.score
+      sig('multipleIps', hit.band.score, `${hit.keys.length}${windowSuffix(hit.band)}`)
+      reasons.push(`Account has used ${hit.keys.length} different IPs${windowSuffix(hit.band)} (≥${hit.band.count}) (+${hit.band.score})`)
     }
   }
 
   const multipleCountries = opts.multipleCountries
   if (multipleCountries?.enabled) {
-    const hit = multipleCountries.bands.find((b) => ipCountries.length >= b.count)
+    const hit = matchCountBand(multipleCountries.bands, ipCountries.map((c) => ({ key: c.country, usedAt: c.usedAt })))
     if (hit) {
-      score += hit.score
-      sig('multipleCountries', hit.score, ipCountries.join(', '))
-      const list = ipCountries.map((c) => `${countryFlag(c)} ${c}`).join(', ')
-      reasons.push(`Account IPs span ${ipCountries.length} countries (${list}) per ${vendorName} (+${hit.score})`)
+      score += hit.band.score
+      sig('multipleCountries', hit.band.score, hit.keys.join(', ') + windowSuffix(hit.band))
+      const list = hit.keys.map((c) => `${countryFlag(c)} ${c}`).join(', ')
+      reasons.push(`Account IPs span ${hit.keys.length} countries${windowSuffix(hit.band)} (${list}) per ${vendorName} (+${hit.band.score})`)
     }
   }
 

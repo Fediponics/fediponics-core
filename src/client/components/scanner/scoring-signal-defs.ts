@@ -3,6 +3,7 @@
 // subcomponents.
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { DECORATIVE_MIN_LETTERS } from '../../../shared/scanner-text-normalize.ts'
+import { MAX_COUNTRY_LOOKUP_IPS, MAX_COUNTRY_LOOKUPS_PER_RUN } from '../../../shared/scanner-defaults.ts'
 import { getScannerExtraSearch } from '../../lib/scannerExtraSections.tsx'
 
 export type SigDef = { label: string; desc: string; subtract?: boolean }
@@ -30,12 +31,12 @@ export const DOMAIN_AGE_SIG: SigDef = {
 
 export const MULTIPLE_IPS_SIG: SigDef = {
   label: 'Multiple IPs used',
-  desc: 'Scores by how many different IPs the account has signed up and logged in from, in tiers (more IPs = higher). IPv6 addresses on the same /64 network count once. Real people also move between home, work, and mobile networks, so keep the low tiers gentle.',
+  desc: 'Scores by how many different IPs the account has signed up and logged in from, in tiers, optionally within a time window. IPv6 addresses on the same /64 network count once. Real people move between home, work, and mobile networks, so a few IPs a day is normal; many IPs in a short time is the stronger signal.',
 }
 
 export const MULTIPLE_COUNTRIES_SIG: SigDef = {
   label: 'IPs from multiple countries',
-  desc: 'Scores by how many different countries the account\'s IPs are in, in tiers (more countries = higher). Needs the IP reputation vendor: besides the signup IP, up to 5 of the account\'s most recent other IPs are looked up, each costing one vendor API call unless already cached.',
+  desc: `Scores by how many different countries the account's IPs are in, in tiers, optionally within a time window. Countries changing over weeks can be travel; within hours it points to proxy or VPN hopping. Needs the IP reputation vendor: besides the signup IP, up to ${MAX_COUNTRY_LOOKUP_IPS} of the account's most recent other IPs are looked up, each costing one vendor API call unless already cached (at most ${MAX_COUNTRY_LOOKUPS_PER_RUN} calls per scan).`,
 }
 
 export const EMAIL_TLD_SIGS: SigDef[] = [
@@ -148,6 +149,9 @@ export const IP_SIGS: KeyedSigDef<keyof IpSignalsConfig>[] = [
   { key: 'knownVpsHost', label: 'Known VPS/hosting provider', desc: 'Signup IP is a datacenter/hosting address: ISP, reverse-DNS domain, or hostname (per IPQS/AbuseIPDB) matches a well-known cloud/VPS host (DigitalOcean, AWS, Hetzner, OVH, etc.), the vendor classifies its usage/connection type as Data Center/Web Hosting, or its ASN is on your blocklist' },
   { key: 'mobileNetwork', label: 'Mobile network (good signal)', desc: 'Subtracted from score: signup IP is a mobile carrier network per IPQS/AbuseIPDB. Bot/spam infrastructure runs on cheap VPS, proxy, or Tor hosts, not real mobile connections, so this is weak evidence of a real person. An assumption, not measured data, so off by default', subtract: true },
 ]
+
+// Everything the IP signals section renders, keyed and band signals alike.
+export const IP_SECTION_SIGS: SigDef[] = [...IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG]
 
 // All static searchable text — used for "no results" detection. Section titles are included
 // so that searching e.g. "activity" correctly reports a match even if no signal label matches.

@@ -16,7 +16,7 @@ import { sectionMatchesFilter } from './scoringFilter.ts'
 import {
   HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, EMAIL_TLD_SIGS, ACCOUNT_SIGNUP_SIGS, COMMERCIAL_STATIC_SIGS,
   USERNAME_SIGS, DISPOSABLE_EMAIL_SIGS, EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG, ACCOUNT_PROFILE_SIGS,
-  ACTIVITY_SIGS, POST_SIGS, IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG, SECTION_TITLES, ALL_STATIC_SIGS,
+  ACTIVITY_SIGS, POST_SIGS, IP_SECTION_SIGS, SECTION_TITLES, ALL_STATIC_SIGS,
 } from './scoring-signal-defs.ts'
 
 interface Props {
@@ -331,7 +331,7 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* IP signals */}
-      <CollapsibleSection title="IP signals" count={IP_SIGS.length + 2} filterText={filterText} signals={[...IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG]}>
+      <CollapsibleSection title="IP signals" count={IP_SECTION_SIGS.length} filterText={filterText} signals={IP_SECTION_SIGS}>
         <IpSignalsSection
           ipSignals={p.ipSignals} setIpSignals={p.setIpSignals}
           useCustomVpsHostKeywords={p.useCustomVpsHostKeywords} setUseCustomVpsHostKeywords={p.setUseCustomVpsHostKeywords}

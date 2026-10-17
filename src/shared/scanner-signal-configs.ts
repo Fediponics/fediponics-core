@@ -152,7 +152,7 @@ export interface MiscSignalsConfig {
   // distinct IPs (IPv6 by /64) across the account's signup + login history; more IPs score higher
   multipleIps: { enabled: boolean; bands: IpCountBand[] }
   // distinct countries across the account's IPs, per the IP reputation vendor; costs a
-  // vendor lookup per uncached extra IP (capped, see MAX_COUNTRY_LOOKUP_IPS)
+  // vendor lookup per uncached extra IP (capped, see MAX_COUNTRY_LOOKUP_IPS/_PER_RUN)
   multipleCountries: { enabled: boolean; bands: IpCountBand[] }
   // admin-defined list of MX exchange hosts (e.g. transactional/bulk senders like Mailgun)
   // each with their own score, matched against the email domain's resolved MX records

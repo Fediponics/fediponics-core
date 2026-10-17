@@ -141,34 +141,53 @@ export function isDomainAgeBandArray(v: unknown): v is DomainAgeBand[] {
 }
 
 export interface IpCountBand {
-  count: number  // distinct IPs in the account's history; award score if actual >= this
+  count: number  // distinct IPs (or countries); award score if actual >= this
+  // only count IPs used in the last N hours before the scan; absent = any time
+  withinHours?: number
   score: number
 }
 
-// More IPs score higher. Re-sorted by the scorer (see buildScoringOptions),
-// so an admin can enter tiers in any order.
+// A few IPs a day is normal (home, mobile, work), so the low tiers are
+// windowed: speed is the signal. Re-sorted by the scorer (see
+// buildScoringOptions), so an admin can enter tiers in any order.
 export const DEFAULT_IP_COUNT_BANDS: IpCountBand[] = [
-  { count: 6, score: 20 },
-  { count: 3, score: 10 },
+  { count: 4, withinHours: 1, score: 25 },
+  { count: 6, withinHours: 24, score: 20 },
+  { count: 10, score: 10 },
 ]
 
 // Same band shape, counting distinct countries across the account's IPs.
+// Two countries over weeks is travel; within hours it's proxy hopping.
 export const DEFAULT_COUNTRY_COUNT_BANDS: IpCountBand[] = [
-  { count: 3, score: 25 },
-  { count: 2, score: 10 },
+  { count: 3, withinHours: 24, score: 30 },
+  { count: 2, withinHours: 6, score: 20 },
+  { count: 4, score: 15 },
 ]
+
+// multipleCountries vendor-call caps: extra IPs per account, and cache
+// misses per scan run (later accounts fall back to cached countries only).
+export const MAX_COUNTRY_LOOKUP_IPS = 5
+export const MAX_COUNTRY_LOOKUPS_PER_RUN = 200
 
 export const MAX_IP_COUNT_BANDS = 10
 export const MAX_IP_COUNT = 100
+export const MAX_IP_WINDOW_HOURS = 720
+export const IP_WINDOW_PRESET_HOURS = [1, 6, 24, 72, 168, 720]
+
+export function formatWindowHours(h: number): string {
+  return h >= 48 && h % 24 === 0 ? `${h / 24}d` : `${h}h`
+}
 
 export function isIpCountBandArray(v: unknown): v is IpCountBand[] {
-  return Array.isArray(v) && v.length <= MAX_IP_COUNT_BANDS && v.every((b) =>
-    b !== null && typeof b === 'object' &&
-    typeof (b as IpCountBand).count === 'number' &&
-    typeof (b as IpCountBand).score === 'number' &&
-    (b as IpCountBand).count >= 2 && (b as IpCountBand).count <= MAX_IP_COUNT &&
-    (b as IpCountBand).score >= 1 && (b as IpCountBand).score <= 100
-  )
+  return Array.isArray(v) && v.length <= MAX_IP_COUNT_BANDS && v.every((b) => {
+    if (b === null || typeof b !== 'object') return false
+    const { count, score, withinHours } = b as IpCountBand
+    return typeof count === 'number' && typeof score === 'number' &&
+      count >= 2 && count <= MAX_IP_COUNT &&
+      score >= 1 && score <= 100 &&
+      (withinHours === undefined ||
+        (Number.isInteger(withinHours) && withinHours >= 1 && withinHours <= MAX_IP_WINDOW_HOURS))
+  })
 }
 
 export interface DecorativeBand {

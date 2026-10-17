@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { ipBucket, scoreIpSignals, sharedIpScore, recentAbuseWeight, countryLookupIps, MAX_COUNTRY_LOOKUP_IPS } from './scanner-scoring-ip.js'
+import { ipBucket, scoreIpSignals, sharedIpScore, recentAbuseWeight, countryLookupIps } from './scanner-scoring-ip.js'
+import { MAX_COUNTRY_LOOKUP_IPS } from '../shared/scanner-defaults.js'
 import { DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { IpqsIpResult } from './scanner-dns.js'
 import type { ScoringOptions } from './scanner-types.js'
@@ -484,6 +485,54 @@ describe('scoreIpSignals — multipleIps', () => {
   })
 })
 
+describe('scoreIpSignals — multipleIps time windows', () => {
+  const NOW = Date.parse('2026-10-16T12:00:00Z')
+  const minsAgo = (m: number) => new Date(NOW - m * 60_000).toISOString()
+  const BANDS = [
+    { count: 4, withinHours: 1, score: 25 },
+    { count: 6, withinHours: 24, score: 20 },
+    { count: 10, score: 10 },
+  ]
+  function score(history: { ip: string; used_at: string }[]) {
+    return scoreIpSignals({
+      ip: history[0]?.ip ?? null, uniqueIps: history.map((h) => h.ip), ipHistory: history, isTorExit: false, ipqsIp: null,
+      seenIps: new Map(), opts: { multipleIps: { enabled: true, bands: BANDS } }, ipSignalConfig: DEFAULT_IP_SIGNALS,
+    })
+  }
+  const spread = (n: number, everyMins: number) =>
+    Array.from({ length: n }, (_, i) => ({ ip: `10.0.0.${i + 1}`, used_at: minsAgo(i * everyMins) }))
+
+  it('scores four IPs in 30 minutes but not four spread over a day', () => {
+    const fast = score(spread(4, 10))
+    expect(fast.score).toBe(25)
+    expect(fast.signals.find(s => s.key === 'multipleIps')?.detail).toBe('4 within 1h')
+    expect(fast.reasons.some(r => r.includes('4 different IPs within 1h'))).toBe(true)
+    expect(score(spread(4, 6 * 60)).score).toBe(0)
+  })
+
+  it('scores a past burst, not just IPs used right before the scan', () => {
+    const burst = Array.from({ length: 5 }, (_, i) => ({ ip: `10.1.0.${i + 1}`, used_at: minsAgo(3 * 24 * 60 + i * 10) }))
+    expect(score([{ ip: '10.9.9.9', used_at: minsAgo(1) }, ...burst]).score).toBe(25)
+  })
+
+  it('awards the highest-scoring tier reached, not the highest count', () => {
+    // 10 IPs, one every 15 minutes: the 1h tier (+25) beats any-time (+10)
+    expect(score(spread(10, 15)).score).toBe(25)
+    // 10 IPs over 10 days: only the any-time tier
+    expect(score(spread(10, 24 * 60)).score).toBe(10)
+  })
+
+  it('uses the latest use of each /64 and ignores unparseable times for windows', () => {
+    const history = [
+      { ip: '2001:db8:1:1::1', used_at: minsAgo(3000) }, { ip: '2001:db8:1:1::2', used_at: minsAgo(5) },
+      { ip: '1.1.1.1', used_at: minsAgo(10) }, { ip: '2.2.2.2', used_at: minsAgo(20) },
+      { ip: '3.3.3.3', used_at: 'not a date' },
+    ]
+    expect(score(history).score).toBe(0)
+    expect(score([...history, { ip: '4.4.4.4', used_at: minsAgo(1) }]).score).toBe(25)
+  })
+})
+
 describe('countryLookupIps', () => {
   const at = (day: number) => `2026-01-${String(day).padStart(2, '0')}T00:00:00Z`
 
@@ -509,12 +558,31 @@ describe('countryLookupIps', () => {
 
 describe('scoreIpSignals — multipleCountries', () => {
   const BANDS = [{ count: 3, score: 25 }, { count: 2, score: 10 }]
-  function score(ipCountries: string[] | undefined, opts: ScoringOptions = { multipleCountries: { enabled: true, bands: BANDS } }) {
+  function score(countries: string[] | undefined, opts: ScoringOptions = { multipleCountries: { enabled: true, bands: BANDS } }) {
     return scoreIpSignals({
       ip: '1.2.3.4', uniqueIps: ['1.2.3.4'], isTorExit: false, ipqsIp: null,
-      seenIps: new Map(), opts, ipSignalConfig: DEFAULT_IP_SIGNALS, ipCountries,
+      seenIps: new Map(), opts, ipSignalConfig: DEFAULT_IP_SIGNALS,
+      ipCountries: countries?.map((country) => ({ country, usedAt: null })),
     })
   }
+
+  it('only counts countries of IPs used close together for a windowed tier', () => {
+    const NOW = Date.parse('2026-10-16T12:00:00Z')
+    const hoursAgo = (h: number) => NOW - h * 3_600_000
+    const run = (ipCountries: { country: string; usedAt: number | null }[]) => scoreIpSignals({
+      ip: '1.2.3.4', uniqueIps: ['1.2.3.4'], isTorExit: false, ipqsIp: null, seenIps: new Map(),
+      opts: { multipleCountries: { enabled: true, bands: [{ count: 2, withinHours: 6, score: 20 }] } },
+      ipSignalConfig: DEFAULT_IP_SIGNALS, ipCountries,
+    })
+    const hop = run([{ country: 'US', usedAt: hoursAgo(1) }, { country: 'NL', usedAt: hoursAgo(2) }])
+    expect(hop.score).toBe(20)
+    expect(hop.signals.find(s => s.key === 'multipleCountries')?.detail).toBe('US, NL within 6h')
+    expect(run([{ country: 'US', usedAt: hoursAgo(1) }, { country: 'NL', usedAt: hoursAgo(200) }]).score).toBe(0)
+    expect(run([{ country: 'US', usedAt: hoursAgo(1) }, { country: 'NL', usedAt: null }]).score).toBe(0)
+    expect(run([{ country: 'US', usedAt: hoursAgo(1) }, { country: 'US', usedAt: hoursAgo(2) }]).score).toBe(0)
+    // a hop days ago still counts
+    expect(run([{ country: 'US', usedAt: hoursAgo(100) }, { country: 'NL', usedAt: hoursAgo(102) }]).score).toBe(20)
+  })
 
   it('does not fire for a single or unknown country', () => {
     expect(score(['US']).score).toBe(0)

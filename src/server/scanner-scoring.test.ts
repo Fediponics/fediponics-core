@@ -471,6 +471,43 @@ describe('scoreAccount', () => {
       expect(r.ipqs_cache_hits).toBe(3)
     })
 
+    it('feeds each IP\'s last-used time into windowed tiers', async () => {
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip === '1.2.3.4' ? 'US' : ip === '5.6.7.8' ? 'DE' : 'RU'))
+      const windowed = (withinHours: number) => ({ enabled: true, bands: [{ count: 3, withinHours, score: 30 }] })
+      expect((await run({ ipqsApiKey: 'testkey', multipleCountries: windowed(1) })).signals.find(s => s.key === 'multipleCountries')?.score).toBe(30)
+    })
+
+    it('dates the primary IP by the latest use in its /64', async () => {
+      const dns = await import('./scanner-dns.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip.startsWith('2001:db8:1:1') ? 'US' : 'DE'))
+      const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString()
+      const r = await scoreAccount(makeAccount({
+        email: undefined,
+        ip: '2001:db8:1:1::1',
+        ips: [
+          { ip: '2001:db8:1:1::1', used_at: tenDaysAgo }, { ip: '2001:db8:1:1::2', used_at: THIRTY_MIN_AGO },
+          { ip: '5.6.7.8', used_at: THIRTY_MIN_AGO },
+        ],
+      }), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey', multipleCountries: { enabled: true, bands: [{ count: 2, withinHours: 1, score: 20 }] },
+      })
+      expect(r.signals.find(s => s.key === 'multipleCountries')?.score).toBe(20)
+    })
+
+    it('stops vendor calls once the run budget is spent', async () => {
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip === '1.2.3.4' ? 'US' : 'DE'))
+      const countryLookupBudget = { remaining: 1 }
+      const r = await run({ ipqsApiKey: 'testkey', multipleCountries, countryLookupBudget })
+      expect(dns.checkIpqsIp).toHaveBeenCalledTimes(2) // primary + one extra
+      expect(countryLookupBudget.remaining).toBe(0)
+      expect(r.ipqs_api_calls).toBe(2)
+      expect(r.ipqs_cache_hits).toBe(0)
+      expect(r.service_errors?.some(e => e.includes('Country lookup limit'))).toBe(true)
+    })
+
     it('makes no extra lookups when the signal is disabled or there is no vendor key', async () => {
       const dns = await import('./scanner-dns.js')
       await run({ ipqsApiKey: 'testkey' })
