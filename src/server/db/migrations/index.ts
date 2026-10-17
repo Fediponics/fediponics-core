@@ -21,6 +21,7 @@ import { migration as migration019 } from './019-instance-previous-oauth-app.js'
 import { migration as migration020 } from './020-pin-tor-exit.js'
 import { migration as migration021 } from './021-scanner-action-monthly-totals.js'
 import { migration as migration022 } from './022-hash-domain-rdap-cache-keys.js'
+import { migration as migration023 } from './023-scanner-signal-baseline.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -45,4 +46,5 @@ export const migrations: IMigration[] = [
   migration020,
   migration021,
   migration022,
+  migration023,
 ]

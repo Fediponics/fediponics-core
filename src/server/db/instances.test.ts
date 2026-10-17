@@ -205,8 +205,8 @@ describe('instances', () => {
     it('counts total instances and scanner-enabled ones', () => {
       const inst1 = seedInstance('https://s1.test')
       const inst2 = seedInstance('https://s2.test')
-      rawDb.prepare('INSERT INTO bot_scanner_config (instance_id, enabled) VALUES (?, 1)').run(inst1.id)
-      rawDb.prepare('INSERT INTO bot_scanner_config (instance_id, enabled) VALUES (?, 0)').run(inst2.id)
+      rawDb.prepare('UPDATE bot_scanner_config SET enabled = 1 WHERE instance_id = ?').run(inst1.id)
+      rawDb.prepare('UPDATE bot_scanner_config SET enabled = 0 WHERE instance_id = ?').run(inst2.id)
       const stats = db.getInstanceStats()
       expect(stats.total_instances).toBe(2)
       expect(stats.scanner_instances).toBe(1)

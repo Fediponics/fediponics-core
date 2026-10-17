@@ -39,6 +39,7 @@ export const SCANNER_JSON_SHAPE_SWEEPS: ReadonlyArray<readonly [column: string, 
   ['ipqs_email_signals', 'object'],
   ['ipqs_ip_signals', 'object'],
   ['misc_signals', 'object'],
+  ['signal_baseline', 'object'],
 ]
 
 // JSON.parse returns `undefined` only as our own "parse failed" sentinel

@@ -309,32 +309,39 @@ export function mergeSignalGroup<T extends object>(base: T, partial: Partial<T> 
   return out as T
 }
 
-// JSON.stringify with array elements and object keys sorted, so two
-// values differing only in order compare equal — otherwise a reordered
-// bands/entries array would look "customized" and get permanently pinned.
+// `defaults` with every check switched off, other fields (score, bands…) kept.
+export function withAllDisabled<T extends object>(defaults: T): T {
+  const out: Record<string, unknown> = {}
+  for (const [key, check] of Object.entries(defaults)) out[key] = { ...(check as object), enabled: false }
+  return out as T
+}
+
+// Stored values over the instance's baseline (the defaults it started with).
+// A check in neither was added after the instance existed, so it stays off
+// until an admin turns it on. A check no longer in `defaults` is dropped.
+export function readSignalGroup<T extends object>(
+  defaults: T, baseline: Partial<T> | null | undefined, stored: Partial<T> | null | undefined,
+): T {
+  const merged = mergeSignalGroup(mergeSignalGroup(withAllDisabled(defaults), baseline), stored) as Record<string, unknown>
+  return Object.fromEntries(Object.keys(defaults).map((key) => [key, merged[key]])) as T
+}
+
+// JSON with object keys and array elements sorted, so a reordered bands or
+// entries list compares equal to the original.
 function stableStringify(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stableStringify).sort().join(',')}]`
   if (v !== null && typeof v === 'object') {
-    const keys = Object.keys(v as object).sort()
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify((v as Record<string, unknown>)[k])}`).join(',')}}`
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableStringify((v as Record<string, unknown>)[k])}`).join(',')}}`
   }
-  return JSON.stringify(v)
+  return String(JSON.stringify(v))
 }
 
-// Inverse of mergeSignalGroup: strips keys matching `defaults`, so a save
-// only persists what was actually customized. Otherwise storing a
-// fully-merged object would freeze every sibling check the moment one is
-// saved, losing the "unset field follows future defaults" guarantee.
-export function sparseSignalGroup<T extends object>(defaults: T, full: T): Partial<T> | null {
-  const out: Record<string, unknown> = {}
-  const defaultsRec = defaults as Record<string, unknown>
-  const fullRec = full as Record<string, unknown>
-  for (const key of Object.keys(fullRec)) {
-    if (stableStringify(fullRec[key]) !== stableStringify(defaultsRec[key])) out[key] = fullRec[key]
-  }
-  // Nothing differs: store NULL (not "{}"), matching this codebase's
-  // "empty override means use the default" convention.
-  return Object.keys(out).length > 0 ? (out as Partial<T>) : null
+// The entries in `next` whose value differs from `prev`, or null if none. A
+// save stores only these, so a check the admin never touched stays unstored.
+export function changedChecks(prev: object, next: object): Record<string, unknown> | null {
+  const prevRec = prev as Record<string, unknown>
+  const out = Object.fromEntries(Object.entries(next).filter(([key, value]) => stableStringify(value) !== stableStringify(prevRec[key])))
+  return Object.keys(out).length > 0 ? out : null
 }
 
 // Builds a sanitized {enabled?, score?} object, keeping the two

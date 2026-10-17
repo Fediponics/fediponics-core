@@ -25,7 +25,7 @@ describe('migration 017: pin Gravatar and plain Stop Forum Spam lookups for exis
     seed(db, 'partial', JSON.stringify({ noMx: { enabled: false, score: 10 } }))
     seed(db, 'chosen', JSON.stringify({ gravatar: { enabled: false, score: 25 } }))
 
-    migrate(db, migrations)
+    migrate(db, migrations, { targetVersion: 17 })
 
     expect(stored(db, 'unset')).toEqual({ gravatar })
     expect(stored(db, 'partial')).toEqual({ noMx: { enabled: false, score: 10 }, gravatar })
@@ -38,7 +38,7 @@ describe('migration 017: pin Gravatar and plain Stop Forum Spam lookups for exis
     seed(db, 'off', JSON.stringify({ gravatar, stopForumSpam: { enabled: false, score: 100, useBlacklist: false } }))
     seed(db, 'hashed', JSON.stringify({ gravatar, stopForumSpam: { enabled: true, score: 100, useBlacklist: false, hashEmail: true } }))
 
-    migrate(db, migrations)
+    migrate(db, migrations, { targetVersion: 17 })
 
     expect(stored(db, 'on').stopForumSpam).toEqual({ enabled: true, score: 60, useBlacklist: true, hashEmail: false })
     expect(stored(db, 'off').stopForumSpam).toEqual({ enabled: false, score: 100, useBlacklist: false })

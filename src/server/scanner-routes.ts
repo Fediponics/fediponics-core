@@ -8,12 +8,11 @@ import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAcco
 import { registerSseClient, startSseHeartbeat } from './scanner-sse.js'
 import { getSessionIdFromRequest } from './auth.js'
 import { ACTION_MESSAGE_MAX_LENGTH } from '../shared/scanner-defaults.js'
-import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig, MiscSignalsConfig } from '../shared/scanner-signal-configs.js'
-import { sparseSignalGroup, DEFAULT_MISC_SIGNALS } from '../shared/scanner-signal-configs.js'
+import { changedChecks, type EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
 import { SCANNER_CONFIG_DEFAULTS as D, MAX_ACCOUNT_AGE_DAYS_LIMIT } from './db/scanner-config-defaults.js'
 import { tokenHasScope } from '../shared/scope.js'
 import {
-  stored, applyBool, applyIntInRange, isValidTimezone, isValidSignalConfig, keepStoredStopForumSpamOptions,
+  stored, applyBool, applyIntInRange, isValidTimezone, mergeFlatSignalGroups, keepStoredStopForumSpamOptions,
   CUSTOM_LIST_FIELDS, applyStringArray, NESTED_SIGNAL_GROUPS, resolveNestedSignalGroup,
   validateAndNormalizeThresholds, isValidCommercialKeywordLists, isValidCustomKeywordGroups,
   applyBuiltInCommercialKeywordListChanges, buildPreviewConfig,
@@ -166,33 +165,28 @@ router.post('/config', (req: Request, res: Response) => {
     }
   }
 
-  // Same resolveNestedSignalGroup as /preview: merges the body onto
-  // prevConfig, then sparsifies against defaults so an untouched check
-  // keeps following future default changes.
-  for (const entry of NESTED_SIGNAL_GROUPS) {
-    if (entry.key in body) {
-      const merged = resolveNestedSignalGroup(entry, prevConfig[entry.key], body[entry.key])
-      ;(patch as Record<string, unknown>)[entry.key] = sparseSignalGroup(entry.defaults, merged)
-    }
+  // Each signal group is resolved in full, the same way as /preview, but only
+  // the checks this save changed are stored (see updateScannerConfig).
+  const resolved: Record<string, object> = { ...mergeFlatSignalGroups(prevConfig, body) }
+  if (resolved.email_signals) {
+    resolved.email_signals = keepStoredStopForumSpamOptions(resolved.email_signals as EmailSignalsConfig, prevConfig.email_signals)
   }
-
+  for (const entry of NESTED_SIGNAL_GROUPS) {
+    if (entry.key in body) resolved[entry.key] = resolveNestedSignalGroup(entry, prevConfig[entry.key], body[entry.key])
+  }
   // misc_signals.mxCustomProviders is a custom-list entitlement (an
   // admin-authored scored host list), same category as CUSTOM_LIST_FIELDS
   // above, but it rides inside the generic NESTED_SIGNAL_GROUPS merge, so
-  // it needs its own strip when ungated — otherwise it'd save fine even
-  // though the client visually locks this exact control.
-  if (!entitlements.customListsEnabled && patch.misc_signals) {
-    patch.misc_signals = { ...patch.misc_signals, mxCustomProviders: DEFAULT_MISC_SIGNALS.mxCustomProviders } as MiscSignalsConfig
+  // it needs its own guard when ungated — otherwise it'd save fine even
+  // though the client visually locks this exact control. Left as stored,
+  // so an upgrade brings the entries back.
+  if (!entitlements.customListsEnabled && resolved.misc_signals) {
+    resolved.misc_signals = { ...resolved.misc_signals, mxCustomProviders: prevConfig.misc_signals.mxCustomProviders }
   }
-
-  if ('username_signals' in body && isValidSignalConfig(body.username_signals)) patch.username_signals = body.username_signals as UsernameSignalsConfig
-  if ('email_signals' in body && isValidSignalConfig(body.email_signals)) {
-    patch.email_signals = keepStoredStopForumSpamOptions(body.email_signals as EmailSignalsConfig, prevConfig.email_signals)
+  for (const [key, next] of Object.entries(resolved)) {
+    const changes = changedChecks(prevConfig[key as keyof ScannerConfig] as object, next)
+    if (changes) (patch as Record<string, unknown>)[key] = changes
   }
-  if ('account_signals' in body && isValidSignalConfig(body.account_signals)) patch.account_signals = body.account_signals as AccountSignalsConfig
-  if ('activity_signals' in body && isValidSignalConfig(body.activity_signals)) patch.activity_signals = body.activity_signals as ActivitySignalsConfig
-  if ('post_signals' in body && isValidSignalConfig(body.post_signals)) patch.post_signals = body.post_signals as PostSignalsConfig
-  if ('ip_signals' in body && isValidSignalConfig(body.ip_signals)) patch.ip_signals = body.ip_signals as IpSignalsConfig
 
   // Ephemeral mode's scans run via a caller-supplied BYO token (see
   // bot-scanner-routes.ts's tokenOverride), so the session's own token

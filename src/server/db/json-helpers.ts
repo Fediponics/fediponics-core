@@ -19,6 +19,9 @@ export function safeJsonParse<T>(raw: unknown, validate: (v: unknown) => v is T,
   return parsed
 }
 
+// For a JSON object column.
+export const isPlainRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
 // Shared by every db module that safeJsonParses a string[] column
 // (scanner-config.ts's *_custom fields, onboarding-posts.ts's excluded_locales).
 export const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string')

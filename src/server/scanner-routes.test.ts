@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import crypto from 'node:crypto'
+import { DEFAULT_MISC_SIGNALS, DEFAULT_USERNAME_SIGNALS } from '../shared/scanner-signal-configs.js'
 
 process.env.DB_PATH = ':memory:'
 process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
@@ -539,13 +540,12 @@ describe('Partial nested-signal POST /config bodies merge instead of overwrite',
   })
 })
 
-// Regression: storing the fully-merged nested-signal object (rather than
-// only what the caller actually customized) would freeze every sibling
-// check in the group at today's value the moment any one check is saved,
-// losing the "an unset field follows future default changes" guarantee the
-// old flat scalar columns had via stored(). These assert the raw stored JSON
-// stays sparse (only touched/non-default keys persisted).
-describe('Nested-signal POST /config bodies are stored sparse (only non-default keys)', () => {
+// A signal missing from a stored group reads as off, so saves must store
+// whole groups and a partial body must never drop the checks it omits.
+// A save stores only the checks it changed, so a check an admin never touched
+// stays unstored and reads through to the baseline. That keeps "added after
+// this instance existed" apart from "switched off by an admin".
+describe('Signal saves store only the checks they change', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
@@ -555,34 +555,45 @@ describe('Nested-signal POST /config bodies are stored sparse (only non-default 
       .get(instanceId) as { value: string | null }
     return row.value === null ? null : JSON.parse(row.value)
   }
+  const save = (cookie: string, body: object) =>
+    request(env.app).post('/api/scanner/config').set('Cookie', cookie).set('x-requested-with', 'test').send(body)
+  // An instance whose baseline predates `hex`, so it reads as off.
+  const seedWithoutHex = async () => {
+    const session = await env.seedSession()
+    const { hex: _hex, ...older } = DEFAULT_USERNAME_SIGNALS
+    env.db.default.prepare('UPDATE bot_scanner_config SET signal_baseline = ? WHERE instance_id = ?')
+      .run(JSON.stringify({ username_signals: older }), session.instanceId)
+    return session
+  }
 
-  it('saving one field only stores that field, not the whole resolved group', async () => {
+  it('saving one nested check stores only that check', async () => {
     const { cookie, instanceId } = await env.seedSession()
-    await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ipqs_email_signals: { honeypot: { enabled: true, score: 77 } } })
-
+    await save(cookie, { ipqs_email_signals: { honeypot: { enabled: true, score: 77 } } })
     expect(rawColumn(env, instanceId, 'ipqs_email_signals')).toEqual({ honeypot: { enabled: true, score: 77 } })
   })
 
-  it('saving a value equal to the code default clears the override', async () => {
+  it('a later save merges into what is stored', async () => {
     const { cookie, instanceId } = await env.seedSession()
-    await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ipqs_email_signals: { honeypot: { enabled: true, score: 77 } } })
+    await save(cookie, { username_signals: { hex: { enabled: false, score: 30 } } })
+    await save(cookie, { username_signals: { length: { enabled: false, score: 12 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ hex: { enabled: false, score: 30 }, length: { enabled: false, score: 12 } })
+    const get = await request(env.app).get('/api/scanner/config').set('Cookie', cookie)
+    expect(get.body.username_signals.trailingDigits).toEqual(DEFAULT_USERNAME_SIGNALS.trailingDigits)
+  })
 
-    await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      // false/50 matches DEFAULT_IPQS_EMAIL_SIGNALS.honeypot exactly.
-      .send({ ipqs_email_signals: { honeypot: { enabled: false, score: 50 } } })
+  it('an unrelated save, even one echoing the whole group, leaves a later signal unstored', async () => {
+    const { cookie, instanceId } = await seedWithoutHex()
+    const current = (await request(env.app).get('/api/scanner/config').set('Cookie', cookie)).body.username_signals
+    expect(current.hex.enabled).toBe(false)
+    await save(cookie, { username_signals: { ...current, length: { enabled: false, score: 12 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ length: { enabled: false, score: 12 } })
+  })
 
-    expect(rawColumn(env, instanceId, 'ipqs_email_signals')).toBeNull()
+  it('an admin turning a later signal on and then off again is stored as their choice', async () => {
+    const { cookie, instanceId } = await seedWithoutHex()
+    await save(cookie, { username_signals: { hex: { enabled: true, score: 30 } } })
+    await save(cookie, { username_signals: { hex: { enabled: false, score: 30 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ hex: { enabled: false, score: 30 } })
   })
 })
 
@@ -767,6 +778,20 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
     expect(config.misc_signals.nightSignup).toEqual({ enabled: false, score: 10 })
   })
 
+  it('keeps stored mxCustomProviders entries through an ungated save, so an upgrade brings them back', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const saved = { enabled: true, entries: [{ host: 'mailgun.org', score: 20 }] }
+    env.db.updateScannerConfig(instanceId, { misc_signals: { ...env.db.getOrCreateScannerConfig(instanceId).misc_signals, mxCustomProviders: saved } })
+    ungated()
+    const res = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ misc_signals: { nightSignup: { enabled: false, score: 10 } } })
+    expect(res.status).toBe(200)
+    expect(env.db.getOrCreateScannerConfig(instanceId).misc_signals.mxCustomProviders).toEqual(saved)
+  })
+
   it('saves misc_signals.mxCustomProviders normally when the caller\'s plan includes custom lists', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
@@ -817,7 +842,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
     env.db.updateScannerConfig(instanceId, {
       suspicious_tlds_custom: ['zzz'],
       commercial_keyword_lists: [{ code: 'en', label: 'English', enabled: true, score: 12, custom: ['buy'] }],
-      misc_signals: { nightSignup: { enabled: true, score: 35 }, mxCustomProviders: { enabled: true, entries: [{ host: 'evil.example', score: 50 }] } },
+      misc_signals: { ...DEFAULT_MISC_SIGNALS, nightSignup: { enabled: true, score: 35 }, mxCustomProviders: { enabled: true, entries: [{ host: 'evil.example', score: 50 }] } },
     })
 
     ungated() // downgrade: customListsEnabled is now false

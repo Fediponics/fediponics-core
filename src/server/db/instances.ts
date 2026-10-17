@@ -3,6 +3,8 @@ import { encrypt, decrypt } from '../encryption.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
 import { escapeLikePattern } from './like-utils.js'
+import { ensureScannerConfigRow, resetSignalBaselineIfUnsaved } from './scanner-config.js'
+import { runInstanceCreatedHooks, runInstanceActivatedHooks } from '../instance-hooks.js'
 
 // All known per-instance setting keys. Adding a new key here makes it visible
 // to TypeScript at every call site. If the key holds a secret, also add it to
@@ -215,9 +217,23 @@ export function getAllInstanceUrls(): string[] {
 }
 
 export function insertInstance(instanceUrl: string, clientId: string, clientSecret: string, scope: string): Instance {
-  db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
-    .run(newId(), instanceUrl, clientId, encrypt(clientSecret), scope)
+  const id = newId()
+  setUpNewInstance(id, () => {
+    db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
+      .run(id, instanceUrl, clientId, encrypt(clientSecret), scope)
+  })
   return getInstanceByUrl(instanceUrl)!
+}
+
+// Every step of creating an instance after `insertRow` writes its instances
+// row. Seeds the scanner config now, not on first use, so it gets the defaults
+// of the day it was created. Exported so test helpers create instances the same way.
+export function setUpNewInstance(id: string, insertRow: () => void): void {
+  db.transaction(() => {
+    insertRow()
+    ensureScannerConfigRow(id)
+  })()
+  runInstanceCreatedHooks(id)
 }
 
 export function isInstanceActivated(instanceId: string): boolean {
@@ -226,9 +242,18 @@ export function isInstanceActivated(instanceId: string): boolean {
 }
 
 // True only for the sign-in that activates the instance for the first time.
+// Its signal baselines move to that day's defaults unless something was
+// already saved: the row may date from an abandoned sign-in long before, and
+// an instance nobody has activated has no customer to give notice to.
 export function markInstanceActivated(instanceId: string): boolean {
-  return db.prepare('UPDATE instances SET activated_at = ? WHERE id = ? AND activated_at IS NULL')
-    .run(nowUnix(), instanceId).changes === 1
+  const first = db.transaction(() => {
+    const changed = db.prepare('UPDATE instances SET activated_at = ? WHERE id = ? AND activated_at IS NULL')
+      .run(nowUnix(), instanceId).changes === 1
+    if (changed) resetSignalBaselineIfUnsaved(instanceId)
+    return changed
+  })()
+  if (first) runInstanceActivatedHooks(instanceId)
+  return first
 }
 
 // Registered by an OAuth start that never completed, older than `olderThan`.

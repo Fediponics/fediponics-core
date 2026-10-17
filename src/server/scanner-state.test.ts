@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_MISC_SIGNALS } from '../shared/scanner-signal-configs.js'
 
 process.env.DB_PATH = ':memory:'
 
@@ -117,7 +118,7 @@ describe('scanner-state', () => {
     it('strips stored custom-list values when the caller is not entitled to them, same as scoring does', async () => {
       mods.db.updateScannerConfig(instanceId, {
         suspicious_tlds_custom: ['zzz'],
-        misc_signals: { nightSignup: { enabled: true, score: 35 }, mxCustomProviders: { enabled: true, entries: [{ host: 'evil.example', score: 50 }] } },
+        misc_signals: { ...DEFAULT_MISC_SIGNALS, nightSignup: { enabled: true, score: 35 }, mxCustomProviders: { enabled: true, entries: [{ host: 'evil.example', score: 50 }] } },
       })
       const { setEntitlementsHook } = await import('./entitlements-hooks.js')
       setEntitlementsHook(() => ({

@@ -10,7 +10,6 @@ import type { ScannerConfig } from './db/scanner-config.js'
 import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
 import {
   sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup,
-  DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
 } from '../shared/scanner-signal-configs.js'
 import { isValidRegexGroup } from '../shared/scanner-regex.js'
 
@@ -112,10 +111,22 @@ export function validateAndNormalizeThresholds(
   return { normalized: normalizeThresholds(effSilence, effSilenceOn, effFreeze, effFreezeOn, effSuspend, effSuspendOn) }
 }
 
-const PREVIEW_SIGNAL_FIELDS = [
+const FLAT_SIGNAL_GROUPS = [
   'username_signals', 'email_signals', 'account_signals',
   'activity_signals', 'post_signals', 'ip_signals',
 ] as const
+type FlatSignalGroup = typeof FLAT_SIGNAL_GROUPS[number]
+
+// Merges each flat signal group in `body` onto `base`'s, so a body without
+// some check (an older client, a partial API call) leaves it as it was rather
+// than off. Shared by POST /config and /preview so the two can't drift.
+export function mergeFlatSignalGroups(base: ScannerConfig, body: Record<string, unknown>): Partial<Pick<ScannerConfig, FlatSignalGroup>> {
+  const out: Record<string, object> = {}
+  for (const key of FLAT_SIGNAL_GROUPS) {
+    if (key in body && isValidSignalConfig(body[key])) out[key] = { ...base[key], ...(body[key] as object) }
+  }
+  return out as Partial<Pick<ScannerConfig, FlatSignalGroup>>
+}
 
 function dedupeCountryEntries(entries: CountryEntry[]): CountryEntry[] {
   return [...new Map(entries.map((e) => [e.code, e])).values()]
@@ -140,17 +151,16 @@ export function normalizeMiscSignals(v: Partial<MiscSignalsConfig>): Partial<Mis
 }
 
 // Nested-shape signal groups, each with its own sanitize function (shapes
-// differ from the flat {enabled, score} check), plus defaults to
-// sparsify against and an optional post-sanitize normalize step. Single
-// source of truth for POST /config and /preview so the two paths can't drift.
+// differ from the flat {enabled, score} check), plus an optional
+// post-sanitize normalize step. Single source of truth for POST /config
+// and /preview so the two paths can't drift.
 export const NESTED_SIGNAL_GROUPS = [
-  { key: 'ipqs_email_signals', sanitize: sanitizeIpqsEmailSignals, defaults: DEFAULT_IPQS_EMAIL_SIGNALS, normalize: (v: object) => v },
-  { key: 'ipqs_ip_signals', sanitize: sanitizeIpqsIpSignals, defaults: DEFAULT_IPQS_IP_SIGNALS, normalize: (v: object) => normalizeIpqsIpSignals(v as Partial<IpqsIpSignalsConfig>) },
-  { key: 'misc_signals', sanitize: sanitizeMiscSignals, defaults: DEFAULT_MISC_SIGNALS, normalize: (v: object) => normalizeMiscSignals(v as Partial<MiscSignalsConfig>) },
+  { key: 'ipqs_email_signals', sanitize: sanitizeIpqsEmailSignals, normalize: (v: object) => v },
+  { key: 'ipqs_ip_signals', sanitize: sanitizeIpqsIpSignals, normalize: (v: object) => normalizeIpqsIpSignals(v as Partial<IpqsIpSignalsConfig>) },
+  { key: 'misc_signals', sanitize: sanitizeMiscSignals, normalize: (v: object) => normalizeMiscSignals(v as Partial<MiscSignalsConfig>) },
 ] as const satisfies ReadonlyArray<{
   key: 'ipqs_email_signals' | 'ipqs_ip_signals' | 'misc_signals'
   sanitize: (v: unknown) => object
-  defaults: object
   normalize: (v: object) => object
 }>
 
@@ -275,9 +285,7 @@ export function buildPreviewConfig(
     if (isValidCustomKeywordGroups(v)) c.custom_keyword_groups = v
   }
 
-  for (const key of PREVIEW_SIGNAL_FIELDS) {
-    if (key in body && isValidSignalConfig(body[key])) target[key] = body[key]
-  }
+  Object.assign(c, mergeFlatSignalGroups(c, body))
   for (const entry of NESTED_SIGNAL_GROUPS) {
     if (entry.key in body) target[entry.key] = resolveNestedSignalGroup(entry, target[entry.key] as object, body[entry.key])
   }
