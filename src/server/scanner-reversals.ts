@@ -1,4 +1,4 @@
-import { getLatestScannerActionsByAccount, getLatestActionsByAccount, recordScannerAction } from './db/index.js'
+import { getLatestScannerActionsByAccount, getLatestActionsByAccount, getAccountsActionedAfter, recordScannerAction } from './db/index.js'
 import { getScannerScoringHook } from './scanner-hooks.js'
 import { reversalActionToRecord, type Action } from './scanner-run-helpers.js'
 import type { AdminAccount } from './scanner-types.js'
@@ -47,13 +47,20 @@ async function retractReversed(instanceId: string, instanceUrl: string, held: Ad
 
 // After a scan: retracts what the scoring hook still holds for listed
 // accounts that are clear again, whether or not the scan scored them.
+// `listedAfterId` is the newest action id from before the listing was fetched:
+// an account actioned since then shows its old state, so it waits a scan.
 // No request to Mastodon. Never throws.
-export async function retractReversals(instanceId: string, instanceUrl: string, listed: AdminAccount[]): Promise<void> {
+export async function retractReversals(instanceId: string, instanceUrl: string, listed: AdminAccount[], listedAfterId: number): Promise<void> {
   const hook = getScannerScoringHook()
   if (!hook?.heldAccountIds || !hook.recordReversed || !listed.length) return
   try {
-    const held = new Set(await hook.heldAccountIds({ instanceId, instanceUrl, among: listed.map((a) => a.id) }))
-    if (held.size) await retractReversed(instanceId, instanceUrl, listed.filter((a) => held.has(a.id)))
+    const ids = listed.map((a) => a.id)
+    const [held, stale] = await Promise.all([
+      hook.heldAccountIds({ instanceId, instanceUrl, among: ids }).then((h) => new Set(h)),
+      getAccountsActionedAfter(instanceId, listedAfterId, ids),
+    ])
+    const current = listed.filter((a) => held.has(a.id) && !stale.has(a.id))
+    if (current.length) await retractReversed(instanceId, instanceUrl, current)
   } catch (err) {
     console.error(`[scanner:${instanceId}] reversal check failed:`, err)
   }

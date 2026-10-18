@@ -243,4 +243,66 @@ describe('scan results commit', () => {
     expect(recordReversed.mock.calls[0][0].accountIds).toEqual([oneAccount.id])
     setScannerScoringHook(null)
   })
+
+  it.each(['suspended', 'frozen', 'silenced'] as const)('does not read its own %s action as an admin reversal', async (action) => {
+    const { db, instanceId, runScan } = await setup()
+    db.updateScannerConfig(instanceId, {
+      enabled: true,
+      suspend_enabled: action === 'suspended', suspend_threshold: 0,
+      freeze_enabled: action === 'frozen', freeze_threshold: 0,
+      silence_enabled: action === 'silenced', silence_threshold: 0,
+    })
+    // Like the real hook: holds what it was handed as actioned until it is retracted.
+    const held = new Set<string>()
+    const recordReversed = vi.fn(async ({ accountIds }: { accountIds: string[] }) => { accountIds.forEach(id => held.delete(id)) })
+    const { setScannerScoringHook } = await import('./scanner-hooks.js')
+    setScannerScoringHook({
+      scoreBatch: async () => new Map(), recordReversed,
+      recordActioned: async ({ accounts }) => { accounts.forEach(a => held.add(a.id)) },
+      heldAccountIds: async ({ among }) => among.filter(id => held.has(id)),
+    })
+    vi.stubGlobal('fetch', mockFetch([
+      { match: 'admin/accounts?limit=1', status: 200, body: [] },
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [oneAccount] },
+    ]))
+
+    expect((await runScan(instanceId)).actioned).toBe(1)
+
+    const logged = db.default.prepare('SELECT action, source FROM scanner_actions WHERE instance_id = ? ORDER BY id').all(instanceId)
+    expect(logged).toEqual([{ action, source: 'scanner' }])
+    expect(held.has(oneAccount.id)).toBe(true)
+    expect(recordReversed).not.toHaveBeenCalled()
+    setScannerScoringHook(null)
+  })
+
+  it('does not read its own escalation of a held account as an admin reversal', async () => {
+    const { db, instanceId, runScan } = await setup()
+    db.updateScannerConfig(instanceId, {
+      enabled: true, suspend_enabled: true, suspend_threshold: 0,
+      freeze_enabled: false, silence_enabled: false,
+    })
+    const held = new Set([oneAccount.id])
+    const recordReversed = vi.fn(async ({ accountIds }: { accountIds: string[] }) => { accountIds.forEach(id => held.delete(id)) })
+    const { setScannerScoringHook } = await import('./scanner-hooks.js')
+    setScannerScoringHook({
+      scoreBatch: async () => new Map(), recordReversed, recordActioned: async () => {},
+      heldAccountIds: async ({ among }) => among.filter(id => held.has(id)),
+    })
+    await db.recordScannerAction({
+      instanceId, accountId: oneAccount.id, action: 'silenced', source: 'scanner', username: oneAccount.username, score: 80, notify: false,
+    })
+    vi.stubGlobal('fetch', mockFetch([
+      { match: 'admin/accounts?limit=1', status: 200, body: [] },
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status: 200, body: [{ ...oneAccount, silenced: true }] },
+    ]))
+
+    expect((await runScan(instanceId)).actioned).toBe(1)
+
+    const logged = db.default.prepare('SELECT action, source FROM scanner_actions WHERE instance_id = ? ORDER BY id').all(instanceId)
+    expect(logged).toEqual([{ action: 'silenced', source: 'scanner' }, { action: 'suspended', source: 'scanner' }])
+    expect(recordReversed).not.toHaveBeenCalled()
+    setScannerScoringHook(null)
+  })
 })

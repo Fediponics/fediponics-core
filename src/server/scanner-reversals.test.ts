@@ -26,11 +26,11 @@ async function load() {
     held.push(accountId)
     return recordScannerAction({ instanceId, accountId, action, username: `u${accountId}`, score: 90, notify: false })
   }
-  const run = (listed: { id: string }[] = []) =>
-    retractReversals(instanceId, 'https://a.social', listed as never)
+  const run = (listed: { id: string }[] = [], listedAfterId = Number.MAX_SAFE_INTEGER) =>
+    retractReversals(instanceId, 'https://a.social', listed as never, listedAfterId)
   const actions = (accountId: string) =>
     (db.prepare('SELECT action FROM scanner_actions WHERE account_id = ? ORDER BY id').all(accountId) as { action: string }[]).map(r => r.action)
-  return { act, run, actions, recordReversed, setScannerScoringHook }
+  return { instanceId, act, run, actions, recordReversed, setScannerScoringHook }
 }
 
 const account = (id: string, state: Partial<{ suspended: boolean; silenced: boolean; disabled: boolean }> = {}) =>
@@ -85,5 +85,16 @@ describe('reversals outside the scan window', () => {
     expect(env.recordReversed).not.toHaveBeenCalled()
     // The scanner's own silence is gone, so the reversal is still logged.
     expect(env.actions('4')).toEqual(['silenced', 'unsilenced'])
+  })
+
+  it('leaves an account actioned after the listing was fetched for the next scan', async () => {
+    const { getLatestScannerActionId } = await import('./db/index.js')
+    await env.act('5', 'silenced')
+    const listedAfterId = await getLatestScannerActionId(env.instanceId)
+    // Suspended through the app while the scan ran; the listing predates it.
+    await env.act('5', 'suspended')
+    await env.run([account('5')], listedAfterId)
+    expect(env.recordReversed).not.toHaveBeenCalled()
+    expect(env.actions('5')).toEqual(['silenced', 'suspended'])
   })
 })

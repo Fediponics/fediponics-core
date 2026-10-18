@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/node'
-import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
+import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
@@ -173,6 +173,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
   const sfsRegion = getSfsRegion(instance_url)
 
+    // Taken before the listing: anything actioned after it, the listing can't show.
+    const listedAfterId = await getLatestScannerActionId(instanceId)
     const [instanceInfo, { data: accountsData }] = await Promise.all([
       // Best-effort: only feeds the language and approval-required signals, so a
       // failure shouldn't kill the scan. A 429 still aborts the run (RateLimitError).
@@ -394,7 +396,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
           instanceId, instanceUrl: instance_url, accounts: actionedAccounts,
         })
       }
-      await retractReversals(instanceId, instance_url, accounts)
+      await retractReversals(instanceId, instance_url, accounts, listedAfterId)
     }
 
     let actioned = 0, silenced = 0, frozen = 0, suspended = 0
