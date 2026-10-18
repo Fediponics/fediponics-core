@@ -315,6 +315,60 @@ describe('a never-before-seen instance linked by an existing user', () => {
   })
 })
 
+// An instance row can date from a sign-in nobody finished. The first real
+// sign-in moves its signal baseline to that day's defaults, once.
+describe('first sign-in resets an untouched signal baseline', () => {
+  let env: Env
+  beforeEach(async () => {
+    env = await loadApp()
+    instanceFetchSpy.mockReset()
+  })
+
+  async function link(cookie: string): Promise<string> {
+    const start = await request(env.app).post('/auth/link').set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ instance: 'http://mock.test' })
+    return new URL(start.body.url).searchParams.get('state')!
+  }
+  const baseline = (id: string) =>
+    JSON.parse((env.rawDb.prepare('SELECT signal_baseline FROM bot_scanner_config WHERE instance_id = ?').get(id) as { signal_baseline: string }).signal_baseline)
+  const setOlderBaseline = async (id: string) => {
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const { hex: _hex, ...older } = DEFAULT_USERNAME_SIGNALS
+    env.rawDb.prepare(`INSERT INTO bot_scanner_config (instance_id, signal_baseline) VALUES (?, ?)
+      ON CONFLICT (instance_id) DO UPDATE SET signal_baseline = excluded.signal_baseline`).run(id, JSON.stringify({ username_signals: older }))
+  }
+
+  it('resets on the first sign-in, and not on a later one', async () => {
+    const user = await env.seedSession({ instanceUrl: 'https://home.social' })
+    const mockId = insertInstance(env, 'http://mock.test')
+    await setOlderBaseline(mockId)
+
+    scriptMastodon('alice')
+    expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(302)
+    expect(baseline(mockId).username_signals.hex).toEqual({ enabled: true, score: 30 })
+
+    await setOlderBaseline(mockId)
+    scriptMastodon('bob')
+    await callback(env, await link(user.cookie), [user.cookie])
+    expect(baseline(mockId).username_signals.hex).toBeUndefined()
+  })
+
+  it('a failing activation hook does not block the sign-in or the reset', async () => {
+    const { addInstanceActivatedHook } = await import('./instance-hooks.js')
+    const hook = vi.fn(() => { throw new Error('boom') })
+    addInstanceActivatedHook(hook)
+    const user = await env.seedSession({ instanceUrl: 'https://home.social' })
+    const mockId = insertInstance(env, 'http://mock.test')
+    await setOlderBaseline(mockId)
+
+    scriptMastodon('alice')
+    expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(302)
+    expect(hook).toHaveBeenCalledWith(mockId)
+    expect(tokenFor(env, mockId, 'alice')).toBeDefined()
+    expect(baseline(mockId).username_signals.hex).toEqual({ enabled: true, score: 30 })
+  })
+})
+
 describe('the onSignedIn hook', () => {
   const onSignedIn = vi.fn()
   let env: Env

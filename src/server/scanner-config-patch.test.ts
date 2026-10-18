@@ -276,6 +276,17 @@ describe('buildPreviewConfig', () => {
     expect(env.db.getOrCreateScannerConfig(instanceId).misc_signals.suspiciousTlds.score).toEqual(before.misc_signals.suspiciousTlds.score)
   })
 
+  it('merges a partial flat group over the saved one, like a save does', () => {
+    const saved = { ...base, username_signals: { ...base.username_signals, hex: { enabled: false, score: 30 } } }
+    const result = env.patch.buildPreviewConfig({ username_signals: { length: { enabled: false, score: 12 } } }, saved)
+    if ('error' in result) throw new Error(result.error)
+    expect(result.username_signals).toEqual({
+      ...base.username_signals,
+      hex: { enabled: false, score: 30 },
+      length: { enabled: false, score: 12 },
+    })
+  })
+
   it('never sends more to a third-party lookup than the saved settings allow', () => {
     // Saved: Stop Forum Spam on with hashing; Gravatar and Tor off.
     const saved = {

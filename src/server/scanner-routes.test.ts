@@ -595,6 +595,15 @@ describe('Signal saves store only the checks they change', () => {
     await save(cookie, { username_signals: { hex: { enabled: false, score: 30 } } })
     expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ hex: { enabled: false, score: 30 } })
   })
+
+  it('a save over a corrupt group stores just the change; the rest reads from the baseline', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    env.db.default.prepare('UPDATE bot_scanner_config SET username_signals = ? WHERE instance_id = ?').run('{not json', instanceId)
+    await save(cookie, { username_signals: { length: { enabled: false, score: 12 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ length: { enabled: false, score: 12 } })
+    const get = await request(env.app).get('/api/scanner/config').set('Cookie', cookie)
+    expect(get.body.username_signals).toEqual({ ...DEFAULT_USERNAME_SIGNALS, length: { enabled: false, score: 12 } })
+  })
 })
 
 // Regression: isPartialSignalCheck only type-checked `score` as a number,

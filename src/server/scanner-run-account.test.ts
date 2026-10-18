@@ -101,6 +101,39 @@ async function setup() {
   return { db, instanceId, runScanForAccountId }
 }
 
+// The promise in the legal documents, end to end: a signal added after an
+// instance's baseline is not scored for it, while a new instance gets it.
+describe('scoring follows the instance\'s signal baseline', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+
+  const digitsAccount = { ...localAccount, username: 'digits123456', email: 'digits123456@example.social' }
+  const trailingDigitsReason = (reasons: string[]) => reasons.some((r) => r.startsWith('Username ends with 6+ digits'))
+  const scan = async (setUpRow: (rawDb: Awaited<ReturnType<typeof setup>>['db']['default'], id: string) => void) => {
+    const { db, instanceId, runScanForAccountId } = await setup()
+    setUpRow(db.default, instanceId)
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: `/api/v1/admin/accounts/${digitsAccount.id}`, status: 200, body: digitsAccount },
+    ]))
+    return (await runScanForAccountId(instanceId, digitsAccount.id)).preview[0].reasons
+  }
+
+  it('scores the signal for an instance created with today\'s defaults', async () => {
+    const reasons = await scan((rawDb, id) => rawDb.prepare('DELETE FROM bot_scanner_config WHERE instance_id = ?').run(id))
+    expect(trailingDigitsReason(reasons)).toBe(true)
+  })
+
+  it('does not score it for an instance whose baseline predates it', async () => {
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const { trailingDigits: _added, ...older } = DEFAULT_USERNAME_SIGNALS
+    const reasons = await scan((rawDb, id) => rawDb.prepare(
+      `INSERT INTO bot_scanner_config (instance_id, signal_baseline) VALUES (?, ?)
+       ON CONFLICT (instance_id) DO UPDATE SET signal_baseline = excluded.signal_baseline`
+    ).run(id, JSON.stringify({ username_signals: older })))
+    expect(trailingDigitsReason(reasons)).toBe(false)
+  })
+})
+
 describe('runScanForAccountId', () => {
   beforeEach(() => vi.unstubAllGlobals())
 
