@@ -1,11 +1,6 @@
 import { migrate } from '@blackglory/better-sqlite3-migrations'
 import db from './client.js'
 import { migrations } from './migrations/index.js'
-import { remapLegacyMigrationVersion } from './migrations/legacy-version-remap.js'
-
-// Runs on every boot; a no-op once a database has already been remapped
-// (see legacy-version-remap.ts for why this exists).
-remapLegacyMigrationVersion(db)
 
 migrate(db, migrations, { throwOnNewerVersion: true })
 
