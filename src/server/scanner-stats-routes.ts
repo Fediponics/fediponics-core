@@ -13,16 +13,17 @@ router.get('/stats', (req: Request, res: Response) => {
   res.json(getScannerStats(instanceId))
 })
 
-// GET /api/scanner/stats/action-counts?year=&month= — scoring-signal breakdown
-// for this instance's actioned accounts, optionally scoped to a month/year.
+// GET /api/scanner/stats/action-counts?year=&month=&sort=count|points — scoring-signal
+// breakdown for this instance's actioned accounts, optionally scoped to a month/year.
 router.get('/stats/action-counts', (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const yearRaw = parseInt(String(req.query.year), 10)
   const monthRaw = parseInt(String(req.query.month), 10)
   const year = Number.isInteger(yearRaw) && yearRaw >= 2000 && yearRaw <= 3000 ? yearRaw : undefined
   const month = year != null && Number.isInteger(monthRaw) && monthRaw >= 1 && monthRaw <= 12 ? monthRaw : undefined
+  const sort = req.query.sort === 'points' ? 'points' : 'count'
   try {
-    res.json(getAppScannerReasonCounts(instanceId, { year, month }))
+    res.json(getAppScannerReasonCounts(instanceId, { year, month, sort }))
   } catch (err) {
     console.error('[action-counts]', err)
     res.status(500).json({ error: 'Failed to compute reason counts' })

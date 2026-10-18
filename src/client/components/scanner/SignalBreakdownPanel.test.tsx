@@ -12,9 +12,9 @@ function jsonResponse(body: unknown, ok = true) {
   return { ok, json: async () => body }
 }
 
-function counts(overrides: Partial<{ counts: { reason: string; count: number }[]; debug: { total_actioned: number; has_signals: number } }> = {}) {
+function counts(overrides: Partial<{ counts: { reason: string; count: number; points?: number }[]; debug: { total_actioned: number; has_signals: number } }> = {}) {
   return {
-    counts: [{ reason: 'Known bot pattern', count: 8 }, { reason: 'Suspicious bio', count: 2 }],
+    counts: [{ reason: 'Known bot pattern', count: 8, points: 8 }, { reason: 'Suspicious bio', count: 2, points: 30 }],
     debug: { total_actioned: 10, has_signals: 10 },
     ...overrides,
   }
@@ -96,5 +96,45 @@ describe('SignalBreakdownPanel', () => {
       expect(lastCall).toContain('year=')
       expect(lastCall).not.toContain('month=')
     })
+  })
+
+  it('refetches ranked by points and shows each signal\'s points beside its percentage', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(counts()))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    await screen.findByText('Known bot pattern')
+    expect(fetchMock.mock.calls[0][0]).not.toContain('sort=')
+    expect(screen.queryByText('30 pts')).toBeNull()
+
+    fetchMock.mockResolvedValue(jsonResponse(counts({
+      counts: [{ reason: 'Suspicious bio', count: 2, points: 30 }, { reason: 'Known bot pattern', count: 8, points: 8 }],
+    })))
+    await userEvent.click(screen.getByRole('button', { name: 'Points' }))
+    expect(await screen.findByText('30 pts')).toBeInTheDocument()
+    expect(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]).toContain('sort=points')
+    expect(screen.getByText('20.00%')).toBeInTheDocument()
+    expect(screen.getByText(/Ranked by total points added/)).toBeInTheDocument()
+  })
+
+  it('keeps showing the frequency ranking until the points ranking arrives', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(counts()))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    await screen.findByText('Known bot pattern')
+
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    await userEvent.click(screen.getByRole('button', { name: 'Points' }))
+    expect(screen.getByRole('button', { name: 'Points' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText(/pts$/)).toBeNull()
+    expect(screen.queryByText(/Ranked by total points added/)).toBeNull()
+  })
+
+  it('reads a row without points as 0 points', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(counts({ counts: [{ reason: 'Empty bio', count: 8 }] })))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<SignalBreakdownPanel endpoint="/api/app/signals" />)
+    await screen.findByText('Empty bio')
+    await userEvent.click(screen.getByRole('button', { name: 'Points' }))
+    expect(await screen.findByText('0 pts')).toBeInTheDocument()
   })
 })

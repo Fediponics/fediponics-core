@@ -195,7 +195,8 @@ export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
       // or out-of-range month is dropped rather than forming an invalid date.
       const year = Number.isInteger(yearRaw) && yearRaw >= 2000 && yearRaw <= 3000 ? yearRaw : undefined
       const month = year != null && Number.isInteger(monthRaw) && monthRaw >= 1 && monthRaw <= 12 ? monthRaw : undefined
-      res.json(getAppScannerReasonCounts(parseOptionalId(req.query.instance_id), { year, month }))
+      const sort = req.query.sort === 'points' ? 'points' : 'count'
+      res.json(getAppScannerReasonCounts(parseOptionalId(req.query.instance_id), { year, month, sort }))
     } catch (err) {
       console.error('[action-counts]', err)
       res.status(500).json({ error: 'Failed to compute reason counts' })

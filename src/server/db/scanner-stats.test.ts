@@ -14,7 +14,7 @@ type RawDb = { prepare(sql: string): { run(...args: unknown[]): void } }
 function insertAction(
   rawDb: RawDb,
   instanceId: string,
-  opts: { action?: string; actionedAt?: number; signals?: { key: string }[] } = {},
+  opts: { action?: string; actionedAt?: number; signals?: { key: string; score?: number }[] } = {},
 ) {
   rawDb.prepare(`
     INSERT INTO scanner_actions (instance_id, account_id, action, actioned_at, scan_signals)
@@ -227,7 +227,7 @@ describe('scanner-stats', () => {
       }
 
       const before = db.getAppScannerReasonCounts(instanceId, { year: 2025, month: 3 })
-      expect(before.counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+      expect(before.counts).toEqual([{ reason: 'Username ends with digits', count: 1, points: 0 }])
       expect(before.debug).toEqual({ total_actioned: 5, has_signals: 5 })
 
       db.rollUpAndDeleteScannerActions(at('2025-06-01T00:00:00Z'))
@@ -269,14 +269,14 @@ describe('scanner-stats', () => {
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'digitRatio' }] })
       const { counts } = db.getAppScannerReasonCounts()
-      expect(counts).toContainEqual({ reason: 'Username ends with digits', count: 2 })
-      expect(counts).toContainEqual({ reason: 'Username is mostly digits', count: 1 })
+      expect(counts).toContainEqual({ reason: 'Username ends with digits', count: 2, points: 0 })
+      expect(counts).toContainEqual({ reason: 'Username is mostly digits', count: 1, points: 0 })
     })
 
     it('falls back to the raw key when no label is registered for it', () => {
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'totallyUnknownKey' }] })
       const { counts } = db.getAppScannerReasonCounts()
-      expect(counts).toContainEqual({ reason: 'totallyUnknownKey', count: 1 })
+      expect(counts).toContainEqual({ reason: 'totallyUnknownKey', count: 1, points: 0 })
     })
 
     it('only counts silenced/frozen/suspended/sensitized actions, not "none"', () => {
@@ -307,7 +307,7 @@ describe('scanner-stats', () => {
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
       insertAction(rawDb as RawDb, r2, { signals: [{ key: 'trailingDigits' }] })
       const { counts } = db.getAppScannerReasonCounts(instanceId)
-      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1, points: 0 }])
     })
 
     it('filters to a specific year+month window', () => {
@@ -316,7 +316,7 @@ describe('scanner-stats', () => {
       insertAction(rawDb as RawDb, instanceId, { actionedAt: inWindow, signals: [{ key: 'trailingDigits' }] })
       insertAction(rawDb as RawDb, instanceId, { actionedAt: outOfWindow, signals: [{ key: 'digitRatio' }] })
       const { counts } = db.getAppScannerReasonCounts(undefined, { year: 2025, month: 3 })
-      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1, points: 0 }])
     })
 
     it('filters to a whole year when only year is given', () => {
@@ -325,7 +325,7 @@ describe('scanner-stats', () => {
       insertAction(rawDb as RawDb, instanceId, { actionedAt: inYear, signals: [{ key: 'trailingDigits' }] })
       insertAction(rawDb as RawDb, instanceId, { actionedAt: outOfYear, signals: [{ key: 'digitRatio' }] })
       const { counts } = db.getAppScannerReasonCounts(undefined, { year: 2025 })
-      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1, points: 0 }])
     })
 
     it('falls back to a whole-year window when month is out of range (defensive against an invalid date string)', () => {
@@ -335,7 +335,7 @@ describe('scanner-stats', () => {
       insertAction(rawDb as RawDb, instanceId, { actionedAt: outOfYear, signals: [{ key: 'digitRatio' }] })
       // month:13 is invalid, so this degrades to the validYear-only branch (whole 2025).
       const { counts } = db.getAppScannerReasonCounts(undefined, { year: 2025, month: 13 })
-      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1 }])
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 1, points: 0 }])
     })
 
     it('sorts counts descending and truncates to the limit', () => {
@@ -344,14 +344,53 @@ describe('scanner-stats', () => {
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }] })
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'digitRatio' }] })
       const { counts } = db.getAppScannerReasonCounts(undefined, {}, 1)
-      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 3 }])
+      expect(counts).toEqual([{ reason: 'Username ends with digits', count: 3, points: 0 }])
     })
 
     it('sums multiple signals from the same action row', () => {
       insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits' }, { key: 'digitRatio' }] })
       const { counts } = db.getAppScannerReasonCounts()
-      expect(counts).toContainEqual({ reason: 'Username ends with digits', count: 1 })
-      expect(counts).toContainEqual({ reason: 'Username is mostly digits', count: 1 })
+      expect(counts).toContainEqual({ reason: 'Username ends with digits', count: 1, points: 0 })
+      expect(counts).toContainEqual({ reason: 'Username is mostly digits', count: 1, points: 0 })
+    })
+
+    it('sums each signal\'s scores into points, including variable scores', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits', score: 1 }, { key: 'digitRatio', score: 4 }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits', score: 1 }, { key: 'digitRatio', score: 2.5 }] })
+      const { counts } = db.getAppScannerReasonCounts()
+      expect(counts).toContainEqual({ reason: 'Username ends with digits', count: 2, points: 2 })
+      expect(counts).toContainEqual({ reason: 'Username is mostly digits', count: 2, points: 6.5 })
+    })
+
+    it('ranks by points and cuts the top-N by points when sort is points', () => {
+      for (let i = 0; i < 3; i++) insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits', score: 1 }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'digitRatio', score: 10 }] })
+      expect(db.getAppScannerReasonCounts(undefined, {}, 1).counts).toEqual([{ reason: 'Username ends with digits', count: 3, points: 3 }])
+      expect(db.getAppScannerReasonCounts(undefined, { sort: 'points' }, 1).counts).toEqual([{ reason: 'Username is mostly digits', count: 1, points: 10 }])
+    })
+
+    it('breaks a frequency tie on points', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits', score: 1 }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'digitRatio', score: 10 }] })
+      expect(db.getAppScannerReasonCounts(undefined, {}, 1).counts).toEqual([{ reason: 'Username is mostly digits', count: 1, points: 10 }])
+    })
+
+    it('breaks a points tie on frequency', () => {
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'digitRatio', score: 6 }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits', score: 3 }] })
+      insertAction(rawDb as RawDb, instanceId, { signals: [{ key: 'trailingDigits', score: 3 }] })
+      expect(db.getAppScannerReasonCounts(undefined, { sort: 'points' }, 1).counts).toEqual([{ reason: 'Username ends with digits', count: 2, points: 6 }])
+    })
+
+    it('keeps points after old action records are rolled up and deleted', () => {
+      const at = (iso: string) => Math.floor(Date.parse(iso) / 1000)
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: at('2025-03-10T00:00:00Z'), signals: [{ key: 'digitRatio', score: 3 }] })
+      insertAction(rawDb as RawDb, instanceId, { actionedAt: at('2025-03-20T00:00:00Z'), signals: [{ key: 'digitRatio', score: 5 }] })
+      const before = db.getAppScannerReasonCounts(instanceId, { year: 2025, month: 3, sort: 'points' })
+      expect(before.counts).toEqual([{ reason: 'Username is mostly digits', count: 2, points: 8 }])
+      db.rollUpAndDeleteScannerActions(at('2025-03-15T00:00:00Z'))
+      db.rollUpAndDeleteScannerActions(at('2025-06-01T00:00:00Z'))
+      expect(db.getAppScannerReasonCounts(instanceId, { year: 2025, month: 3, sort: 'points' })).toEqual(before)
     })
   })
 })
