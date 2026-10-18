@@ -12,6 +12,16 @@ describe('remapLegacyMigrationVersion', () => {
     expect(db.pragma('user_version', { simple: true })).toBe(1)
   })
 
+  it('leaves a database that reached version 26 through the new chain alone', () => {
+    const db = new Database(':memory:')
+    db.exec('CREATE TABLE scanner_action_monthly_totals (instance_id TEXT)')
+    db.pragma('user_version = 26')
+
+    remapLegacyMigrationVersion(db)
+
+    expect(db.pragma('user_version', { simple: true })).toBe(26)
+  })
+
   it('is a no-op for a database already at the baseline version', () => {
     const db = new Database(':memory:')
     db.pragma('user_version = 1')
