@@ -17,11 +17,6 @@ function sfsCacheKey(email: string, hashEmail: boolean): string {
   return hashEmail ? `md5:${email.trim().toLowerCase()}` : email
 }
 
-// Hashed and plain lookups can answer differently, so they're cached apart.
-function sfsCacheKey(email: string, hashEmail: boolean): string {
-  return hashEmail ? `md5:${email.trim().toLowerCase()}` : email
-}
-
 export type { ScoringOptions }
 
 export async function scoreAccount(

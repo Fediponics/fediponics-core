@@ -7,10 +7,9 @@ export interface InstanceDeletionHooks {
   // (better-sqlite3 requirement) in deleteInstanceData below.
   onDeleteInstance?: (instanceId: string) => void
   // Post-commit counterpart to onDeleteInstance, for cleanup that can't run
-  // inside that transaction — anything async, or that talks to a third
-  // party (SaaS uses it to cancel the instance's billing). Best-effort: the
-  // data is already deleted by the time it runs, so a failure here is
-  // reported, not surfaced as a failed deletion.
+  // inside that transaction — anything async, or that talks to an external
+  // service. Best-effort: the data is already deleted by the time it runs, so
+  // a failure here is reported, not surfaced as a failed deletion.
   onInstanceDeleted?: (instanceId: string) => void | Promise<void>
 }
 
@@ -43,13 +42,11 @@ export function createInstanceDeleter(hooks: InstanceDeletionHooks) {
   // rethrows: the instance is already gone, so reporting a 500 here would
   // tell the caller their deletion failed when it didn't.
   //
-  // Deliberately awaited before the response, despite putting a network call
-  // on a user-facing DELETE. SaaS hangs subscription cancellation off this
-  // hook, and backgrounding it would mean a crash or deploy in the gap
-  // leaves a deleted account still being charged — silently, and in the
-  // customer's pocket. A bounded wait (the billing client caps its own
-  // requests at 10s) on an action the user explicitly confirmed is the
-  // better trade.
+  // Deliberately awaited before the response, despite possibly putting a
+  // network call on a user-facing DELETE. Backgrounding the hook would mean a
+  // crash or deploy in the gap silently skips its cleanup. A bounded wait on
+  // an action the user explicitly confirmed is the better trade; hook
+  // implementations should enforce their own timeouts.
   const afterInstanceDeleted = async (instance_id: string) => {
     try {
       await hooks.onInstanceDeleted?.(instance_id)

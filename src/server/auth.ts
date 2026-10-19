@@ -824,7 +824,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       // When Mastodon can't be asked, the role recorded at the last successful check decides, as above.
       const storedRole = db.prepare('SELECT role FROM tokens WHERE id = ?').get(token.id) as { role: string | null } | undefined
       const storedAnswer = storedRole?.role ? 'allowed' : 'forbidden'
-      if (token.access_token === null) return storedAnswer
+      if (!token.access_token) return storedAnswer
       const staff = await checkStaffRole(token.instance_url, token.access_token)
       if (staff === 'token_rejected') return 'sign_in_again'
       if (staff === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'
