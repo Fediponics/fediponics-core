@@ -44,7 +44,6 @@ app.post('/mock-control/reset', (_req: Request, res: Response) => {
   mockAccounts = defaultMockAccounts()
   mockDomainBlocks = []
   mockDomainAllows = []
-  for (const key of Object.keys(mockIftasCsv)) delete mockIftasCsv[key]
   res.json({ ok: true })
 })
 
@@ -275,9 +274,8 @@ app.get('/api/v1/admin/reports', (_req: Request, res: Response) => {
 
 // --- Federation / email / IP block lists ---
 // email_domain_blocks and ip_blocks return empty arrays; nothing under test
-// needs them seeded. domain_blocks and domain_allows are stateful (below):
-// IFTAS e2e tests need to seed pre-existing blocks/allows to exercise
-// conflict detection, and to see blocks the app itself creates/updates/deletes.
+// needs them seeded. domain_blocks and domain_allows are stateful (below),
+// so tests can seed blocks/allows and see ones the app itself creates/deletes.
 
 app.get('/api/v1/admin/email_domain_blocks', (_req: Request, res: Response) => {
   res.json([])
@@ -292,9 +290,7 @@ app.get('/api/v1/admin/ip_blocks', (_req: Request, res: Response) => {
 // its create-conflict behavior (a POST for a domain that already has a block
 // 422s with `existing_domain_block`, regardless of the requested severity —
 // see Api::V1::Admin::DomainBlocksController#create/#conflicts_with_existing_block?
-// in Mastodon's own source) so iftas-sync.ts's 422-recovery path, including
-// the PUT-based severity upgrade, is exercised for real over HTTP rather
-// than only in mocked unit tests.
+// in Mastodon's own source).
 
 interface MockDomainBlock {
   id: string
@@ -313,9 +309,7 @@ let mockDomainAllows: { id: string; domain: string; created_at: string }[] = []
 let nextBlockId = 1
 let nextAllowId = 1
 
-// POST /mock-control/domain-blocks — replace the full seeded block list
-// (e.g. to pre-block a domain at a given severity before an IFTAS refresh,
-// to exercise the "already blocked" conflict/upgrade paths).
+// POST /mock-control/domain-blocks — replace the full seeded block list.
 app.post('/mock-control/domain-blocks', (req: Request, res: Response) => {
   const blocks = req.body as Partial<MockDomainBlock>[]
   mockDomainBlocks = blocks.map((b) => ({
@@ -373,15 +367,6 @@ app.post('/api/v1/admin/domain_blocks', (req: Request, res: Response) => {
   res.json(block)
 })
 
-// PUT /api/v1/admin/domain_blocks/:id — used to upgrade an existing block's
-// severity (see tryRecoverDuplicateBlock in iftas-sync.ts).
-app.put('/api/v1/admin/domain_blocks/:id', (req: Request, res: Response) => {
-  const block = mockDomainBlocks.find((b) => b.id === req.params.id)
-  if (!block) { res.status(404).json({ error: 'Record not found' }); return }
-  Object.assign(block, req.body as Partial<MockDomainBlock>)
-  res.json(block)
-})
-
 // DELETE /api/v1/admin/domain_blocks/:id
 app.delete('/api/v1/admin/domain_blocks/:id', (req: Request, res: Response) => {
   const before = mockDomainBlocks.length
@@ -392,27 +377,6 @@ app.delete('/api/v1/admin/domain_blocks/:id', (req: Request, res: Response) => {
 
 app.get('/api/v1/admin/domain_allows', (_req: Request, res: Response) => {
   res.json(mockDomainAllows)
-})
-
-// --- IFTAS list CSV exports ---
-// refreshIftasList fetches each list's CSV directly from its configured URL
-// (not through the Mastodon instance at all — see iftas-catalog.ts). For e2e
-// tests IFTAS_CSV_BASE_URL is pointed at this mock server, so each list's
-// csvUrl becomes `${MOCK_BASE}/mock-iftas/<listId>` instead of the real
-// Google Sheets export.
-
-const mockIftasCsv: Record<string, string> = {}
-
-// POST /mock-control/iftas-csv/:listId — body: { csv: "<raw CSV text>" }.
-// Use Mastodon's own admin-import CSV shape:
-//   #domain,#severity,#reject_media,#reject_reports,#public_comment,#obfuscate
-app.post('/mock-control/iftas-csv/:listId', (req: Request, res: Response) => {
-  mockIftasCsv[String(req.params.listId)] = (req.body as { csv: string }).csv
-  res.json({ ok: true })
-})
-
-app.get('/mock-iftas/:listId', (req: Request, res: Response) => {
-  res.type('text/csv').send(mockIftasCsv[String(req.params.listId)] ?? '#domain,#severity,#reject_media,#reject_reports,#public_comment,#obfuscate\n')
 })
 
 // --- Instance info (proxied) ---
