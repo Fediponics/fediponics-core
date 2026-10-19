@@ -5,6 +5,9 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import ReportsTab from './ReportsTab.tsx'
 
+const { refreshTabBadges } = vi.hoisted(() => ({ refreshTabBadges: vi.fn() }))
+vi.mock('../lib/useTabBadges.ts', () => ({ refreshTabBadges }))
+
 afterEach(() => vi.unstubAllGlobals())
 
 function jsonResponse(body: unknown, ok = true) {
@@ -214,8 +217,10 @@ describe('ReportsTab — resolve / reopen', () => {
     renderTab()
     await screen.findByText('Target User')
 
+    refreshTabBadges.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Resolve' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/reports/1/resolve', expect.objectContaining({ method: 'POST' })))
+    await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledTimes(1))
   })
 
   it('reopens a resolved report', async () => {
@@ -227,8 +232,10 @@ describe('ReportsTab — resolve / reopen', () => {
     renderTab()
     await screen.findByText('Target User')
 
+    refreshTabBadges.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Reopen' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/reports/1/reopen', expect.objectContaining({ method: 'POST' })))
+    await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledTimes(1))
   })
 })
 

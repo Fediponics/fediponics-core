@@ -11,12 +11,18 @@ import type { DashboardTabDef } from '../lib/appTabs.tsx'
 export interface ScannerStatus { enabled: boolean; is_scanning: boolean }
 export interface RateLimitInfo { limit: number; remaining: number; reset: string }
 
-function NavButton({ tab, active, onClick, scannerStatus, small }: {
+const BADGE_TONES: Record<string, string> = {
+  review_log: 'bg-yellow-100 text-yellow-700',
+  reports: 'bg-red-100 text-red-700',
+}
+
+function NavButton({ tab, active, onClick, scannerStatus, small, badge }: {
   tab: DashboardTabDef
   active: boolean
   onClick: () => void
   scannerStatus: ScannerStatus | null
   small?: boolean
+  badge?: string
 }) {
   return (
     <button
@@ -29,6 +35,11 @@ function NavButton({ tab, active, onClick, scannerStatus, small }: {
     >
       <span>{tab.icon}</span>
       <span className="flex-1">{tab.label}</span>
+      {badge && (
+        <span className={`min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-xs font-semibold text-center tabular-nums ${BADGE_TONES[tab.id] ?? 'bg-gray-200/80 text-gray-700'}`}>
+          {badge}
+        </span>
+      )}
       {tab.id === 'bot_scanner' && scannerStatus && (
         scannerStatus.is_scanning ? (
           <span className="relative flex h-2 w-2">
@@ -69,11 +80,13 @@ interface DashboardSidebarProps {
   navOpen: boolean
   onCloseNav: () => void
   onHello?: (e: React.MouseEvent<HTMLElement>) => void
+  // Count shown beside an instance tab, keyed by tab id.
+  tabBadges?: Record<string, string>
 }
 
 export default function DashboardSidebar({
   auth, activeTab, scannerStatus, rateLimits, instanceTabs, settingsTab, footerTabs, appTabs,
-  showAdmin, onLogout,
+  showAdmin, onLogout, tabBadges,
   onSelectTab, isCurrentAuthedHost, navOpen, onCloseNav, onHello,
 }: DashboardSidebarProps) {
   const [adminFlyoutOpen, setAdminFlyoutOpen] = useState(false)
@@ -127,7 +140,7 @@ export default function DashboardSidebar({
           <div key={tab.id}>
             <NavButton
               tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
-              scannerStatus={scannerStatus}
+              scannerStatus={scannerStatus} badge={tabBadges?.[tab.id]}
             />
             {/* Child tabs (parentId) only surface once you're inside the
                 parent feature — indented and styled as a sub-page, not a

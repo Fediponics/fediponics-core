@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import Dashboard from 'saas_else_core/pages/Dashboard'
 import type { AuthStatus } from '../auth-types.ts'
@@ -87,5 +87,33 @@ describe('Dashboard with an active or absent subscription flag', () => {
     expect(screen.getByTestId('sidebar').textContent).toContain('bot_scanner')
     expect(MockEventSource.instances).toHaveLength(1)
     expect(fetchedUrls()).toContain('/api/rate-limits')
+  })
+})
+
+describe('Dashboard tab badges', () => {
+  const countCalls = () => fetchedUrls().filter(u => u.startsWith('/api/scanner/scan-results/pending-count')).length
+  const emit = (data: object) => act(() => {
+    MockEventSource.instances[0].onmessage?.({ data: JSON.stringify(data) } as MessageEvent<string>)
+  })
+
+  it('recounts when a scan finishes, not on the first state message', async () => {
+    renderAt('/')
+    expect(countCalls()).toBe(1)
+    emit({ _type: 'scanner_state', enabled: true, is_scanning: false })
+    expect(countCalls()).toBe(1)
+    emit({ _type: 'scanner_state', enabled: true, is_scanning: true })
+    emit({ _type: 'scanner_state', enabled: true, is_scanning: false })
+    expect(countCalls()).toBe(2)
+  })
+
+  it('skips the reports count when the plan lacks reports', () => {
+    renderAt('/', { entitlements: { reports: false } as AuthStatus['entitlements'] })
+    expect(countCalls()).toBe(1)
+    expect(fetchedUrls().some(u => u.startsWith('/api/admin/reports'))).toBe(false)
+  })
+
+  it('fetches the reports count when reports are entitled', () => {
+    renderAt('/')
+    expect(fetchedUrls()).toContain('/api/admin/reports?limit=11')
   })
 })

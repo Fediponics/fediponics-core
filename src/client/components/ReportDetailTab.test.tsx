@@ -4,6 +4,9 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import ReportDetailTab from './ReportDetailTab.tsx'
+
+const { refreshTabBadges } = vi.hoisted(() => ({ refreshTabBadges: vi.fn() }))
+vi.mock('../lib/useTabBadges.ts', () => ({ refreshTabBadges }))
 import type { AdminReport, AccountDetail } from './reportDetail/types.ts'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -234,8 +237,10 @@ describe('ReportDetailTab — moderation actions', () => {
     renderTab()
     await screen.findByText('Report #7')
 
+    refreshTabBadges.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Mark as resolved' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/reports/7/resolve', expect.objectContaining({ method: 'POST' })))
+    await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledTimes(1))
   })
 
   it('opens a confirmation modal for a destructive action and confirms it', async () => {
@@ -356,10 +361,12 @@ describe('ReportDetailTab — moderation actions', () => {
     renderTab()
     await screen.findByText('Report #7')
 
+    refreshTabBadges.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Delete Posts' }))
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/statuses/s1', expect.objectContaining({ method: 'DELETE' })))
+    await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledTimes(1))
   })
 
   it('disables Delete Posts when there are no reported posts', async () => {

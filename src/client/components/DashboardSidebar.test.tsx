@@ -182,3 +182,14 @@ describe('DashboardSidebar — mobile nav overlay', () => {
     expect(container.querySelector('.bg-black\\/20')).not.toBeInTheDocument()
   })
 })
+
+describe('DashboardSidebar — tab badges', () => {
+  it('shows a badge beside the matching instance tab only', () => {
+    renderSidebar({
+      instanceTabs: [tab('review_log', 'Review Log', '🔍'), tab('reports', 'Reports', '🚩')],
+      tabBadges: { reports: '10+' },
+    })
+    expect(screen.getByText('Reports').closest('button')).toHaveTextContent('10+')
+    expect(screen.getByText('Review Log').closest('button')!.textContent).toBe('🔍Review Log')
+  })
+})

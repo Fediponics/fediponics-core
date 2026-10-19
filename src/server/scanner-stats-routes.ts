@@ -3,7 +3,7 @@
 // (/api/scanner), so these stay per-instance Mastodon admin/moderator routes —
 // see the audience note at the top of scanner-routes.ts.
 import { Router, Request, Response } from 'express'
-import { getScannerStats, getScannerStatsHistory, getScannerStatsByDay, getScannerStatsByMonth, getAppScannerReasonCounts, getAccountScanResults, getAccountScanResult, deleteAccountScanResult } from './db/index.js'
+import { getScannerStats, getScannerStatsHistory, getScannerStatsByDay, getScannerStatsByMonth, getAppScannerReasonCounts, getAccountScanResults, getAccountScanResult, deleteAccountScanResult, countPendingReviewLogResults } from './db/index.js'
 
 const router = Router()
 
@@ -64,6 +64,13 @@ router.get('/stats/daily', (req: Request, res: Response) => {
 router.get('/scan-results', async (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   res.json(await getAccountScanResults(instanceId))
+})
+
+// GET /api/scanner/scan-results/pending-count — Review Log signups awaiting
+// approval, for the sidebar badge. Registered before /:accountId.
+router.get('/scan-results/pending-count', async (req: Request, res: Response) => {
+  const instanceId = req.session!.instance.id
+  res.json({ count: await countPendingReviewLogResults(instanceId) })
 })
 
 // GET /api/scanner/scan-results/:accountId — single account's latest result,

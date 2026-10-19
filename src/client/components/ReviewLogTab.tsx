@@ -11,6 +11,7 @@ import { fetchAccountIps } from './scanner/fetchAccountIps.ts'
 import { fetchLiveAccountStatuses, mergeLiveStatus } from './scanner/lastScanLive.ts'
 import { CopyResultsButton } from './CopyResultsButton.tsx'
 import { formatScanResultMarkdown } from '../lib/scanResultMarkdown.ts'
+import { refreshTabBadges } from '../lib/useTabBadges.ts'
 
 type ActionType = 'silence' | 'disable' | 'suspend'
 type ReverseAction = 'unsuspend' | 'unsilence'
@@ -118,6 +119,13 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
 
   const removeFromList = useCallback((accountId: string) => {
     void apiFetch(`/api/scanner/scan-results/${encodeURIComponent(accountId)}`, { method: 'DELETE' })
+      .then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`) })
+      .catch((err) => {
+        // Reload so the row the server kept reappears and matches the badge.
+        console.warn('ReviewLogTab: remove failed', err)
+        setRefreshKey((k) => k + 1)
+      })
+      .finally(refreshTabBadges)
     setResults((prev) => prev?.filter((r) => r.account_id !== accountId) ?? prev)
   }, [])
 

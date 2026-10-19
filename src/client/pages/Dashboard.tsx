@@ -1,7 +1,7 @@
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { apiFetch, onRateLimitUpdate } from '../lib/api.ts'
 import { parseSseEvent } from '../lib/sseEvent.ts'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useHelloEmoji } from 'saas_else_core/lib/useHelloEmoji'
 import { DASHBOARD_ROOT_ID } from '../lib/dashboardRoot.ts'
 import { AuthStatus } from '../auth-types.ts'
@@ -13,6 +13,7 @@ import { appTabs as SAAS_APP_TABS, footerTabs as SAAS_FOOTER_TABS } from 'saas_e
 import DashboardHeader from '../components/DashboardHeader.tsx'
 import DashboardSidebar, { type ScannerStatus, type RateLimitInfo } from '../components/DashboardSidebar.tsx'
 import DashboardContent from '../components/DashboardContent.tsx'
+import { refreshTabBadges, useTabBadges } from '../lib/useTabBadges.ts'
 
 export interface DashboardRenderProps {
   auth: AuthStatus
@@ -78,6 +79,11 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   // Defaults true (conservative) until the first SSE message lands, so it
   // never understates what Sign out is about to do.
   const [tokenWillBeDeletedOnLogout, setTokenWillBeDeletedOnLogout] = useState(true)
+  const wasScanningRef = useRef(false)
+  const tabBadges = useTabBadges({
+    enabled: !locked,
+    reportsEnabled: auth.entitlements?.reports !== false,
+  })
 
   const instanceHost = auth.instance_url ? new URL(auth.instance_url).hostname : auth.instance_url
   const instanceColor = auth.instance_url
@@ -93,6 +99,11 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
       handleSseMessage?.(d)
       if (d._type === 'scanner_state' && typeof d.enabled === 'boolean') {
         setScannerStatus({ enabled: d.enabled, is_scanning: typeof d.is_scanning === 'boolean' ? d.is_scanning : false })
+      }
+      // Full and webhook scans both flip is_scanning off when done; recount then.
+      if (d._type === 'scanner_state' && typeof d.is_scanning === 'boolean') {
+        if (wasScanningRef.current && !d.is_scanning) refreshTabBadges()
+        wasScanningRef.current = d.is_scanning
       }
       if (d._type === 'scanner_state' && typeof d.ephemeral_token_mode === 'boolean') {
         setEphemeralTokenMode(d.ephemeral_token_mode)
@@ -163,6 +174,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
           navOpen={navOpen}
           onCloseNav={() => setNavOpen(false)}
           onHello={onHello}
+          tabBadges={tabBadges}
         />
         <DashboardContent
           auth={auth}

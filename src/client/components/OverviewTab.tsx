@@ -69,7 +69,7 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
     return () => { cancelled = true }
   }, [instanceUrl])
 
-  const flaggedAccounts = (scanResults ?? []).filter(r => r.predicted_action === 'none')
+  const recentSignups = (scanResults ?? []).filter(r => r.predicted_action === 'none')
   const monitoredCount = (scanResults ?? []).length
 
   if (loading) {
@@ -174,16 +174,16 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
         </div>
       )}
 
-      {/* Two-column: flagged accounts + recent actions */}
+      {/* Two-column: recent signups + recent actions */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
 
-        {/* Flagged accounts */}
+        {/* Recent signups */}
         <div className="bg-white border border-gray-200 rounded-xl p-5">
           <div className="flex items-baseline justify-between mb-3">
             <h3 className="text-sm font-semibold text-gray-800">
-              Flagged accounts
-              {flaggedAccounts.length > 0 && (
-                <span className="ml-2 text-xs font-normal text-gray-400">{flaggedAccounts.length}</span>
+              Recent signups
+              {recentSignups.length > 0 && (
+                <span className="ml-2 text-xs font-normal text-gray-400">{recentSignups.length}</span>
               )}
             </h3>
             <Link to={`/${hostname}/review_log`} className="text-xs text-indigo-600 hover:underline">
@@ -191,15 +191,15 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
             </Link>
           </div>
 
-          {flaggedAccounts.length === 0 ? (
+          {recentSignups.length === 0 ? (
             <div className="py-6 text-center">
-              <span className="text-2xl text-green-500" aria-hidden>✓</span>
-              <p className="text-sm font-medium text-gray-600 mt-1">All clear</p>
-              <p className="text-xs text-gray-400 mt-0.5">No accounts are waiting for review</p>
+              <span className="text-2xl text-gray-300" aria-hidden>🌱</span>
+              <p className="text-sm font-medium text-gray-600 mt-1">No recent signups</p>
+              <p className="text-xs text-gray-400 mt-0.5">New accounts the scanner checks will appear here</p>
             </div>
           ) : (
             <ul className="divide-y divide-gray-50">
-              {flaggedAccounts.slice(0, 7).map(r => (
+              {recentSignups.slice(0, 7).map(r => (
                 <li key={r.account_id} className="py-2 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-800 truncate">
@@ -212,10 +212,10 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
                   </div>
                 </li>
               ))}
-              {flaggedAccounts.length > 7 && (
+              {recentSignups.length > 7 && (
                 <li className="pt-2">
                   <Link to={`/${hostname}/review_log`} className="text-xs text-indigo-600 hover:underline">
-                    +{flaggedAccounts.length - 7} more in Review Log
+                    +{recentSignups.length - 7} more in Review Log
                   </Link>
                 </li>
               )}

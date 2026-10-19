@@ -1457,6 +1457,36 @@ describe('GET /api/scanner/stats and /scan-results routes', () => {
     expect(res.body).toBeNull()
   })
 
+  it('GET /scan-results/pending-count returns a count, not the /:accountId lookup', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app).get('/api/scanner/scan-results/pending-count').set('Cookie', cookie)
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ count: 0 })
+  })
+
+  it('GET /scan-results/pending-count counts only this instance\'s pending rows', async () => {
+    const pending = { suspended: false, silenced: false, disabled: false, approved: false, confirmed: true }
+    const row = {
+      scanRunId: 1, username: 'newbie', score: 20, rawScore: 20, reasons: [], predictedAction: 'none' as const,
+      didAction: false, accountStatus: pending, inviteRequest: null, dns: null,
+    }
+    const other = await env.seedSession({ instanceUrl: 'https://other.social' })
+    await env.db.upsertAccountScanResult({ instanceId: other.instanceId, accountId: '1', ...row })
+
+    const mine = await env.seedSession({ instanceUrl: 'https://mine.social' })
+    await env.db.upsertAccountScanResult({ instanceId: mine.instanceId, accountId: '2', ...row })
+    await env.db.upsertAccountScanResult({ instanceId: mine.instanceId, accountId: '3', ...row, accountStatus: { ...pending, approved: true } })
+
+    const res = await request(env.app).get('/api/scanner/scan-results/pending-count').set('Cookie', mine.cookie)
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ count: 1 })
+  })
+
+  it('GET /scan-results/pending-count returns 401 without a session', async () => {
+    const res = await request(env.app).get('/api/scanner/scan-results/pending-count')
+    expect(res.status).toBe(401)
+  })
+
   it('DELETE /scan-results/:accountId returns removed: 0 when nothing matched', async () => {
     const { cookie } = await env.seedSession()
     const res = await request(env.app)

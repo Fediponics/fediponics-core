@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
@@ -125,6 +126,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
       setActionError(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
     } finally {
       setActionLoading(false)
+      refreshTabBadges()
     }
   }
 
@@ -148,6 +150,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
       setActionError(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
     } finally {
       setActionLoading(false)
+      refreshTabBadges()
     }
   }
 
@@ -179,6 +182,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
       setActionError(friendlyApiError(err instanceof Error ? err.message : 'Delete failed'))
     } finally {
       setActionLoading(false)
+      refreshTabBadges()
     }
   }
 
