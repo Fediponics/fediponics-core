@@ -6,10 +6,11 @@ import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, A
 import {
   DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
   DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
-  sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup,
+  sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, readSignalGroup,
 } from '../../shared/scanner-signal-configs.js'
-import { SCANNER_CONFIG_DEFAULTS as D, type ScannerConfigDefaultKey } from './scanner-config-defaults.js'
+import { SCANNER_CONFIG_DEFAULTS as D, MAX_ACCOUNT_AGE_DAYS_LIMIT, type ScannerConfigDefaultKey } from './scanner-config-defaults.js'
 import { getScannerEntitlements } from '../entitlements-hooks.js'
+import { LEGACY_SIGNAL_BASELINE } from '../../shared/legacy-signal-baseline.js'
 import { nowUnix } from './time.js'
 
 export interface ScannerConfig {
@@ -188,18 +189,101 @@ export function normalizeThresholds(
   return { silence: s, freeze: f, suspend: sp }
 }
 
-// Every writer below needs a row to INSERT/UPDATE against, but callers
-// never explicitly create one — the row is implicitly created on first
-// touch of any field. Shared with tokens.ts's setScannerPreferredToken.
+const SIGNAL_GROUP_DEFAULTS = {
+  username_signals: DEFAULT_USERNAME_SIGNALS,
+  email_signals: DEFAULT_EMAIL_SIGNALS,
+  account_signals: DEFAULT_ACCOUNT_SIGNALS,
+  activity_signals: DEFAULT_ACTIVITY_SIGNALS,
+  post_signals: DEFAULT_POST_SIGNALS,
+  ip_signals: DEFAULT_IP_SIGNALS,
+  ipqs_email_signals: DEFAULT_IPQS_EMAIL_SIGNALS,
+  ipqs_ip_signals: DEFAULT_IPQS_IP_SIGNALS,
+  misc_signals: DEFAULT_MISC_SIGNALS,
+}
+type SignalGroups = typeof SIGNAL_GROUP_DEFAULTS
+type SignalColumn = keyof SignalGroups
+const SIGNAL_COLUMNS = Object.keys(SIGNAL_GROUP_DEFAULTS) as SignalColumn[]
+const SIGNAL_BASELINE_JSON = JSON.stringify(SIGNAL_GROUP_DEFAULTS)
+
+// Keeps only the checks that are objects, so a malformed one can't reach scoring.
+function keepObjectChecks(v: unknown): Record<string, unknown> {
+  if (!isPlainObject<Record<string, unknown>>(v)) return {}
+  return Object.fromEntries(Object.entries(v).filter(([, check]) => isPlainObject(check)))
+}
+
+// Field-level sanitize for baselines and stored groups alike: one
+// shape-invalid sub-field must not wipe out its siblings.
+const SIGNAL_SANITIZERS: Record<SignalColumn, (v: unknown) => object> = {
+  username_signals: keepObjectChecks,
+  email_signals: keepObjectChecks,
+  account_signals: keepObjectChecks,
+  activity_signals: keepObjectChecks,
+  post_signals: keepObjectChecks,
+  ip_signals: keepObjectChecks,
+  ipqs_email_signals: sanitizeIpqsEmailSignals,
+  ipqs_ip_signals: sanitizeIpqsIpSignals,
+  misc_signals: sanitizeMiscSignals,
+}
+
+// Created with insertInstance; also called by every writer below as a
+// fallback. A new row's signal baseline is today's defaults. Checks first,
+// since the row nearly always exists.
 export function ensureScannerConfigRow(instanceId: string): void {
-  db.prepare('INSERT INTO bot_scanner_config (instance_id) VALUES (?) ON CONFLICT (instance_id) DO NOTHING').run(instanceId)
+  if (db.prepare('SELECT 1 FROM bot_scanner_config WHERE instance_id = ?').get(instanceId)) return
+  insertScannerConfigRow(instanceId)
+}
+
+function insertScannerConfigRow(instanceId: string): void {
+  db.prepare('INSERT INTO bot_scanner_config (instance_id, signal_baseline) VALUES (?, ?) ON CONFLICT (instance_id) DO NOTHING')
+    .run(instanceId, SIGNAL_BASELINE_JSON)
+}
+
+// Moves the baseline to today's defaults while no signal has been saved; see
+// markInstanceActivated.
+export function resetSignalBaselineIfUnsaved(instanceId: string): void {
+  ensureScannerConfigRow(instanceId)
+  db.prepare(`UPDATE bot_scanner_config SET signal_baseline = ?
+    WHERE instance_id = ? AND ${SIGNAL_COLUMNS.map((c) => `${c} IS NULL`).join(' AND ')}`)
+    .run(SIGNAL_BASELINE_JSON, instanceId)
+}
+
+// A missing or corrupt baseline reads as the legacy defaults, the oldest any
+// instance had, so it can't turn on a newer signal or switch off an old one.
+function parseBaseline(raw: unknown): Record<string, unknown> {
+  return safeJsonParse<Record<string, unknown>>(raw, isPlainObject, 'signal_baseline') ?? LEGACY_SIGNAL_BASELINE
+}
+
+// Stored over the instance's baseline; a check in neither reads as off.
+function readSignalColumn(column: SignalColumn, baseline: Record<string, unknown>, stored: unknown): object {
+  const sanitize = SIGNAL_SANITIZERS[column]
+  return readSignalGroup(SIGNAL_GROUP_DEFAULTS[column] as object, sanitize(baseline[column]), sanitize(stored))
+}
+
+// The signal settings the instance started with, in full (later signals off).
+function resolveBaseline(baseline: Record<string, unknown>): SignalGroups {
+  return Object.fromEntries(SIGNAL_COLUMNS.map((column) => [column, readSignalColumn(column, baseline, null)])) as SignalGroups
 }
 
 export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
-  ensureScannerConfigRow(instanceId)
-  const row = db
-    .prepare('SELECT * FROM bot_scanner_config WHERE instance_id = ?')
-    .get(instanceId) as Record<string, unknown>
+  return loadScannerConfig(instanceId).config
+}
+
+// Also returns the resolved baseline, which the public profile diffs against
+// rather than today's defaults.
+export function getScannerConfigWithBaseline(instanceId: string): { config: ScannerConfig; baseline: SignalGroups } {
+  const { config, baseline } = loadScannerConfig(instanceId)
+  return { config, baseline: resolveBaseline(baseline) }
+}
+
+function loadScannerConfig(instanceId: string): { config: ScannerConfig; baseline: Record<string, unknown> } {
+  const select = () => db.prepare('SELECT * FROM bot_scanner_config WHERE instance_id = ?').get(instanceId) as Record<string, unknown> | undefined
+  // One query when the row exists, which is nearly always.
+  let row = select()
+  if (!row) {
+    insertScannerConfigRow(instanceId)
+    row = select()!
+  }
+  const baseline = parseBaseline(row.signal_baseline)
   const rawSilence = safeInt(row.silence_threshold, 'silence_threshold') ?? D.silence_threshold
   const rawFreeze = safeInt(row.freeze_threshold, 'freeze_threshold') ?? D.freeze_threshold
   const rawSuspend = safeInt(row.suspend_threshold, 'suspend_threshold') ?? D.suspend_threshold
@@ -223,7 +307,7 @@ export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
       db.prepare(`UPDATE bot_scanner_config SET ${fields} WHERE instance_id = ?`).run(...Object.values(thresholdPatch), instanceId)
     }
   }
-  return {
+  const config: ScannerConfig = {
     enabled: Boolean(row.enabled ?? D.enabled),
     interval_minutes: safeInt(row.interval_minutes, 'interval_minutes') ?? D.interval_minutes,
     silence_threshold: repaired.silence,
@@ -232,7 +316,7 @@ export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
     freeze_enabled: rawFreezeOn,
     suspend_threshold: repaired.suspend,
     suspend_enabled: rawSuspendOn,
-    max_account_age_days: safeInt(row.max_account_age_days, 'max_account_age_days') ?? D.max_account_age_days,
+    max_account_age_days: Math.min(safeInt(row.max_account_age_days, 'max_account_age_days') ?? D.max_account_age_days, MAX_ACCOUNT_AGE_DAYS_LIMIT),
     last_run_at: row.last_run_at as number | null,
     timezone: row.timezone as string | null,
     suspicious_tlds_custom: safeJsonParse<string[]>(row.suspicious_tlds_custom, isStringArray, 'suspicious_tlds_custom'),
@@ -246,17 +330,9 @@ export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
     commercial_keyword_lists: safeJsonParse<CommercialKeywordListConfig[]>(row.commercial_keyword_lists, isObjectArray, 'commercial_keyword_lists'),
     custom_keyword_groups: safeJsonParse<CustomKeywordGroupConfig[]>(row.custom_keyword_groups, isObjectArray, 'custom_keyword_groups'),
     interval_enabled: Boolean(row.interval_enabled ?? D.interval_enabled),
-    // Field-level sanitize: one shape-invalid sub-field must not wipe out
-    // its siblings' valid customizations.
-    ipqs_email_signals: mergeSignalGroup(DEFAULT_IPQS_EMAIL_SIGNALS, sanitizeIpqsEmailSignals(safeJsonParse<Record<string, unknown>>(row.ipqs_email_signals, isPlainObject, 'ipqs_email_signals'))),
-    ipqs_ip_signals: mergeSignalGroup(DEFAULT_IPQS_IP_SIGNALS, sanitizeIpqsIpSignals(safeJsonParse<Record<string, unknown>>(row.ipqs_ip_signals, isPlainObject, 'ipqs_ip_signals'))),
-    misc_signals: mergeSignalGroup(DEFAULT_MISC_SIGNALS, sanitizeMiscSignals(safeJsonParse<Record<string, unknown>>(row.misc_signals, isPlainObject, 'misc_signals'))),
-    username_signals: { ...DEFAULT_USERNAME_SIGNALS, ...(safeJsonParse<Partial<UsernameSignalsConfig>>(row.username_signals, isPlainObject, 'username_signals') ?? {}) },
-    email_signals: { ...DEFAULT_EMAIL_SIGNALS, ...(safeJsonParse<Partial<EmailSignalsConfig>>(row.email_signals, isPlainObject, 'email_signals') ?? {}) },
-    account_signals: { ...DEFAULT_ACCOUNT_SIGNALS, ...(safeJsonParse<Partial<AccountSignalsConfig>>(row.account_signals, isPlainObject, 'account_signals') ?? {}) },
-    activity_signals: { ...DEFAULT_ACTIVITY_SIGNALS, ...(safeJsonParse<Partial<ActivitySignalsConfig>>(row.activity_signals, isPlainObject, 'activity_signals') ?? {}) },
-    post_signals: { ...DEFAULT_POST_SIGNALS, ...(safeJsonParse<Partial<PostSignalsConfig>>(row.post_signals, isPlainObject, 'post_signals') ?? {}) },
-    ip_signals: { ...DEFAULT_IP_SIGNALS, ...(safeJsonParse<Partial<IpSignalsConfig>>(row.ip_signals, isPlainObject, 'ip_signals') ?? {}) },
+    ...Object.fromEntries(SIGNAL_COLUMNS.map((column) => [
+      column, readSignalColumn(column, baseline, safeJsonParse<Record<string, unknown>>(row[column], isPlainObject, column)),
+    ])) as SignalGroups,
     last_run_checked: row.last_run_checked as number | null ?? null,
     last_run_actioned: row.last_run_actioned as number | null ?? null,
     last_run_ipqs_api_calls: row.last_run_ipqs_api_calls as number | null ?? null,
@@ -270,6 +346,7 @@ export function getOrCreateScannerConfig(instanceId: string): ScannerConfig {
     freeze_action_message: (row.freeze_action_message as string | null) ?? null,
     suspend_action_message: (row.suspend_action_message as string | null) ?? null,
   }
+  return { config, baseline }
 }
 
 // Scalar fields that can be NULL in the DB to mean "use the code default"
@@ -279,28 +356,32 @@ type ScannerConfigPatch = Partial<
   { [K in ScannerConfigDefaultKey]: NullableScalar } &
   Pick<ScannerConfig, 'timezone' | 'suspicious_tlds_custom' | 'not_common_provider_custom' | 'common_tlds_custom' | 'payment_domains_custom' |
     'commercial_domains_custom' | 'known_vps_host_keywords_custom' | 'asn_blocklist_custom' | 'commercial_keyword_lists' | 'custom_keyword_groups' |
-    'username_signals' | 'email_signals' | 'account_signals' | 'activity_signals' | 'post_signals' | 'ip_signals' |
     'silence_action_message' | 'freeze_action_message' | 'suspend_action_message'> &
-  // Stored sparse (sparseSignalGroup), unlike the groups above, so an
-  // unmodified check keeps following future defaults instead of freezing
-  // the moment a sibling is saved.
-  {
-    ipqs_email_signals: Partial<IpqsEmailSignalsConfig> | null;
-    ipqs_ip_signals: Partial<IpqsIpSignalsConfig> | null;
-    misc_signals: Partial<MiscSignalsConfig> | null;
-  } &
+  // Merged into the stored group check by check (see updateScannerConfig).
+  { [K in SignalColumn]: Partial<SignalGroups[K]> } &
   // INTEGER NOT NULL columns — must be `boolean` so stored()/applyBool
   // can't write NULL and violate the constraint.
   { public_scanner_profile: boolean; ephemeral_token_mode: boolean }
 >
 
+// Signal groups merge into what's stored, check by check, so a save stores
+// only the checks it names. Any check never saved keeps reading through to
+// the baseline, which is what lets a signal added later be told apart from
+// one an admin switched off.
 export function updateScannerConfig(instanceId: string, patch: ScannerConfigPatch): void {
   ensureScannerConfigRow(instanceId)
   const entries = Object.entries(patch)
   if (!entries.length) return
+  const signalKeys = entries.map(([k]) => k).filter((k) => k in SIGNAL_GROUP_DEFAULTS)
+  const storedGroups = signalKeys.length > 0
+    ? db.prepare(`SELECT ${signalKeys.join(', ')} FROM bot_scanner_config WHERE instance_id = ?`).get(instanceId) as Record<string, unknown>
+    : {}
   const fields = entries.map(([k]) => `${k} = ?`).join(', ')
-  const values = entries.map(([, v]) => {
+  const values = entries.map(([k, v]) => {
     if (v === null) return null
+    if (k in SIGNAL_GROUP_DEFAULTS) {
+      return JSON.stringify({ ...(safeJsonParse<Record<string, unknown>>(storedGroups[k], isPlainObject, k) ?? {}), ...(v as object) })
+    }
     if (typeof v === 'boolean') return v ? 1 : 0
     if (typeof v === 'object') return JSON.stringify(v)
     return v

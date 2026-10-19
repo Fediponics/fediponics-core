@@ -347,6 +347,59 @@ describe('approve/reject/unsuspend/unsilence — scanner action recording', () =
   })
 })
 
+describe('unsuspend/unsilence — retracting what the scanner stored', () => {
+  const recordReversed = vi.fn(async () => {})
+  beforeAll(async () => {
+    const { setScannerScoringHook } = await import('../scanner-hooks.js')
+    setScannerScoringHook({ scoreBatch: async () => new Map(), recordReversed })
+  })
+
+  async function scannerActioned(accountId: string, action: 'suspended' | 'silenced') {
+    const instanceId = (rawDb.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(tokenId) as { instance_id: string }).instance_id
+    rawDb.prepare("INSERT INTO scanner_actions (instance_id, account_id, action, source, actioned_at) VALUES (?, ?, ?, 'scanner', unixepoch())")
+      .run(instanceId, accountId, action)
+  }
+  async function adminLogged(accountId: string, action: string) {
+    const instanceId = (rawDb.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(tokenId) as { instance_id: string }).instance_id
+    rawDb.prepare("INSERT INTO scanner_actions (instance_id, account_id, action, source, actioned_at) VALUES (?, ?, ?, 'admin', unixepoch())")
+      .run(instanceId, accountId, action)
+  }
+  const post = (accountId: string, route: 'unsuspend' | 'unsilence') =>
+    request(app).post(`/api/admin/accounts/${accountId}/${route}`).set('Cookie', cookie).set('x-requested-with', 'test')
+
+  it.each([['unsuspend', 'suspended'], ['unsilence', 'silenced']] as const)('retracts when %s undoes the scanner\'s %s', async (route, action) => {
+    mockSuccessResponse({ id: `r-${route}`, username: 'bot' })
+    await scannerActioned(`r-${route}`, action)
+    await post(`r-${route}`, route)
+    expect(recordReversed).toHaveBeenCalledWith(expect.objectContaining({ accountIds: [`r-${route}`] }))
+  })
+
+  // Mastodon answers with the account as it now stands.
+  it('leaves it alone when unsilencing an account the scanner suspended', async () => {
+    mockSuccessResponse({ id: 'r-still-suspended', username: 'bot', suspended: true, silenced: false })
+    await scannerActioned('r-still-suspended', 'suspended')
+    await post('r-still-suspended', 'unsilence')
+    expect(recordReversed).not.toHaveBeenCalled()
+  })
+
+  it('leaves it alone when someone suspended the account after the scanner silenced it', async () => {
+    mockSuccessResponse({ id: 'r-admin-later', username: 'bot', suspended: true, silenced: false })
+    await scannerActioned('r-admin-later', 'silenced')
+    await adminLogged('r-admin-later', 'suspended')
+    await post('r-admin-later', 'unsilence')
+    expect(recordReversed).not.toHaveBeenCalled()
+  })
+
+  it('retracts once the account is clear, whatever a moderator logged in between', async () => {
+    mockSuccessResponse({ id: 'r-cleared', username: 'bot', suspended: false, silenced: false, disabled: false })
+    await scannerActioned('r-cleared', 'silenced')
+    for (const action of ['suspended', 'unsuspended', 'approved']) await adminLogged('r-cleared', action)
+    await post('r-cleared', 'unsilence')
+    expect(recordReversed).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['r-cleared'] }))
+  })
+
+})
+
 describe('recorded username comes from Mastodon, not the request body', () => {
   function respond(body: unknown, status = 200) {
     return { status, ok: status < 400, json: async () => body, text: async () => JSON.stringify(body), headers: { get: () => null } }

@@ -32,6 +32,8 @@ import { DEFAULT_MAX_POSTS_PER_HOUR } from '../shared/onboarding-limits.js'
 import { hasProfileImage, cleanHtml } from './scanner-scoring-account.js'
 import { isScannerGloballyDisabled } from './scanner-state.js'
 import { nowUnix } from './db/time.js'
+import { tokenHasScope } from '../shared/scope.js'
+import { getScannerEntitlements } from './entitlements-hooks.js'
 
 const TICK_INTERVAL_MS = 5 * 60 * 1000
 // "Recently sent" retention: rows older than this are deleted, not just
@@ -198,6 +200,23 @@ async function reconcileSignups(instanceId: string, instance: Instance, token: T
   }
 }
 
+// Write access granted before images needed write:media: a new sign-in
+// renews it. Until then posts with an image are left out of sending, and
+// the rest carry on.
+function canUploadMedia(token: Pick<Token, 'scope'>): boolean {
+  return !tokenHasScope(token.scope, 'write:statuses') || tokenHasScope(token.scope, 'write:media')
+}
+function sendablePosts(token: Token, posts: OnboardingPost[]): OnboardingPost[] {
+  return canUploadMedia(token) ? posts : posts.filter((p) => !p.has_media)
+}
+const IMAGE_POSTS_HELD_BACK_SKIP = 'Blocked: the sending account lacks permission to upload images.'
+
+// The warning to show while that holds. Worked out when asked for, not stored.
+export function imagePostsHeldBackWarning(token: Pick<Token, 'scope'> | null, posts: Pick<OnboardingPost, 'has_media'>[]): string | null {
+  if (!token || canUploadMedia(token) || !posts.some((p) => p.has_media)) return null
+  return 'Onboarding posts with an image are not sending: the selected account granted write access before image uploads needed their own permission. That account needs to sign out and sign in again to renew it.'
+}
+
 interface DeliverResult {
   // How many posts actually went out this call (for pacing bookkeeping).
   sent: number
@@ -297,6 +316,8 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
   // App-wide operator kill switch: when set, no automated Mastodon activity
   // should happen at all, not even reconciliation bookkeeping.
   if (isScannerGloballyDisabled()) return
+  // A plan without onboarding (or a lapsed one) sends nothing, even with posts still enabled.
+  if (!getScannerEntitlements(instanceId).onboardingEnabled) return
 
   const token = await getOnboardingToken(instanceId)
   if (!token) return
@@ -317,8 +338,9 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
   // "Onboarding is catching up…" showing indefinitely.
   await setOnboardingBudgetWarning(instanceId, null)
 
-  const posts = getEnabledOnboardingPosts(instanceId)
-  if (posts.length === 0) return
+  const enabledPosts = getEnabledOnboardingPosts(instanceId)
+  if (enabledPosts.length === 0) return
+  const posts = sendablePosts(token, enabledPosts)
 
   const nowSeconds = nowUnix()
   const config = await getOnboardingConfig(instanceId)
@@ -526,8 +548,10 @@ export async function onboardAccountNow(
   if (!token) return { ok: false, sent: 0, skipReason: null, error: 'No sending account is configured.' }
   const instance = getInstanceById(instanceId)
   if (!instance) return { ok: false, sent: 0, skipReason: null, error: 'Instance not found.' }
-  const posts = getEnabledOnboardingPosts(instanceId)
-  if (posts.length === 0) return { ok: false, sent: 0, skipReason: null, error: 'No enabled onboarding posts to send.' }
+  const enabledPosts = getEnabledOnboardingPosts(instanceId)
+  if (enabledPosts.length === 0) return { ok: false, sent: 0, skipReason: null, error: 'No enabled onboarding posts to send.' }
+  const posts = sendablePosts(token, enabledPosts)
+  const imageHeldBack = posts.length < enabledPosts.length ? IMAGE_POSTS_HELD_BACK_SKIP : null
 
   let account: AdminAccount
   try {
@@ -567,7 +591,7 @@ export async function onboardAccountNow(
   )
   if (result.halt === 'scope_error') return { ok: false, sent: result.sent, skipReason: result.skipReason, error: 'The sending account lacks permission to post statuses.' }
   if (result.halt === 'rate_limit') return { ok: false, sent: result.sent, skipReason: result.skipReason, error: 'Rate limited mid-send; some posts may not have gone out.' }
-  return { ok: true, sent: result.sent, skipReason: result.skipReason }
+  return { ok: true, sent: result.sent, skipReason: result.skipReason ?? imageHeldBack }
 }
 
 export async function runOnboardingTick(): Promise<void> {
@@ -589,8 +613,7 @@ export async function runOnboardingTick(): Promise<void> {
   deleteOldSignupQueueEntries(now - GLOBAL_QUEUE_TTL_SECONDS)
 }
 
-// Wrapped in a Sentry Cron Monitor for the same reason as startIftasTick:
-// per-instance failures inside runOnboardingTick are only console.error'd,
+// Wrapped in a Sentry Cron Monitor: per-instance failures inside runOnboardingTick are only console.error'd,
 // not rethrown, so this check-in watches for the tick going silent entirely
 // rather than for any one instance's send failing.
 export function startOnboardingTick(): void {

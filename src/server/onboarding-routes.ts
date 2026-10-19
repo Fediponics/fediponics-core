@@ -16,7 +16,7 @@ import {
   getEnabledOnboardingPosts, getConfirmedSendKeysForInstance, deleteSignupQueueEntry, getSignupQueueEntryById,
   type PostVisibility, type PostType,
 } from './db/index.js'
-import { onboardAccountNow } from './onboarding-scanner.js'
+import { onboardAccountNow, imagePostsHeldBackWarning } from './onboarding-scanner.js'
 import { postStatus, resolveStatusIdFromUrl, RateLimitError, MastodonHttpError } from './scanner-mastodon.js'
 import { broadcastState } from './scanner.js'
 import {
@@ -421,7 +421,7 @@ async function buildConfigResponse(instanceId: string) {
     preferred_token_id: config.preferred_token_id,
     username: current?.username ?? null,
     available,
-    last_send_warning: config.last_send_warning,
+    last_send_warning: imagePostsHeldBackWarning(current, getEnabledOnboardingPosts(instanceId)) ?? config.last_send_warning,
     last_budget_warning: config.last_budget_warning,
     quiet_hours_start: config.quiet_hours_start,
     quiet_hours_end: config.quiet_hours_end,

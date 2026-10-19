@@ -9,7 +9,7 @@ import {
 } from './scanner/StatsCharts.tsx'
 import SignalBreakdownPanel from './scanner/SignalBreakdownPanel.tsx'
 
-export default function ScannerStatsTab() {
+export default function ScannerStatsTab({ instanceHost }: { instanceHost?: string | null }) {
   const now = new Date()
   const currentYear = now.getFullYear()
   const currentMonth = now.getMonth() + 1
@@ -154,7 +154,7 @@ export default function ScannerStatsTab() {
       </div>
 
       {/* Scoring signal breakdown (this instance) */}
-      <SignalBreakdownPanel endpoint="/api/scanner/stats/action-counts" />
+      <SignalBreakdownPanel endpoint="/api/scanner/stats/action-counts" scannerPath={instanceHost ? `/${instanceHost}/bot_scanner` : undefined} />
 
       {/* Actions chart (daily / monthly toggle) */}
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">

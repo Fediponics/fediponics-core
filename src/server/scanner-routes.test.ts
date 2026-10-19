@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import crypto from 'node:crypto'
+import { DEFAULT_MISC_SIGNALS, DEFAULT_USERNAME_SIGNALS } from '../shared/scanner-signal-configs.js'
 
 process.env.DB_PATH = ':memory:'
 process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
@@ -232,6 +233,20 @@ describe('token_will_be_deleted_on_logout on GET/POST /api/scanner/config', () =
 
     expect(res.status).toBe(200)
     expect(res.body.token_will_be_deleted_on_logout).toBe(false)
+  })
+
+  it('never looks at accounts older than 7 days, whatever is sent or already stored', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const send = (days: number) => request(env.app).post('/api/scanner/config')
+      .set('Cookie', cookie).set('x-requested-with', 'test').send({ max_account_age_days: days })
+
+    await send(5)
+    await send(200)
+    expect(env.db.getOrCreateScannerConfig(instanceId).max_account_age_days).toBe(5)
+
+    // A value saved before the limit existed.
+    env.db.default.prepare('UPDATE bot_scanner_config SET max_account_age_days = 365 WHERE instance_id = ?').run(instanceId)
+    expect(env.db.getOrCreateScannerConfig(instanceId).max_account_age_days).toBe(7)
   })
 })
 
@@ -525,13 +540,12 @@ describe('Partial nested-signal POST /config bodies merge instead of overwrite',
   })
 })
 
-// Regression: storing the fully-merged nested-signal object (rather than
-// only what the caller actually customized) would freeze every sibling
-// check in the group at today's value the moment any one check is saved,
-// losing the "an unset field follows future default changes" guarantee the
-// old flat scalar columns had via stored(). These assert the raw stored JSON
-// stays sparse (only touched/non-default keys persisted).
-describe('Nested-signal POST /config bodies are stored sparse (only non-default keys)', () => {
+// A signal missing from a stored group reads as off, so saves must store
+// whole groups and a partial body must never drop the checks it omits.
+// A save stores only the checks it changed, so a check an admin never touched
+// stays unstored and reads through to the baseline. That keeps "added after
+// this instance existed" apart from "switched off by an admin".
+describe('Signal saves store only the checks they change', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
@@ -541,34 +555,54 @@ describe('Nested-signal POST /config bodies are stored sparse (only non-default 
       .get(instanceId) as { value: string | null }
     return row.value === null ? null : JSON.parse(row.value)
   }
+  const save = (cookie: string, body: object) =>
+    request(env.app).post('/api/scanner/config').set('Cookie', cookie).set('x-requested-with', 'test').send(body)
+  // An instance whose baseline predates `hex`, so it reads as off.
+  const seedWithoutHex = async () => {
+    const session = await env.seedSession()
+    const { hex: _hex, ...older } = DEFAULT_USERNAME_SIGNALS
+    env.db.default.prepare('UPDATE bot_scanner_config SET signal_baseline = ? WHERE instance_id = ?')
+      .run(JSON.stringify({ username_signals: older }), session.instanceId)
+    return session
+  }
 
-  it('saving one field only stores that field, not the whole resolved group', async () => {
+  it('saving one nested check stores only that check', async () => {
     const { cookie, instanceId } = await env.seedSession()
-    await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ipqs_email_signals: { honeypot: { enabled: true, score: 77 } } })
-
+    await save(cookie, { ipqs_email_signals: { honeypot: { enabled: true, score: 77 } } })
     expect(rawColumn(env, instanceId, 'ipqs_email_signals')).toEqual({ honeypot: { enabled: true, score: 77 } })
   })
 
-  it('saving a value equal to the code default clears the override', async () => {
+  it('a later save merges into what is stored', async () => {
     const { cookie, instanceId } = await env.seedSession()
-    await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ipqs_email_signals: { honeypot: { enabled: true, score: 77 } } })
+    await save(cookie, { username_signals: { hex: { enabled: false, score: 30 } } })
+    await save(cookie, { username_signals: { length: { enabled: false, score: 12 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ hex: { enabled: false, score: 30 }, length: { enabled: false, score: 12 } })
+    const get = await request(env.app).get('/api/scanner/config').set('Cookie', cookie)
+    expect(get.body.username_signals.trailingDigits).toEqual(DEFAULT_USERNAME_SIGNALS.trailingDigits)
+  })
 
-    await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      // false/50 matches DEFAULT_IPQS_EMAIL_SIGNALS.honeypot exactly.
-      .send({ ipqs_email_signals: { honeypot: { enabled: false, score: 50 } } })
+  it('an unrelated save, even one echoing the whole group, leaves a later signal unstored', async () => {
+    const { cookie, instanceId } = await seedWithoutHex()
+    const current = (await request(env.app).get('/api/scanner/config').set('Cookie', cookie)).body.username_signals
+    expect(current.hex.enabled).toBe(false)
+    await save(cookie, { username_signals: { ...current, length: { enabled: false, score: 12 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ length: { enabled: false, score: 12 } })
+  })
 
-    expect(rawColumn(env, instanceId, 'ipqs_email_signals')).toBeNull()
+  it('an admin turning a later signal on and then off again is stored as their choice', async () => {
+    const { cookie, instanceId } = await seedWithoutHex()
+    await save(cookie, { username_signals: { hex: { enabled: true, score: 30 } } })
+    await save(cookie, { username_signals: { hex: { enabled: false, score: 30 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ hex: { enabled: false, score: 30 } })
+  })
+
+  it('a save over a corrupt group stores just the change; the rest reads from the baseline', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    env.db.default.prepare('UPDATE bot_scanner_config SET username_signals = ? WHERE instance_id = ?').run('{not json', instanceId)
+    await save(cookie, { username_signals: { length: { enabled: false, score: 12 } } })
+    expect(rawColumn(env, instanceId, 'username_signals')).toEqual({ length: { enabled: false, score: 12 } })
+    const get = await request(env.app).get('/api/scanner/config').set('Cookie', cookie)
+    expect(get.body.username_signals).toEqual({ ...DEFAULT_USERNAME_SIGNALS, length: { enabled: false, score: 12 } })
   })
 })
 
@@ -718,7 +752,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
 
   const ungated = () => env.setEntitlementsHook(() => ({
     scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-      externalScanApiEnabled: true,
+      externalScanApiEnabled: true, scheduledScanningEnabled: true,
   }))
 
   it('drops a custom list field when the caller\'s plan does not include custom lists', async () => {
@@ -753,10 +787,24 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
     expect(config.misc_signals.nightSignup).toEqual({ enabled: false, score: 10 })
   })
 
+  it('keeps stored mxCustomProviders entries through an ungated save, so an upgrade brings them back', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const saved = { enabled: true, entries: [{ host: 'mailgun.org', score: 20 }] }
+    env.db.updateScannerConfig(instanceId, { misc_signals: { ...env.db.getOrCreateScannerConfig(instanceId).misc_signals, mxCustomProviders: saved } })
+    ungated()
+    const res = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ misc_signals: { nightSignup: { enabled: false, score: 10 } } })
+    expect(res.status).toBe(200)
+    expect(env.db.getOrCreateScannerConfig(instanceId).misc_signals.mxCustomProviders).toEqual(saved)
+  })
+
   it('saves misc_signals.mxCustomProviders normally when the caller\'s plan includes custom lists', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -803,7 +851,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
     env.db.updateScannerConfig(instanceId, {
       suspicious_tlds_custom: ['zzz'],
       commercial_keyword_lists: [{ code: 'en', label: 'English', enabled: true, score: 12, custom: ['buy'] }],
-      misc_signals: { nightSignup: { enabled: true, score: 35 }, mxCustomProviders: { enabled: true, entries: [{ host: 'evil.example', score: 50 }] } },
+      misc_signals: { ...DEFAULT_MISC_SIGNALS, nightSignup: { enabled: true, score: 35 }, mxCustomProviders: { enabled: true, entries: [{ host: 'evil.example', score: 50 }] } },
     })
 
     ungated() // downgrade: customListsEnabled is now false
@@ -931,7 +979,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves a caller-added commercial keyword list (and a custom word override) normally when entitled', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -1346,86 +1394,6 @@ describe('POST /api/scanner/clear-alerts', () => {
   })
 })
 
-describe('POST /api/scanner/feedback', () => {
-  let env: Awaited<ReturnType<typeof loadApp>>
-  beforeEach(async () => { env = await loadApp() })
-
-  function makeEntry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-    return {
-      account_id: '123',
-      username: 'spambot',
-      email: 'spam@example.com',
-      score: 75,
-      raw_score: 75,
-      reasons: ['suspicious username'],
-      predicted_action: 'silenced',
-      account_status: { suspended: false, silenced: false, disabled: false, approved: true, confirmed: true },
-      created_at: '2024-01-01T00:00:00Z',
-      domain: null,
-      ip: null,
-      ip_country_code: null,
-      ips: [],
-      invite_request: null,
-      display_name: 'Spam Bot',
-      bio: '',
-      avatar: '',
-      header: '',
-      bot: false,
-      profile_fields: [],
-      followers_count: 0,
-      following_count: 0,
-      statuses_count: 0,
-      last_status_at: null,
-      ...overrides,
-    }
-  }
-
-  it('returns 400 when entry is missing', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({})
-    expect(res.status).toBe(400)
-  })
-
-  it('returns 400 when note is not a string', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({ entry: makeEntry(), note: 123 })
-    expect(res.status).toBe(400)
-  })
-
-  it('saves a valid feedback entry and returns ok', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({ entry: makeEntry(), note: 'looks spammy' })
-    expect(res.status).toBe(200)
-    expect(res.body.ok).toBe(true)
-  })
-
-  it('sanitizes unknown fields from entry (drops extra properties)', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/feedback')
-      .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({ entry: makeEntry({ __proto__: 'pwned', injected: '<script>alert(1)</script>' }), note: '' })
-    expect(res.status).toBe(200)
-  })
-
-  it('GET /feedback returns 403 for a non-app-admin session', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .get('/api/scanner/feedback')
-      .set('Cookie', cookie)
-    expect(res.status).toBe(403)
-  })
-})
-
 describe('GET /api/scanner/stats and /scan-results routes', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
@@ -1487,6 +1455,36 @@ describe('GET /api/scanner/stats and /scan-results routes', () => {
     const res = await request(env.app).get('/api/scanner/scan-results/12345').set('Cookie', cookie)
     expect(res.status).toBe(200)
     expect(res.body).toBeNull()
+  })
+
+  it('GET /scan-results/pending-count returns a count, not the /:accountId lookup', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app).get('/api/scanner/scan-results/pending-count').set('Cookie', cookie)
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ count: 0 })
+  })
+
+  it('GET /scan-results/pending-count counts only this instance\'s pending rows', async () => {
+    const pending = { suspended: false, silenced: false, disabled: false, approved: false, confirmed: true }
+    const row = {
+      scanRunId: 1, username: 'newbie', score: 20, rawScore: 20, reasons: [], predictedAction: 'none' as const,
+      didAction: false, accountStatus: pending, inviteRequest: null, dns: null,
+    }
+    const other = await env.seedSession({ instanceUrl: 'https://other.social' })
+    await env.db.upsertAccountScanResult({ instanceId: other.instanceId, accountId: '1', ...row })
+
+    const mine = await env.seedSession({ instanceUrl: 'https://mine.social' })
+    await env.db.upsertAccountScanResult({ instanceId: mine.instanceId, accountId: '2', ...row })
+    await env.db.upsertAccountScanResult({ instanceId: mine.instanceId, accountId: '3', ...row, accountStatus: { ...pending, approved: true } })
+
+    const res = await request(env.app).get('/api/scanner/scan-results/pending-count').set('Cookie', mine.cookie)
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual({ count: 1 })
+  })
+
+  it('GET /scan-results/pending-count returns 401 without a session', async () => {
+    const res = await request(env.app).get('/api/scanner/scan-results/pending-count')
+    expect(res.status).toBe(401)
   })
 
   it('DELETE /scan-results/:accountId returns removed: 0 when nothing matched', async () => {

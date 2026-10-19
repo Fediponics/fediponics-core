@@ -1,7 +1,8 @@
-import type { FraudBand, CountryEntry, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from './scanner-defaults.js'
+import type { FraudBand, CountryEntry, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, IpCountBand, MxProviderEntry } from './scanner-defaults.js'
 import {
   DEFAULT_EMAIL_FRAUD_BANDS, DEFAULT_IP_FRAUD_BANDS, DEFAULT_UNCONFIRMED_EMAIL_BANDS, DEFAULT_DECORATIVE_BANDS, DEFAULT_DOMAIN_AGE_BANDS,
-  isFraudBandArray, isCountryEntryArray, isUnconfirmedEmailBandArray, isDecorativeBandArray, isDomainAgeBandArray, isMxProviderEntryArray,
+  DEFAULT_IP_COUNT_BANDS, DEFAULT_COUNTRY_COUNT_BANDS,
+  isFraudBandArray, isCountryEntryArray, isUnconfirmedEmailBandArray, isDecorativeBandArray, isDomainAgeBandArray, isIpCountBandArray, isMxProviderEntryArray,
   COUNTRY_SCORE_MIN, COUNTRY_SCORE_MAX,
 } from './scanner-defaults.js'
 
@@ -12,6 +13,7 @@ export interface SignalCheck {
 
 export interface StopForumSpamSignalCheck extends SignalCheck {
   useBlacklist: boolean  // when true, include frequency=255 auto-blacklist results
+  hashEmail: boolean     // when true, look up an MD5 hash so the address itself is never sent
 }
 
 export interface BandedSignalCheck {
@@ -147,6 +149,11 @@ export interface MiscSignalsConfig {
   decorativeScript: { enabled: boolean; bands: DecorativeBand[] }
   // email domain registration age (from RDAP, when available); younger domains score higher
   domainAge: { enabled: boolean; bands: DomainAgeBand[] }
+  // distinct IPs (IPv6 by /64) across the account's signup + login history; more IPs score higher
+  multipleIps: { enabled: boolean; bands: IpCountBand[] }
+  // distinct countries across the account's IPs, per the IP reputation vendor; costs a
+  // vendor lookup per uncached extra IP (capped, see MAX_COUNTRY_LOOKUP_IPS/_PER_RUN)
+  multipleCountries: { enabled: boolean; bands: IpCountBand[] }
   // admin-defined list of MX exchange hosts (e.g. transactional/bulk senders like Mailgun)
   // each with their own score, matched against the email domain's resolved MX records
   mxCustomProviders: { enabled: boolean; entries: MxProviderEntry[] }
@@ -170,8 +177,8 @@ export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {
   notCommonProvider: { enabled: true, score: 3 },
   noMx: { enabled: true, score: 10 },
   mxDisposable: { enabled: true, score: 45 },
-  stopForumSpam: { enabled: true, score: 100, useBlacklist: false },
-  gravatar: { enabled: true, score: 10 },
+  stopForumSpam: { enabled: false, score: 100, useBlacklist: false, hashEmail: true },
+  gravatar: { enabled: false, score: 10 },
   spfMissing: { enabled: true, score: 10 },
   spfPermissive: { enabled: true, score: 20 },
   dmarcMissing: { enabled: true, score: 3 },
@@ -233,7 +240,8 @@ export const DEFAULT_POST_SIGNALS: PostSignalsConfig = {
 }
 
 export const DEFAULT_IP_SIGNALS: IpSignalsConfig = {
-  torExit: { enabled: true, score: 35 },
+  // Off until an admin turns it on: the lookup sends the signup IP to the Tor Project's DNS list.
+  torExit: { enabled: false, score: 35 },
   sharedIp: { enabled: true, score: 30 },
   knownVpsHost: { enabled: false, score: 25 },
   mobileNetwork: { enabled: false, score: 15 },
@@ -274,6 +282,8 @@ export const DEFAULT_MISC_SIGNALS: MiscSignalsConfig = {
   unconfirmedEmail: { enabled: false, bands: DEFAULT_UNCONFIRMED_EMAIL_BANDS },
   decorativeScript: { enabled: true, bands: DEFAULT_DECORATIVE_BANDS },
   domainAge: { enabled: false, bands: DEFAULT_DOMAIN_AGE_BANDS },
+  multipleIps: { enabled: false, bands: DEFAULT_IP_COUNT_BANDS },
+  multipleCountries: { enabled: false, bands: DEFAULT_COUNTRY_COUNT_BANDS },
   mxCustomProviders: { enabled: false, entries: [] },
 }
 
@@ -299,32 +309,39 @@ export function mergeSignalGroup<T extends object>(base: T, partial: Partial<T> 
   return out as T
 }
 
-// JSON.stringify with array elements and object keys sorted, so two
-// values differing only in order compare equal — otherwise a reordered
-// bands/entries array would look "customized" and get permanently pinned.
+// `defaults` with every check switched off, other fields (score, bands…) kept.
+export function withAllDisabled<T extends object>(defaults: T): T {
+  const out: Record<string, unknown> = {}
+  for (const [key, check] of Object.entries(defaults)) out[key] = { ...(check as object), enabled: false }
+  return out as T
+}
+
+// Stored values over the instance's baseline (the defaults it started with).
+// A check in neither was added after the instance existed, so it stays off
+// until an admin turns it on. A check no longer in `defaults` is dropped.
+export function readSignalGroup<T extends object>(
+  defaults: T, baseline: Partial<T> | null | undefined, stored: Partial<T> | null | undefined,
+): T {
+  const merged = mergeSignalGroup(mergeSignalGroup(withAllDisabled(defaults), baseline), stored) as Record<string, unknown>
+  return Object.fromEntries(Object.keys(defaults).map((key) => [key, merged[key]])) as T
+}
+
+// JSON with object keys and array elements sorted, so a reordered bands or
+// entries list compares equal to the original.
 function stableStringify(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stableStringify).sort().join(',')}]`
   if (v !== null && typeof v === 'object') {
-    const keys = Object.keys(v as object).sort()
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify((v as Record<string, unknown>)[k])}`).join(',')}}`
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableStringify((v as Record<string, unknown>)[k])}`).join(',')}}`
   }
-  return JSON.stringify(v)
+  return String(JSON.stringify(v))
 }
 
-// Inverse of mergeSignalGroup: strips keys matching `defaults`, so a save
-// only persists what was actually customized. Otherwise storing a
-// fully-merged object would freeze every sibling check the moment one is
-// saved, losing the "unset field follows future defaults" guarantee.
-export function sparseSignalGroup<T extends object>(defaults: T, full: T): Partial<T> | null {
-  const out: Record<string, unknown> = {}
-  const defaultsRec = defaults as Record<string, unknown>
-  const fullRec = full as Record<string, unknown>
-  for (const key of Object.keys(fullRec)) {
-    if (stableStringify(fullRec[key]) !== stableStringify(defaultsRec[key])) out[key] = fullRec[key]
-  }
-  // Nothing differs: store NULL (not "{}"), matching this codebase's
-  // "empty override means use the default" convention.
-  return Object.keys(out).length > 0 ? (out as Partial<T>) : null
+// The entries in `next` whose value differs from `prev`, or null if none. A
+// save stores only these, so a check the admin never touched stays unstored.
+export function changedChecks(prev: object, next: object): Record<string, unknown> | null {
+  const prevRec = prev as Record<string, unknown>
+  const out = Object.fromEntries(Object.entries(next).filter(([key, value]) => stableStringify(value) !== stableStringify(prevRec[key])))
+  return Object.keys(out).length > 0 ? out : null
 }
 
 // Builds a sanitized {enabled?, score?} object, keeping the two
@@ -428,6 +445,15 @@ export function sanitizeMiscSignals(v: unknown): Partial<MiscSignalsConfig> {
     if ('enabled' in dao && typeof dao.enabled === 'boolean') domainAge.enabled = dao.enabled
     if ('bands' in dao && isDomainAgeBandArray(dao.bands)) domainAge.bands = dao.bands
     includeIfNonEmpty(out, 'domainAge', domainAge)
+  }
+  for (const key of ['multipleIps', 'multipleCountries'] as const) {
+    const raw = o[key]
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    const io = raw as Record<string, unknown>
+    const check: Record<string, unknown> = {}
+    if ('enabled' in io && typeof io.enabled === 'boolean') check.enabled = io.enabled
+    if ('bands' in io && isIpCountBandArray(io.bands)) check.bands = io.bands
+    includeIfNonEmpty(out, key, check)
   }
   if ('mxCustomProviders' in o && typeof o.mxCustomProviders === 'object' && o.mxCustomProviders !== null && !Array.isArray(o.mxCustomProviders)) {
     const mo = o.mxCustomProviders as Record<string, unknown>

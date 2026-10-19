@@ -151,6 +151,26 @@ export async function getActionedAccountIds(instanceId: string, accountIds: stri
   return result
 }
 
+// The newest action id for the instance, or 0. A mark to compare later rows against.
+export async function getLatestScannerActionId(instanceId: string): Promise<number> {
+  const row = await dbClient.get<{ id: number | null }>(
+    'SELECT MAX(id) AS id FROM scanner_actions WHERE instance_id = ?', [instanceId]
+  )
+  return row?.id ?? 0
+}
+
+// Accounts suspended, silenced or frozen (by anyone) in a row after `afterId`.
+export async function getAccountsActionedAfter(instanceId: string, afterId: number, accountIds: string[]): Promise<Set<string>> {
+  if (accountIds.length === 0) return new Set()
+  const placeholders = accountIds.map(() => '?').join(',')
+  const rows = await dbClient.all<{ account_id: string }>(`
+    SELECT DISTINCT account_id FROM scanner_actions
+    WHERE instance_id = ? AND id > ? AND action IN ('suspended', 'silenced', 'frozen')
+      AND account_id IN (${placeholders})
+  `, [instanceId, afterId, ...accountIds])
+  return new Set(rows.map((r) => r.account_id))
+}
+
 // Lightweight existence check — avoids the JOIN + column fetch + JSON parsing
 // that getScannerActionsForAccount does for callers that only need a boolean.
 export async function hasScannerActionForAccount(instanceId: string, accountId: string): Promise<boolean> {
@@ -161,8 +181,8 @@ export async function hasScannerActionForAccount(instanceId: string, accountId: 
 }
 
 // sinceTimestamp (unix seconds), when given, restricts results to a
-// plan-based retention window — a display-only restriction, nothing is
-// ever deleted (see entitlements-hooks.ts's actionLogRetentionDays).
+// plan-based window — a display-only restriction that deletes nothing
+// (see entitlements-hooks.ts's actionLogRetentionDays).
 export async function getScannerActionsForAccount(
   instanceId: string,
   accountId: string,
@@ -206,8 +226,8 @@ export async function getLatestActionsByAccount(
 }
 
 // sinceTimestamp (unix seconds), when given, restricts results to a
-// plan-based retention window — a display-only restriction, nothing is
-// ever deleted (see entitlements-hooks.ts's actionLogRetentionDays).
+// plan-based window — a display-only restriction that deletes nothing
+// (see entitlements-hooks.ts's actionLogRetentionDays).
 export async function getScannerActionLog(
   instanceId: string,
   limit: number,

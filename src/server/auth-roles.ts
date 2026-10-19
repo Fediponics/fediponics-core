@@ -13,16 +13,25 @@ import type { Request, Response } from 'express'
 import db from './db/client.js'
 import type { ActiveSession } from './db/index.js'
 
-export function getAppRole(session: ActiveSession): string {
-  const row = session.token.app_user_id
-    ? (db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(session.token.app_user_id) as { role: string } | undefined)
+export function appRoleOf(appUserId: string | null | undefined): string {
+  const row = appUserId
+    ? (db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(appUserId) as { role: string } | undefined)
     : undefined
   return row?.role ?? 'user'
 }
 
+export function getAppRole(session: ActiveSession): string {
+  return appRoleOf(session.token.app_user_id)
+}
+
+// The one definition of an app operator, for layer 2 checks.
+export function isAppAdminOrOwner(appUserId: string | null | undefined): boolean {
+  const role = appRoleOf(appUserId)
+  return role === 'owner' || role === 'admin'
+}
+
 export function requireAppAdminOrOwner(req: Request, res: Response): boolean {
-  const role = getAppRole(req.session!)
-  if (role !== 'owner' && role !== 'admin') {
+  if (!isAppAdminOrOwner(req.session!.token.app_user_id)) {
     res.status(403).json({ error: 'Only admins and owners can perform this action' })
     return false
   }

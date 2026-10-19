@@ -3,7 +3,8 @@ import type { FraudBand, CountryEntry } from '../../../shared/scanner-defaults.t
 import { COUNTRY_SCORE_MIN } from '../../../shared/scanner-defaults.ts'
 import { countryFlag } from '../../lib/countryFlag.ts'
 import { useCommittedNumberInput } from '../../lib/useCommittedNumberInput.ts'
-import { RemoveRowButton } from './ScoringPrimitives.tsx'
+import { RemoveRowButton, Highlight } from './ScoringPrimitives.tsx'
+import { sectionMatchesFilter } from './scoringFilter.ts'
 
 export function IpqsToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
   return (
@@ -30,16 +31,19 @@ export function IpqsScoreInput({ value, onChange, min = 1, max = 100 }: { value:
   )
 }
 
-export function IpqsRow({ label, desc, enabled, onToggle, score, onScore }: {
+export function IpqsRow({ label, desc, enabled, onToggle, score, onScore, filterText, signalKey }: {
   label: string; desc: string; enabled: boolean; onToggle: () => void; score: number; onScore: (v: number) => void
+  filterText?: string
+  // Scored-signal key, exposed as data-signal-key so links can target the row.
+  signalKey?: string
 }) {
   return (
-    <div className="px-3 py-2 flex items-start gap-2.5">
+    <div data-signal-key={signalKey} className="px-3 py-2 flex items-start gap-2.5">
       <IpqsToggle on={enabled} onToggle={onToggle} />
       <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4">
         <div>
-          <span className={`text-sm font-medium ${enabled ? 'text-gray-800' : 'text-gray-400'}`}>{label}</span>
-          <span className="text-xs text-gray-400 ml-2">{desc}</span>
+          <span className={`text-sm font-medium ${enabled ? 'text-gray-800' : 'text-gray-400'}`}><Highlight text={label} filter={filterText} /></span>
+          <span className="text-xs text-gray-400 ml-2"><Highlight text={desc} filter={filterText} /></span>
         </div>
         {enabled && (
           <div className="flex items-center gap-2 shrink-0">
@@ -52,13 +56,18 @@ export function IpqsRow({ label, desc, enabled, onToggle, score, onScore }: {
   )
 }
 
-export function IpqsGroup({ label, note, children }: { label: string; note?: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false)
+export function IpqsGroup({ label, note, children, filterText, signals }: {
+  label: string; note?: string; children: React.ReactNode
+  filterText?: string
+  signals?: Array<{ label: string; desc?: string }>
+}) {
+  const [userOpen, setOpen] = useState(false)
+  const open = userOpen || sectionMatchesFilter(label, signals ?? [], filterText ?? '')
   return (
     <div>
       <button
         type="button"
-        onClick={() => setOpen(!open)}
+        onClick={() => setOpen(!userOpen)}
         className="w-full flex items-center gap-1.5 text-left py-1 group"
       >
         <svg
@@ -67,7 +76,7 @@ export function IpqsGroup({ label, note, children }: { label: string; note?: str
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
         </svg>
-        <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide group-hover:text-gray-700 transition-colors">{label}</span>
+        <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide group-hover:text-gray-700 transition-colors"><Highlight text={label} filter={filterText} /></span>
       </button>
       {open && (
         <div className="pl-2 border-l-2 border-gray-100 space-y-2 pb-1">
@@ -216,14 +225,16 @@ function CountryRow({ entry, onEntryChange, onRemove, datalistId }: {
   )
 }
 
-export function CountryTable({ label, desc, enabled, onToggle, entries, onChange, defaultScore, onDefaultScoreChange }: {
+export function CountryTable({ label, desc, enabled, onToggle, entries, onChange, defaultScore, onDefaultScoreChange, filterText, signalKey }: {
   label: string; desc: string; enabled: boolean; onToggle: () => void
+  filterText?: string
+  signalKey?: string
   entries: CountryEntry[]; onChange: (entries: CountryEntry[]) => void
   defaultScore: number | null; onDefaultScoreChange: (score: number | null) => void
 }) {
   const datalistId = useId()
   return (
-    <div className="px-3 py-2 space-y-1.5">
+    <div data-signal-key={signalKey} className="px-3 py-2 space-y-1.5">
       <datalist id={datalistId}>
         {COUNTRIES.map((c) => (
           <option key={c.code} value={`${c.name} (${c.code})`} />
@@ -232,8 +243,8 @@ export function CountryTable({ label, desc, enabled, onToggle, entries, onChange
       <div className="flex items-center gap-2.5">
         <IpqsToggle on={enabled} onToggle={onToggle} />
         <div>
-          <span className={`text-sm font-medium ${enabled ? 'text-gray-800' : 'text-gray-400'}`}>{label}</span>
-          <span className="text-xs text-gray-400 ml-2">{desc}</span>
+          <span className={`text-sm font-medium ${enabled ? 'text-gray-800' : 'text-gray-400'}`}><Highlight text={label} filter={filterText} /></span>
+          <span className="text-xs text-gray-400 ml-2"><Highlight text={desc} filter={filterText} /></span>
         </div>
       </div>
       {enabled && (
@@ -272,17 +283,19 @@ export function CountryTable({ label, desc, enabled, onToggle, entries, onChange
   )
 }
 
-export function FraudBandTable({ label, desc, enabled, onToggle, bands, onChange }: {
+export function FraudBandTable({ label, desc, enabled, onToggle, bands, onChange, filterText, signalKey }: {
   label: string; desc: string; enabled: boolean; onToggle: () => void
+  filterText?: string
+  signalKey?: string
   bands: FraudBand[]; onChange: (bands: FraudBand[]) => void
 }) {
   return (
-    <div className="px-3 py-2 space-y-1.5">
+    <div data-signal-key={signalKey} className="px-3 py-2 space-y-1.5">
       <div className="flex items-center gap-2.5">
         <IpqsToggle on={enabled} onToggle={onToggle} />
         <div>
-          <span className={`text-sm font-medium ${enabled ? 'text-gray-800' : 'text-gray-400'}`}>{label}</span>
-          <span className="text-xs text-gray-400 ml-2">{desc}</span>
+          <span className={`text-sm font-medium ${enabled ? 'text-gray-800' : 'text-gray-400'}`}><Highlight text={label} filter={filterText} /></span>
+          <span className="text-xs text-gray-400 ml-2"><Highlight text={desc} filter={filterText} /></span>
         </div>
       </div>
       {enabled && (

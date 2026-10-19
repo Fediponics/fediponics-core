@@ -28,25 +28,11 @@ export type AccountRegisteredEvent = {
   username: string | null
 }
 
-// Fired when IFTAS sync can't reach this instance's Mastodon admin API
-// (revoked token, instance down, DNS failure). Without this, a broken
-// subscription is invisible to the admin, since the UI still shows
-// "enabled" and the review queue just silently stops growing. Deduped via
-// shouldNotifyIftasSyncError so a persistent outage sends one notification
-// a day, not one per tick.
-export type IftasSyncErrorEvent = {
-  kind: 'iftas_sync_error'
-  instanceId: string
-  instanceUrl: string
-  listId: string
-  message: string
-}
-
-export type NotifyEvent = ScannerActionEvent | AccountRegisteredEvent | IftasSyncErrorEvent
+export type NotifyEvent = ScannerActionEvent | AccountRegisteredEvent
 
 // The set of event kinds a notification channel can be subscribed to.
 export type NotifyEventKind = NotifyEvent['kind']
-export const NOTIFY_EVENT_KINDS: NotifyEventKind[] = ['scanner_action', 'account_registered', 'iftas_sync_error']
+export const NOTIFY_EVENT_KINDS: NotifyEventKind[] = ['scanner_action', 'account_registered']
 
 // Common per-event rendering inputs shared across providers.
 export interface RenderedMessage {

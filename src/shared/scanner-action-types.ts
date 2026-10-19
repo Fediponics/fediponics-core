@@ -30,6 +30,7 @@ export type ScannerAction =
   | 'sensitized'
   | 'unsilenced'
   | 'unsuspended'
+  | 'unfrozen'
   | 'approved'
   | 'rejected'
 

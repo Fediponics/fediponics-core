@@ -1,6 +1,7 @@
 import { useState, useEffect, FormEvent } from 'react'
 import FediponicsWordmark from 'saas_else_core/components/FediponicsWordmark'
 import { startOauth } from '../lib/startOauth.ts'
+import { signInErrorMessage } from '../lib/signInErrors.ts'
 
 export interface LoginProps {
   onLogin: () => void
@@ -17,19 +18,7 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
   const [signupClosed, setSignupClosed] = useState(false)
   const [loading, setLoading] = useState(false)
   const params = new URLSearchParams(window.location.search)
-  const [error, setError] = useState(
-    params.get('error') === 'not_staff'
-      ? 'Access denied. You must be a staff member on your Mastodon instance to sign in.'
-      : params.get('error') === 'insufficient_permissions'
-      ? 'Access denied. Your account was not granted admin:read permissions by your instance.'
-      : params.get('error') === 'blocked'
-      ? 'Your account has been blocked from accessing this app.'
-      : params.get('error') === 'signup_closed'
-      ? 'New signups are currently closed.'
-      : params.get('error') === 'elevation_account_mismatch'
-      ? 'Write access was not granted: you approved as a different Mastodon account than the one you started with. Try again with the same account.'
-      : ''
-  )
+  const [error, setError] = useState(signInErrorMessage(params.get('error'), params.get('software')))
 
   useEffect(() => {
     ;(async () => {
@@ -72,7 +61,7 @@ export default function Login({ onLogin: _onLogin, forceSignIn }: LoginProps) {
     <div className="min-h-screen relative flex items-center justify-center p-4" style={{ backgroundColor: '#d1fae5' }}>
       <div className="bg-white rounded-2xl shadow-lg p-8 w-full max-w-md relative">
         <div className="text-center mb-8">
-          <h1><FediponicsWordmark className="h-20 mb-3" /></h1>
+          <h1><FediponicsWordmark className="w-100 max-w-full mb-3" /></h1>
           <p className="text-gray-500 mt-1 text-sm">
             Sign in with your Mastodon instance to manage it
           </p>

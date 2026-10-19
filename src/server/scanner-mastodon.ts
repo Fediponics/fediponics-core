@@ -47,7 +47,9 @@ export class MastodonHttpError extends Error {
   // here that's worth recovering rather than just erroring.
   body: string
   constructor(method: string, path: string, status: number, body = '') {
-    super(`Mastodon ${method} ${path} → ${status}${body ? `: ${body}` : ''}`)
+    // An HTML error page says nothing useful — keep it on .body only.
+    const detail = /^\s*<(!doctype|html)/i.test(body) ? 'HTML error page' : body
+    super(`Mastodon ${method} ${path} → ${status}${detail ? `: ${detail}` : ''}`)
     this.name = 'MastodonHttpError'
     this.status = status
     this.method = method
@@ -98,6 +100,12 @@ export function isRecordNotFoundError(err: unknown): boolean {
   return err instanceof MastodonHttpError && err.status === 404 && err.body.includes('Record not found')
 }
 
+// A 5xx on a mutation is ambiguous: Mastodon may have committed the change
+// and then failed on a later step (e.g. enqueueing the notification).
+export function isServerError(err: unknown): boolean {
+  return err instanceof MastodonHttpError && err.status >= 500
+}
+
 // Best-effort rate-limit capture from an arbitrary fetch Response. Tolerant of
 // mocked responses that omit a real Headers object — verifyToken's tests pass
 // stripped objects with no `headers` property.
@@ -108,6 +116,16 @@ export function recordRateLimitFromResponse(
   const get = res.headers?.get?.bind(res.headers)
   if (typeof get !== 'function') return
   captureRateLimits({ get }, accessToken)
+}
+
+const UNREACHABLE_CODES = new Set([
+  'UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ENOTFOUND', 'EAI_AGAIN',
+])
+
+// undici's "fetch failed" carries the socket error as its cause.
+export function unreachableCode(err: unknown): string | null {
+  const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code
+  return err instanceof TypeError && typeof code === 'string' && UNREACHABLE_CODES.has(code) ? code : null
 }
 
 // GET-only helper; mutation guard (assertAllowedMastodonMutation) is intentionally not applied here.
@@ -129,6 +147,9 @@ export async function mastodonFetch(
     if (err instanceof Error && err.name === 'TimeoutError') {
       throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: GET ${path}`), { name: 'TimeoutError' })
     }
+    // The instance is down or unreachable: transient like a timeout, not our bug.
+    const code = unreachableCode(err)
+    if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): GET ${path}`), { name: 'TimeoutError' })
     throw err
   }
 

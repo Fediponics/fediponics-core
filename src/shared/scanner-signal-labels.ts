@@ -106,11 +106,22 @@ export const SIGNAL_LABELS: Record<string, string> = {
   sharedIp: 'IP shared across batch',
   knownVpsHost: 'Signup IP belongs to a known VPS/hosting provider',
   mobileNetwork: 'Signup IP is a mobile network (good signal)',
+  multipleIps: 'Account has used multiple IPs',
+  multipleCountries: 'Account IPs span multiple countries',
   // cross-instance reach (SaaS layer)
   crossInviteExact: 'Invite request reused across instances',
   crossInviteSkeleton: 'Near-identical invite request across instances',
   crossDisplayName: 'Display name reused across instances',
   crossBio: 'Bio text reused across instances',
+  crossProfileFields: 'Profile fields reused across instances',
+  crossLinkDomain: 'Link domain reused across instances',
+  crossUsername: 'Username reused across instances',
+}
+
+// Reverse lookup for views that only have the display label (stats panel).
+const KEY_BY_LABEL = new Map(Object.entries(SIGNAL_LABELS).map(([key, label]) => [label, key]))
+export function signalKeyForLabel(label: string): string | undefined {
+  return KEY_BY_LABEL.get(label)
 }
 
 // The set of stable signal keys the scorers may emit. Deriving it from
@@ -137,6 +148,9 @@ const LEGACY_REASON_RULES: LegacyRule[] = [
   { test: (r) => r.includes('in the last') && r.startsWith('Near-identical invite request reused by'), key: 'crossInviteSkeleton' },
   { test: (r) => r.includes('in the last') && r.startsWith('Display name reused by'), key: 'crossDisplayName' },
   { test: (r) => r.includes('in the last') && r.startsWith('Bio text reused by'), key: 'crossBio' },
+  { test: (r) => r.includes('in the last') && r.startsWith('Profile fields reused by'), key: 'crossProfileFields' },
+  { test: (r) => r.includes('in the last') && r.startsWith('Profile links to '), key: 'crossLinkDomain' },
+  { test: (r) => r.includes('in the last') && r.startsWith('Username reused by'), key: 'crossUsername' },
   // username
   { test: pre('Username ends with'), key: 'trailingDigits' },
   { test: pre('Username is >50% digits'), key: 'digitRatio' },

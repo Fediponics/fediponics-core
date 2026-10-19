@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_MISC_SIGNALS } from '../../shared/scanner-signal-configs.js'
+import { randomBytes } from 'node:crypto'
+import {
+  DEFAULT_MISC_SIGNALS, DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS,
+  DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS, DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS,
+} from '../../shared/scanner-signal-configs.js'
+import { LEGACY_SIGNAL_BASELINE } from '../../shared/legacy-signal-baseline.js'
 
 process.env.DB_PATH = ':memory:'
+process.env.FEDIPONICS_ENCRYPTION_KEY ??= randomBytes(32).toString('base64')
 
 async function getDb() {
   vi.resetModules()
@@ -64,6 +70,101 @@ describe('scanner config', () => {
       expect(db.getOrCreateScannerConfig(instanceId).ephemeral_token_mode).toBe(true)
       db.updateScannerConfig(instanceId, { ephemeral_token_mode: false })
       expect(db.getOrCreateScannerConfig(instanceId).ephemeral_token_mode).toBe(false)
+    })
+  })
+
+  describe('new signals stay off for existing instances', () => {
+    const SIGNAL_DEFAULTS = {
+      username_signals: DEFAULT_USERNAME_SIGNALS, email_signals: DEFAULT_EMAIL_SIGNALS, account_signals: DEFAULT_ACCOUNT_SIGNALS,
+      activity_signals: DEFAULT_ACTIVITY_SIGNALS, post_signals: DEFAULT_POST_SIGNALS, ip_signals: DEFAULT_IP_SIGNALS,
+      ipqs_email_signals: DEFAULT_IPQS_EMAIL_SIGNALS, ipqs_ip_signals: DEFAULT_IPQS_IP_SIGNALS, misc_signals: DEFAULT_MISC_SIGNALS,
+    }
+    const enabledChecks = (config: object) => Object.values(config).filter((c: { enabled: boolean }) => c.enabled)
+
+    const insertRow = (columns: Record<string, string>) => {
+      const keys = Object.keys(columns)
+      db.default.prepare(`INSERT INTO bot_scanner_config (instance_id${keys.map((k) => `, ${k}`).join('')}) VALUES (?${', ?'.repeat(keys.length)})`)
+        .run(instanceId, ...Object.values(columns))
+    }
+
+    it('a newly created instance gets exactly the defaults, as its baseline', async () => {
+      ;(await import('../encryption.js')).initEncryption()
+      const { id } = db.insertInstance('https://new.example', 'cid', 'csec', 'read')
+      const row = db.default.prepare('SELECT signal_baseline FROM bot_scanner_config WHERE instance_id = ?').get(id) as { signal_baseline: string }
+      expect(JSON.parse(row.signal_baseline)).toEqual(SIGNAL_DEFAULTS)
+      const config = db.getOrCreateScannerConfig(id)
+      for (const [column, defaults] of Object.entries(SIGNAL_DEFAULTS)) {
+        expect(config[column as keyof typeof SIGNAL_DEFAULTS], column).toEqual(defaults)
+      }
+    })
+
+    it('a row migrated by 023 reads as it did before, for partial, empty and corrupt groups', async () => {
+      insertRow({
+        signal_baseline: JSON.stringify(LEGACY_SIGNAL_BASELINE),
+        username_signals: JSON.stringify({ hex: { enabled: false, score: 30 } }),
+        email_signals: JSON.stringify({ stopForumSpam: { enabled: true, score: 90 } }),
+        misc_signals: '{not json',
+      })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.username_signals).toEqual({ ...DEFAULT_USERNAME_SIGNALS, hex: { enabled: false, score: 30 } })
+      expect(config.email_signals.stopForumSpam).toEqual({ enabled: true, score: 90, useBlacklist: false, hashEmail: true })
+      // A corrupt group falls back to the baseline, not to all-off.
+      expect(config.misc_signals).toEqual(DEFAULT_MISC_SIGNALS)
+      expect(config.account_signals).toEqual(DEFAULT_ACCOUNT_SIGNALS)
+    })
+
+    it('a signal missing from both the baseline and the stored group reads as off', () => {
+      const { hex: _hex, ...olderBaseline } = DEFAULT_USERNAME_SIGNALS
+      insertRow({ signal_baseline: JSON.stringify({ username_signals: olderBaseline }) })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.username_signals.hex).toEqual({ ...DEFAULT_USERNAME_SIGNALS.hex, enabled: false })
+      expect(config.username_signals.trailingDigits).toEqual(DEFAULT_USERNAME_SIGNALS.trailingDigits)
+    })
+
+    it('an empty baseline and no settings stored reads every signal as off', () => {
+      insertRow({ signal_baseline: '{}' })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      for (const [column, defaults] of Object.entries(SIGNAL_DEFAULTS)) {
+        expect(enabledChecks(config[column as keyof typeof SIGNAL_DEFAULTS]), column).toEqual([])
+        expect(Object.keys(config[column as keyof typeof SIGNAL_DEFAULTS]), column).toEqual(Object.keys(defaults))
+      }
+      // Other default fields survive, only `enabled` is forced off.
+      expect(config.email_signals.stopForumSpam).toEqual({ ...DEFAULT_EMAIL_SIGNALS.stopForumSpam, enabled: false })
+      expect(config.misc_signals.multipleIps).toEqual({ ...DEFAULT_MISC_SIGNALS.multipleIps, enabled: false })
+    })
+
+    it('first activation moves an untouched baseline to today\'s defaults, but keeps one with saved signals', () => {
+      const { hex: _hex, ...older } = DEFAULT_USERNAME_SIGNALS
+      insertRow({ signal_baseline: JSON.stringify({ username_signals: older }) })
+      const other = globalThis.crypto.randomUUID()
+      db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+        .run(other, 'https://other.social', 'cid', 'csecret')
+      db.default.prepare('INSERT INTO bot_scanner_config (instance_id, signal_baseline, misc_signals) VALUES (?, ?, ?)')
+        .run(other, JSON.stringify({ username_signals: older }), JSON.stringify({ noAvatar: { enabled: true, score: 10 } }))
+
+      expect(db.markInstanceActivated(instanceId)).toBe(true)
+      expect(db.markInstanceActivated(other)).toBe(true)
+
+      expect(db.getOrCreateScannerConfig(instanceId).username_signals.hex).toEqual(DEFAULT_USERNAME_SIGNALS.hex)
+      expect(db.getOrCreateScannerConfig(other).username_signals.hex.enabled).toBe(false)
+    })
+
+    it('a malformed check in the baseline is dropped, not passed to scoring', () => {
+      insertRow({ signal_baseline: JSON.stringify({
+        misc_signals: { ...DEFAULT_MISC_SIGNALS, decorativeScript: true, domainAge: { enabled: true } },
+        username_signals: { ...DEFAULT_USERNAME_SIGNALS, hex: 5 },
+      }) })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.misc_signals.decorativeScript).toEqual({ ...DEFAULT_MISC_SIGNALS.decorativeScript, enabled: false })
+      expect(config.misc_signals.domainAge).toEqual({ ...DEFAULT_MISC_SIGNALS.domainAge, enabled: true })
+      expect(config.username_signals.hex).toEqual({ ...DEFAULT_USERNAME_SIGNALS.hex, enabled: false })
+    })
+
+    it('a missing or corrupt baseline reads as the legacy defaults, not all off', () => {
+      insertRow({ signal_baseline: '{not json' })
+      const { config, baseline } = db.getScannerConfigWithBaseline(instanceId)
+      expect(config.account_signals).toEqual(LEGACY_SIGNAL_BASELINE.account_signals)
+      expect(baseline.username_signals).toEqual(LEGACY_SIGNAL_BASELINE.username_signals)
     })
   })
 
@@ -444,7 +545,7 @@ describe('scanner config', () => {
     })
 
     it('leaves NULL columns untouched', async () => {
-      db.getOrCreateScannerConfig(instanceId)
+      db.default.prepare('INSERT INTO bot_scanner_config (instance_id) VALUES (?)').run(instanceId)
       const { sweepCorruptScannerJson } = await import('./schema.js')
       sweepCorruptScannerJson()
       expect(await readRaw('commercial_domains_custom')).toBeNull()
@@ -752,7 +853,7 @@ describe('scanner config', () => {
       db.updateScannerConfig(instanceId, { enabled: true, interval_minutes: 5 })
       setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true,
       }))
       const [entry] = db.getScannerScheduleSnapshot()
       expect(entry.interval_minutes).toBe(60)

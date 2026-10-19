@@ -9,6 +9,7 @@ import {
   getSfsCacheStats, purgeSfsCache, SFS_CACHE_DEFAULTS,
 } from '../db/index.js'
 import { getAppSetting } from '../db/app-settings.js'
+import { REPUTATION_CACHE_MAX_TTL_DAYS } from '../db/hashed-value-cache.js'
 import { requireAppAdminOrOwner } from '../auth-roles.js'
 
 const CORE_SIGNUP_MODES = ['open', 'closed']
@@ -78,7 +79,7 @@ export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
     const { ttl_days, max_rows_per_type } = req.body as { ttl_days?: unknown; max_rows_per_type?: unknown }
     if (ttl_days !== undefined) {
       const v = Number(ttl_days)
-      if (!Number.isInteger(v) || v < 1 || v > 365) { res.status(400).json({ error: 'ttl_days must be 1–365' }); return }
+      if (!Number.isInteger(v) || v < 1 || v > REPUTATION_CACHE_MAX_TTL_DAYS) { res.status(400).json({ error: `ttl_days must be 1–${REPUTATION_CACHE_MAX_TTL_DAYS}` }); return }
       setAppSetting('ipqs_cache_ttl_days', String(v))
     }
     if (max_rows_per_type !== undefined) {
@@ -124,7 +125,7 @@ export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
     const { ttl_days, max_rows } = req.body as { ttl_days?: unknown; max_rows?: unknown }
     if (ttl_days !== undefined) {
       const v = Number(ttl_days)
-      if (!Number.isInteger(v) || v < 1 || v > 365) { res.status(400).json({ error: 'ttl_days must be 1–365' }); return }
+      if (!Number.isInteger(v) || v < 1 || v > REPUTATION_CACHE_MAX_TTL_DAYS) { res.status(400).json({ error: `ttl_days must be 1–${REPUTATION_CACHE_MAX_TTL_DAYS}` }); return }
       setAppSetting('sfs_cache_ttl_days', String(v))
     }
     if (max_rows !== undefined) {
@@ -194,7 +195,8 @@ export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
       // or out-of-range month is dropped rather than forming an invalid date.
       const year = Number.isInteger(yearRaw) && yearRaw >= 2000 && yearRaw <= 3000 ? yearRaw : undefined
       const month = year != null && Number.isInteger(monthRaw) && monthRaw >= 1 && monthRaw <= 12 ? monthRaw : undefined
-      res.json(getAppScannerReasonCounts(parseOptionalId(req.query.instance_id), { year, month }))
+      const sort = req.query.sort === 'points' ? 'points' : 'count'
+      res.json(getAppScannerReasonCounts(parseOptionalId(req.query.instance_id), { year, month, sort }))
     } catch (err) {
       console.error('[action-counts]', err)
       res.status(500).json({ error: 'Failed to compute reason counts' })

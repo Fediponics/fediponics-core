@@ -1,7 +1,7 @@
-import { useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { apiFetch, onRateLimitUpdate } from '../lib/api.ts'
-import { parseSseEvent, isIftasPendingCountEvent } from '../lib/sseEvent.ts'
-import { useEffect, useState } from 'react'
+import { parseSseEvent } from '../lib/sseEvent.ts'
+import { useEffect, useRef, useState } from 'react'
 import { useHelloEmoji } from 'saas_else_core/lib/useHelloEmoji'
 import { DASHBOARD_ROOT_ID } from '../lib/dashboardRoot.ts'
 import { AuthStatus } from '../auth-types.ts'
@@ -13,6 +13,7 @@ import { appTabs as SAAS_APP_TABS, footerTabs as SAAS_FOOTER_TABS } from 'saas_e
 import DashboardHeader from '../components/DashboardHeader.tsx'
 import DashboardSidebar, { type ScannerStatus, type RateLimitInfo } from '../components/DashboardSidebar.tsx'
 import DashboardContent from '../components/DashboardContent.tsx'
+import { refreshTabBadges, useTabBadges } from '../lib/useTabBadges.ts'
 
 export interface DashboardRenderProps {
   auth: AuthStatus
@@ -64,15 +65,25 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const scannerActionsNotifications = activeTab === 'scanner_actions' && detailSegment === 'notifications'
   const accountDetailId = activeTab === 'accounts' && detailSegment ? detailSegment : null
   const reportDetailId = activeTab === 'reports' && detailSegment ? detailSegment : null
+  // An inactive subscription 402s every instance tab, so hide them and send
+  // the session to the tab that lets it subscribe.
+  const inactiveHome = auth.subscription_active === false
+    ? footerTabs.find(t => t.homeWhenInactive)?.id ?? null
+    : null
+  const locked = inactiveHome != null
 
   const [scannerStatus, setScannerStatus] = useState<ScannerStatus | null>(null)
   const [rateLimits, setRateLimits] = useState<RateLimitInfo | null>(null)
-  const [iftasPendingCount, setIftasPendingCount] = useState(0)
   const [navOpen, setNavOpen] = useState(false)
   const [ephemeralTokenMode, setEphemeralTokenMode] = useState(false)
   // Defaults true (conservative) until the first SSE message lands, so it
   // never understates what Sign out is about to do.
   const [tokenWillBeDeletedOnLogout, setTokenWillBeDeletedOnLogout] = useState(true)
+  const wasScanningRef = useRef(false)
+  const tabBadges = useTabBadges({
+    enabled: !locked,
+    reportsEnabled: auth.entitlements?.reports !== false,
+  })
 
   const instanceHost = auth.instance_url ? new URL(auth.instance_url).hostname : auth.instance_url
   const instanceColor = auth.instance_url
@@ -80,6 +91,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
     : null
 
   useEffect(() => {
+    if (locked) return
     const es = new EventSource('/api/scanner/stream')
     es.onmessage = (e: MessageEvent<string>) => {
       const d = parseSseEvent(e.data)
@@ -88,33 +100,25 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
       if (d._type === 'scanner_state' && typeof d.enabled === 'boolean') {
         setScannerStatus({ enabled: d.enabled, is_scanning: typeof d.is_scanning === 'boolean' ? d.is_scanning : false })
       }
+      // Full and webhook scans both flip is_scanning off when done; recount then.
+      if (d._type === 'scanner_state' && typeof d.is_scanning === 'boolean') {
+        if (wasScanningRef.current && !d.is_scanning) refreshTabBadges()
+        wasScanningRef.current = d.is_scanning
+      }
       if (d._type === 'scanner_state' && typeof d.ephemeral_token_mode === 'boolean') {
         setEphemeralTokenMode(d.ephemeral_token_mode)
       }
       if (d._type === 'scanner_state' && typeof d.token_will_be_deleted_on_logout === 'boolean') {
         setTokenWillBeDeletedOnLogout(d.token_will_be_deleted_on_logout)
       }
-      if (isIftasPendingCountEvent(d)) {
-        setIftasPendingCount(d.count)
-      }
     }
     return () => es.close()
-  }, [handleSseMessage])
+  }, [handleSseMessage, locked])
 
   useEffect(() => {
-    fetch('/api/rate-limits').then(r => r.ok ? r.json() : null).then(d => d && setRateLimits(d))
+    if (!locked) fetch('/api/rate-limits').then(r => r.ok ? r.json() : null).then(d => d && setRateLimits(d))
     return onRateLimitUpdate(setRateLimits)
-  }, [])
-
-  // One-shot for the initial value; the SSE handler above keeps it live
-  // afterwards (server broadcasts iftas_pending_count on every queue change,
-  // from any instance/admin/background tick — not just this browser tab).
-  useEffect(() => {
-    apiFetch('/api/iftas/queue?status=pending')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => d && setIftasPendingCount(d.total))
-      .catch(() => {})
-  }, [])
+  }, [locked])
 
   const isCurrentAuthedHost = isAppRoute || !segments[0] || segments[0] === instanceHost || INSTANCE_TABS.some(t => t.id === segments[0])
   const activeTabDef = allTabs.find(t => t.id === activeTab)
@@ -136,7 +140,11 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   }
 
   const showAdmin = isAdminOrOwner(auth.app_role) && appTabs.length > 0
-  const sidebarInstanceTabs = INSTANCE_TABS
+  const sidebarInstanceTabs = locked ? [] : INSTANCE_TABS
+
+  if (locked && INSTANCE_TABS.some(t => t.id === activeTab)) {
+    return <Navigate to={`/${inactiveHome}`} replace />
+  }
 
   return (
     <div id={DASHBOARD_ROOT_ID} className="h-screen flex flex-col relative" style={{ backgroundColor: '#f3f4f6', isolation: 'isolate' }}>
@@ -155,7 +163,6 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
           activeTab={activeTab}
           scannerStatus={scannerStatus}
           rateLimits={rateLimits}
-          iftasPendingCount={iftasPendingCount}
           instanceTabs={sidebarInstanceTabs}
           settingsTab={SETTINGS_TAB}
           footerTabs={footerTabs}
@@ -167,6 +174,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
           navOpen={navOpen}
           onCloseNav={() => setNavOpen(false)}
           onHello={onHello}
+          tabBadges={tabBadges}
         />
         <DashboardContent
           auth={auth}

@@ -26,7 +26,6 @@ function renderSidebar(props: Partial<ComponentProps<typeof DashboardSidebar>> =
         activeTab="bot_scanner"
         scannerStatus={null}
         rateLimits={null}
-        iftasPendingCount={0}
         instanceTabs={[tab('bot_scanner', 'Bot Scanner', '🤖')]}
         settingsTab={settingsTab}
         footerTabs={[]}
@@ -64,24 +63,6 @@ describe('DashboardSidebar — instance tabs', () => {
     })
     const dot = screen.getByText('Bot Scanner').closest('button')!.querySelector('.bg-green-500')
     expect(dot).toBeInTheDocument()
-  })
-
-  it('shows a red dot on the federation tab when IFTAS has pending review items', () => {
-    renderSidebar({
-      instanceTabs: [tab('federation', 'Federation', '🔗')],
-      iftasPendingCount: 3,
-    })
-    const dot = screen.getByText('Federation').closest('button')!.querySelector('.bg-red-500')
-    expect(dot).toBeInTheDocument()
-  })
-
-  it('hides the federation red dot when there is nothing pending', () => {
-    renderSidebar({
-      instanceTabs: [tab('federation', 'Federation', '🔗')],
-      iftasPendingCount: 0,
-    })
-    const dot = screen.getByText('Federation').closest('button')!.querySelector('.bg-red-500')
-    expect(dot).not.toBeInTheDocument()
   })
 
   it('hides a tab with a parentId when neither it nor its parent is active', () => {
@@ -199,5 +180,16 @@ describe('DashboardSidebar — mobile nav overlay', () => {
   it('hides the overlay when the host is not currently authed', () => {
     const { container } = renderSidebar({ navOpen: true, isCurrentAuthedHost: false })
     expect(container.querySelector('.bg-black\\/20')).not.toBeInTheDocument()
+  })
+})
+
+describe('DashboardSidebar — tab badges', () => {
+  it('shows a badge beside the matching instance tab only', () => {
+    renderSidebar({
+      instanceTabs: [tab('review_log', 'Review Log', '🔍'), tab('reports', 'Reports', '🚩')],
+      tabBadges: { reports: '10+' },
+    })
+    expect(screen.getByText('Reports').closest('button')).toHaveTextContent('10+')
+    expect(screen.getByText('Review Log').closest('button')!.textContent).toBe('🔍Review Log')
   })
 })

@@ -4,6 +4,7 @@ import {
   DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
   DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
 } from '../shared/scanner-signal-configs.js'
+import { MAX_COUNTRY_LOOKUPS_PER_RUN } from '../shared/scanner-defaults.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 
 process.env.DB_PATH = ':memory:'
@@ -175,6 +176,29 @@ describe('buildScoringOptions', () => {
     ]
     const result = opts.buildScoringOptions(makeConfig({ misc_signals: { ...DEFAULT_MISC_SIGNALS, domainAge: { enabled: true, bands } } }))
     expect(result.domainAge?.bands?.map(b => b.days)).toEqual([30, 90, 180])
+  })
+
+  it('sorts multiple-IP bands descending by score so the highest-scoring tier matches first', () => {
+    const bands = [
+      { count: 10, score: 10 },
+      { count: 4, withinHours: 1, score: 25 },
+      { count: 6, withinHours: 24, score: 20 },
+    ]
+    const result = opts.buildScoringOptions(makeConfig({ misc_signals: { ...DEFAULT_MISC_SIGNALS, multipleIps: { enabled: true, bands } } }))
+    expect(result.multipleIps?.bands?.map(b => b.score)).toEqual([25, 20, 10])
+  })
+
+  it('sorts multiple-country bands descending by score, then count', () => {
+    const bands = [{ count: 2, score: 10 }, { count: 4, score: 30 }, { count: 3, score: 10 }]
+    const result = opts.buildScoringOptions(makeConfig({ misc_signals: { ...DEFAULT_MISC_SIGNALS, multipleCountries: { enabled: true, bands } } }))
+    expect(result.multipleCountries?.bands?.map(b => b.count)).toEqual([4, 3, 2])
+  })
+
+  it('gives each run its own country lookup budget', () => {
+    const a = opts.buildScoringOptions(makeConfig())
+    const b = opts.buildScoringOptions(makeConfig())
+    expect(a.countryLookupBudget).toEqual({ remaining: MAX_COUNTRY_LOOKUPS_PER_RUN })
+    expect(a.countryLookupBudget).not.toBe(b.countryLookupBudget)
   })
 
   it('passes username_signals through unchanged', () => {

@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { apiFetch, onRateLimitUpdate, elevationUrl } from '../lib/api.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
+import { useIsFuture } from '../lib/useIsFuture.ts'
 import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 import type { ScannerConfig, WebhookInfo, ScanRunResult } from './scanner/types.ts'
 import { TimezoneSelect } from './scanner/TimezoneSelect.tsx'
@@ -16,8 +17,9 @@ import { useScannerFormState } from './scanner/useScannerFormState.ts'
 import { useApiKeyState } from './scanner/useApiKeyState.ts'
 import { ScannerStatusBanners } from './scanner/ScannerStatusBanners.tsx'
 import { ScannerActionRow } from './scanner/ScannerActionRow.tsx'
+import { SIGNAL_FOCUS_PARAM, signalFilterText, ipqsSigs } from './scanner/scoring-signal-defs.ts'
 import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
-import { getScannerExtraSections, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
+import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
 import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
 import { validateRegexGroup, MAX_REGEX_LINES } from '../../shared/scanner-regex.ts'
 import type { ClientEntitlements } from '../auth-types.ts'
@@ -49,7 +51,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   const [lastResult, setLastResult] = useState<ScanRunResult | null>(null)
   const resultPanelRef = useRef<HTMLDivElement>(null)
   const [rateLimits, setRateLimits] = useState<{ limit: number; remaining: number; reset: string } | null>(null)
-  const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
     if (lastResult !== null) {
@@ -57,11 +58,36 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     }
   }, [lastResult])
 
-  useEffect(() => onRateLimitUpdate(setRateLimits), [])
+  // "Filter checks" query, shared by every section that holds checks. A
+  // stats-page signal link (?signal=<key>) pre-fills it; once the matching
+  // row has rendered (some sections load async) we scroll to it.
+  const [focusSignal] = useState(() => new URLSearchParams(window.location.search).get(SIGNAL_FOCUS_PARAM))
+  const focusFilter = focusSignal ? signalFilterText(focusSignal) : null
+  const [filterText, setFilterText] = useState(focusFilter ?? '')
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
+    if (loadingConfig || !focusFilter) return
+    let tries = 0
+    const tryScroll = (last: boolean) => {
+      // Rows tagged with their signal key win: two checks can share a label.
+      const marks = [...document.querySelectorAll('mark')]
+      const el = [...document.querySelectorAll('[data-signal-key]')].find((e) => e.getAttribute('data-signal-key') === focusSignal)
+        ?? marks.find((m) => m.parentElement?.textContent === focusFilter)
+        ?? (last ? marks[0] : undefined)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return !!el
+    }
+    if (tryScroll(false)) return
+    const t = setInterval(() => {
+      tries++
+      if (tryScroll(tries >= 20) || tries >= 20) clearInterval(t)
+    }, 150)
     return () => clearInterval(t)
-  }, [])
+  }, [loadingConfig, focusFilter, focusSignal])
+
+  useEffect(() => onRateLimitUpdate(setRateLimits), [])
+  // Re-renders once when the pause ends, so the paused banner clears; the
+  // countdowns tick themselves (TimeRemaining).
+  const isRateLimited = useIsFuture(config?.rate_limited_until ? Date.parse(config.rate_limited_until) : null)
   const [actionMessagesOpen, setActionMessagesOpen] = useState(false)
   const [guideOpen, setGuideOpen] = useState(() => {
     try { return localStorage.getItem('botScanner.guideSeen') !== '1' } catch { return true }
@@ -337,7 +363,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
   const isActivelyScanning = config?.is_scanning || running || dryRunning || config?.is_dry_running
   const rateLimitedUntil = config?.rate_limited_until ? new Date(config.rate_limited_until) : null
-  const isRateLimited = !!rateLimitedUntil && rateLimitedUntil.getTime() > now
 
   // Warn when the scanner's *selected* token can't perform the writes the
   // scanner needs. Distinct from the session's scope (sidebar badge): the
@@ -364,13 +389,23 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     </div>
   ) : null
 
+  const enableNotices = getScannerEnableNotices()
+
   // Built here (not inline in JSX) so the ref-backed register cache has a clean
   // statement to annotate: React Compiler can't model this imperative handle
   // registry, but the ref use is deferred to child callbacks, never render.
   // eslint-disable-next-line react-hooks/refs
   const extraSections = getScannerExtraSections().map((Section, i) => (
-    <Section key={i} instanceUrl={instanceUrl} appRole={appRole} register={makeExtraRegister(Section)} />
+    <Section key={i} instanceUrl={instanceUrl} appRole={appRole} register={makeExtraRegister(Section)} filterText={filterText} />
   ))
+
+  // Checks outside ScoringTestsSection that the filter box also covers:
+  // extra sections, plus vendor checks while they're shown.
+  const vendorChecksShown = form.ipVendor === 'ipqs' ? ipqs.hasKey && form.ipqsEnabled : abuseipdb.hasKey && form.abuseipdbEnabled
+  const extraSearch = [
+    ...getScannerExtraSearch(),
+    ...(vendorChecksShown ? [{ title: 'IP reputation integration', signals: ipqsSigs(form.ipVendor) }] : []),
+  ]
 
   return (
     <div className="space-y-6">
@@ -414,7 +449,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
         writeCapableAvailable={writeCapableAvailable}
         isRateLimited={isRateLimited}
         rateLimitedUntil={rateLimitedUntil}
-        now={now}
         onClearAlerts={clearAlerts}
       />
 
@@ -485,43 +519,55 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           open. Renders null when count is 0. */}
       <OrphanTokenBanner count={config?.orphan_token_count ?? 0} onClear={clearOrphanTokens} />
 
-      {/* Enable toggle card */}
-      <div className={`bg-white border rounded-xl p-5 transition-colors ${config?.enabled ? 'border-green-200' : 'border-gray-200'}`}>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={toggleEnabled}
-            disabled={saving || form.ephemeralTokenMode}
-            title={form.ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
-            className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-              config?.enabled ? 'bg-green-500' : 'bg-gray-200'
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                config?.enabled ? 'translate-x-6' : 'translate-x-1'
+      {/* Enable toggle card. A deployment's notice joins onto its bottom edge. */}
+      <div>
+        <div className={`bg-white border p-5 transition-colors ${enableNotices.length > 0 ? 'rounded-t-xl' : 'rounded-xl'} ${config?.enabled ? 'border-green-200' : 'border-gray-200'}`}>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={toggleEnabled}
+              disabled={saving || form.ephemeralTokenMode}
+              title={form.ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                config?.enabled ? 'bg-green-500' : 'bg-gray-200'
               }`}
-            />
-          </button>
-          <div>
-            <p className="font-semibold text-gray-900">Automatic scanning</p>
-            <p className="text-xs text-gray-500 mt-0.5">
-              {webhookInfo?.webhook_active && !form.intervalEnabled
-                ? 'Scores new accounts immediately when Mastodon pushes an account.created webhook.'
-                : 'Periodically checks the 80 newest local accounts and scores them for bot-like signals.'}
-              {config?.enabled
-                ? config.last_run_at
-                  ? ` Last run: ${formatDateTime(new Date(config.last_run_at))}`
-                  : ' Running now for the first time…'
-                : ' Currently stopped.'}
-            </p>
-            {form.ephemeralTokenMode && (
-              <p className="text-xs text-indigo-700 mt-1">
-                Disabled while ephemeral mode is on — there's no long-lived token for a scheduler or webhook to use.
-                Trigger scans externally via the bot-scanner API instead.
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  config?.enabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+            <div>
+              <p className="font-semibold text-gray-900">Automatic scanning</p>
+              <p className="text-xs text-gray-500 mt-0.5">
+                {webhookInfo?.webhook_active && !form.intervalEnabled
+                  ? 'Scores new accounts immediately when Mastodon pushes an account.created webhook.'
+                  : 'Periodically checks the 80 newest local accounts and scores them for bot-like signals.'}
+                {config?.enabled
+                  ? config.last_run_at
+                    ? ` Last run: ${formatDateTime(new Date(config.last_run_at))}`
+                    : ' Running now for the first time…'
+                  : ' Currently stopped.'}
               </p>
-            )}
+              {form.ephemeralTokenMode && (
+                <p className="text-xs text-indigo-700 mt-1">
+                  Disabled while ephemeral mode is on — there's no long-lived token for a scheduler or webhook to use.
+                  Trigger scans externally via the bot-scanner API instead.
+                </p>
+              )}
+            </div>
           </div>
         </div>
+        {enableNotices.map((Notice, i) => (
+          <Notice
+            key={i}
+            scannerEnabled={Boolean(config?.enabled)}
+            showChecks={(query) => {
+              setFilterText(query)
+              document.getElementById('scanner-extra-sections')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }}
+          />
+        ))}
       </div>
 
       {/* Settings card */}
@@ -714,6 +760,10 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           customDisposableListText={form.customDisposableListText} setCustomDisposableListText={form.setCustomDisposableListText}
           domainAgeEnabled={form.domainAgeEnabled} setDomainAgeEnabled={form.setDomainAgeEnabled}
           domainAgeBands={form.domainAgeBands} setDomainAgeBands={form.setDomainAgeBands}
+          multipleIpsEnabled={form.multipleIpsEnabled} setMultipleIpsEnabled={form.setMultipleIpsEnabled}
+          multipleIpsBands={form.multipleIpsBands} setMultipleIpsBands={form.setMultipleIpsBands}
+          multipleCountriesEnabled={form.multipleCountriesEnabled} setMultipleCountriesEnabled={form.setMultipleCountriesEnabled}
+          multipleCountriesBands={form.multipleCountriesBands} setMultipleCountriesBands={form.setMultipleCountriesBands}
           mxCustomProvidersEnabled={form.mxCustomProvidersEnabled} setMxCustomProvidersEnabled={form.setMxCustomProvidersEnabled}
           mxCustomProviderEntries={form.mxCustomProviderEntries} setMxCustomProviderEntries={form.setMxCustomProviderEntries}
           useCustomVpsHostKeywords={form.useCustomVpsHostKeywords} setUseCustomVpsHostKeywords={form.setUseCustomVpsHostKeywords}
@@ -728,11 +778,13 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           ipSignals={form.ipSignals} setIpSignals={form.setIpSignals}
           ipqsCount={form.ipVendor === 'abuseipdb' ? 3 : 11}
           customListsLocked={customListsLocked}
+          filterText={filterText} setFilterText={setFilterText}
+          extraSearch={extraSearch}
         />
 
         {/* Deployment-specific extra sections (e.g. SaaS cross-instance signals).
             Empty in the self-hosted build. */}
-        {extraSections}
+        <div id="scanner-extra-sections">{extraSections}</div>
 
         {/* IP reputation integration */}
         <IpqsConfigSection
@@ -749,6 +801,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           saveAbuseipdbKey={abuseipdb.saveKey} removeAbuseipdbKey={abuseipdb.removeKey}
           ipqsEmail={form.ipqsEmail} setIpqsEmail={form.setIpqsEmail}
           ipqsIp={form.ipqsIp} setIpqsIp={form.setIpqsIp}
+          filterText={filterText}
         />
 
         {/* Action row */}
@@ -774,7 +827,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           handlesRunning={handlesRunning}
           onRunHandlesDryRun={runHandlesDryRun}
           rateLimits={rateLimits}
-          now={now}
         />
       </div>
 
@@ -784,7 +836,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           <ScanResultPanel
             lastResult={lastResult}
             instanceUrl={instanceUrl}
-            appRole={appRole}
             onDismiss={() => setLastResult(null)}
           />
         </div>

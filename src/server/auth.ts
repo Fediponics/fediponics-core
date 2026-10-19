@@ -1,16 +1,26 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, clearInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances } from './db/index.js'
+import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
 import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
+import { checkAdministratorPermission, checkStaffRole } from './instance-admin-check.js'
+import { isAppAdminOrOwner } from './auth-roles.js'
+import { revokeMastodonToken } from './mastodon-revoke.js'
+import { READ_SCOPES, FULL_SCOPES } from './oauth-scopes.js'
+import { createInstanceDeleter } from './instance-deletion.js'
 import { nowUnix } from './db/time.js'
+import { detectInstanceSoftware, NON_MASTODON_SOFTWARE } from './instance-software.js'
 
 export interface AuthHooks {
   onLoginToken?: (state: string, token: string) => void | Promise<void>
+  // A plain sign-in from the sign-in page completed (not a link or elevation).
+  // `newUser` is true when this sign-in created the app user.
+  // Best-effort: a failure is reported and doesn't block the sign-in.
+  onSignedIn?: (appUserId: string, info: { newUser: boolean }) => void | Promise<void>
   validateSignup?: (state: string, usernameAtHost: string) => boolean | Promise<boolean>
   // Must stay synchronous: called from inside a db.transaction() callback
   // (better-sqlite3 requirement) in deleteInstanceData below.
@@ -26,7 +36,16 @@ export interface AuthHooks {
   // SaaS mode: any Mastodon instance may sign in. OSS default (false): the
   // app is locked to INSTANCE_DOMAIN and refuses logins until it's set.
   multiTenant?: boolean
+  // SaaS: whether this user may act for the instance's operator, such as
+  // deleting its data. When set, it replaces the Administrator check, and
+  // the user must also still hold a staff role, checked live.
+  actsForCustomer?: (instanceId: string, appUserId: string | null) => boolean
+  // Mastodon says this token's user no longer holds a staff role there.
+  // They are signed out either way; SaaS also takes the instance off their account.
+  onStaffRoleLost?: (lost: StaffRoleLost) => void | Promise<void>
 }
+
+export interface StaffRoleLost { tokenId: string; appUserId: string | null; instanceId: string }
 
 export { getSessionIdFromRequest }
 
@@ -37,11 +56,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   const APP_URL = process.env.APP_URL
   const REDIRECT_URI = APP_URL ? `${APP_URL}/auth/callback` : `http://localhost:${SERVER_PORT}/auth/callback`
   const FRONTEND_URL = APP_URL ?? `http://localhost:${process.env.VITE_PORT ?? '5180'}`
-  // New signups get READ_SCOPES only; write needs an explicit /auth/elevate.
   // The app registers with the union (FULL_SCOPES) so Mastodon allows
   // either subset without re-registration.
-  const READ_SCOPES = 'read admin:read'
-  const FULL_SCOPES = 'read write:statuses admin:read admin:write'
   const APP_REGISTER_SCOPES = FULL_SCOPES
   const MASTODON_TIMEOUT_MS = 10_000
   const APP_NAME = 'Fediponics'
@@ -76,6 +92,18 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     return true
   }
   
+  // Failures of browser navigations go back to the app with an error code:
+  // a bare text page is a dead end in the installed app, which has no URL bar.
+  function signInError(code: string): string {
+    return `${FRONTEND_URL}/signin?error=${code}`
+  }
+  // `returnTo` must already have passed isSafeReturnTo.
+  function returnWithError(returnTo: string, code: string): string {
+    const url = new URL(returnTo, FRONTEND_URL)
+    url.searchParams.set('auth_error', code)
+    return `${FRONTEND_URL}${url.pathname}${url.search}${url.hash}`
+  }
+
   // Compare scope strings as sets so reordering or whitespace doesn't trigger an
   // unnecessary re-registration of the OAuth app. Returns false when `a` is null
   // (post-migration state) so existing instances re-register once on next login.
@@ -109,7 +137,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     return url
   }
   
-  // Used by /auth/elevate, /auth/downgrade, /auth/credentials/* and other
+  // Used by /auth/downgrade, /auth/credentials/* and other
   // session-gated routes. Declared above its callers so readers scanning
   // top-down don't hit a forward reference.
   async function requireSession(req: Request, res: Response) {
@@ -136,7 +164,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   
   type OauthStart =
     | { ok: true; state: string; authUrl: string }
-    | { ok: false; status: number; error: string }
+    | { ok: false; status: number; error: string; software?: string }
 
   // Shared by GET /auth/login and POST /auth/link: validates the instance,
   // registers the OAuth app if needed, and records a pending state.
@@ -189,19 +217,16 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
 
     if (!instance || !instance.client_id || !scopesEqual(instance.registered_scope, APP_REGISTER_SCOPES)) {
-      const regRes = await instanceFetch(`${instanceUrl}/api/v1/apps`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
-        body: JSON.stringify({
-          client_name: APP_NAME,
-          redirect_uris: REDIRECT_URI,
-          scopes: APP_REGISTER_SCOPES,
-          website: APP_URL ?? `http://localhost:${SERVER_PORT}`,
-        }),
-      })
+      const regRes = await registerApp(instanceUrl)
   
       if (!regRes.ok) {
+        // A missing endpoint means a non-Mastodon API (e.g. Misskey); other
+        // failures may be transient, so keep the retryable error for those.
+        const endpointMissing = regRes.status === 404 || regRes.status === 405
+        const software = endpointMissing ? await detectInstanceSoftware(instanceUrl) : null
+        if (software != null && software !== 'mastodon') {
+          return { ok: false, status: 400, error: 'unsupported_platform', software }
+        }
         return { ok: false, status: 502, error: `Failed to register app with ${instanceUrl}` }
       }
 
@@ -239,7 +264,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     try {
       const body = (req.body ?? {}) as { instance?: unknown; invite?: unknown }
       const started = await startOauthFlow(body.instance, null)
-      if (!started.ok) { res.status(started.status).json({ error: started.error }); return }
+      if (!started.ok) { res.status(started.status).json({ error: started.error, software: started.software }); return }
 
       if (typeof body.invite === 'string' && body.invite) await hooks.onLoginToken?.(started.state, body.invite)
 
@@ -264,7 +289,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       if (!appUserId) { res.status(400).json({ error: 'No app user associated with session' }); return }
 
       const started = await startOauthFlow((req.body as { instance?: unknown } | undefined)?.instance, appUserId)
-      if (!started.ok) { res.status(started.status).json({ error: started.error }); return }
+      if (!started.ok) { res.status(started.status).json({ error: started.error, software: started.software }); return }
 
       setOauthStateCookie(req, res, started.state)
       res.json({ url: started.authUrl })
@@ -274,6 +299,34 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })
     }
   })
+
+  function registerApp(instanceUrl: string) {
+    return instanceFetch(`${instanceUrl}/api/v1/apps`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      body: JSON.stringify({
+        client_name: APP_NAME,
+        redirect_uris: REDIRECT_URI,
+        scopes: APP_REGISTER_SCOPES,
+        website: APP_URL ?? `http://localhost:${SERVER_PORT}`,
+      }),
+    })
+  }
+
+  // Mastodon only grants scopes the app was registered with, so an instance
+  // registered under an older scope list is re-registered before elevating.
+  // Returns the client id to authorize with, or null if that failed.
+  async function currentClientId(
+    instance: { id: string; instance_url: string; client_id: string | null; registered_scope: string | null },
+  ): Promise<string | null> {
+    if (instance.client_id && scopesEqual(instance.registered_scope, APP_REGISTER_SCOPES)) return instance.client_id
+    const regRes = await registerApp(instance.instance_url)
+    if (!regRes.ok) return null
+    const regData = (await regRes.json()) as { client_id: string; client_secret: string }
+    updateInstanceCredentials(instance.id, regData.client_id, regData.client_secret, APP_REGISTER_SCOPES)
+    return regData.client_id
+  }
 
   // Starts a FULL_SCOPES flow bound to this browser; returns the authorize URL.
   function startElevation(
@@ -301,42 +354,25 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   router.get('/elevate', async (req: Request, res: Response) => {
     const site = req.headers['sec-fetch-site']
     if (site !== undefined && site !== 'same-origin' && site !== 'none') {
-      res.status(403).send('Grant write access from within the app.')
+      res.redirect(signInError('elevate_cross_site'))
       return
     }
-    const session = await requireSession(req, res)
-    if (!session) return
+    const sessionId = getSessionIdFromRequest(req)
+    const session = sessionId ? await getSessionById(sessionId) : null
+    if (!session) { res.redirect(signInError('session_expired')); return }
 
     const rawReturn = typeof req.query.return_to === 'string' ? req.query.return_to : null
     const returnTo = isSafeReturnTo(rawReturn) ? rawReturn : '/'
-    res.redirect(startElevation(req, res, session.instance, returnTo))
-  })
-  
-  // Best-effort revocation at Mastodon, used by downgrade so the next
-  // login re-prompts for consent instead of silently reusing the prior
-  // grant. Errors are logged and swallowed — local cleanup must still
-  // proceed if Mastodon is unreachable. Body is form-encoded per RFC 7009
-  // (Doorkeeper); JSON is non-spec and has been observed silently ignored.
-  async function revokeMastodonToken(
-    instanceUrl: string, clientId: string, clientSecret: string, accessToken: string,
-  ): Promise<boolean> {
+    let clientId: string | null
     try {
-      const res = await instanceFetch(`${instanceUrl}/oauth/revoke`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
-        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, token: accessToken }).toString(),
-      })
-      if (!res.ok) {
-        console.warn(`[auth] Mastodon /oauth/revoke returned ${res.status} for ${instanceUrl}`)
-        return false
-      }
-      return true
+      clientId = await currentClientId(session.instance)
     } catch (err) {
-      console.warn(`[auth] Mastodon /oauth/revoke failed for ${instanceUrl}:`, err)
-      return false
+      console.error('[auth] elevate re-registration failed:', err)
+      clientId = null
     }
-  }
+    if (!clientId) { res.redirect(returnWithError(returnTo, 'instance_unreachable')); return }
+    res.redirect(startElevation(req, res, { ...session.instance, client_id: clientId }, returnTo))
+  })
   
   // POST /auth/downgrade — revoke the token at Mastodon, then delete it
   // locally. Revoking clears Mastodon's stored authorization for this
@@ -349,17 +385,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   router.post('/downgrade', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
-    // client_id/secret must be set for a session to exist, but guard
-    // anyway and skip revoke if missing — local cleanup still runs.
-    let revoked = false
-    if (session.instance.client_id && session.instance.client_secret) {
-      revoked = await revokeMastodonToken(
-        session.instance.instance_url,
-        session.instance.client_id,
-        session.instance.client_secret,
-        session.token.access_token,
-      )
-    }
+    // Best-effort: local cleanup still runs if Mastodon is unreachable.
+    const revoked = await revokeMastodonToken(session.instance, session.token.access_token)
     downgradeToken(session.token.id)
     if (getOrCreateScannerConfig(session.instance.id).ephemeral_token_mode) {
       stopScanner(session.instance.id)
@@ -373,34 +400,35 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   // GET /auth/callback?code=...&state=...
   router.get('/callback', async (req: Request, res: Response) => {
     try {
-    const { code, state } = req.query as { code?: string; state?: string }
-  
-    if (!code || !state) {
-      res.status(400).send('Missing code or state')
-      return
-    }
-  
+    const { code, state, error: oauthError } = req.query as { code?: string; state?: string; error?: string }
+
     // The state must have been issued to THIS browser (see
     // setOauthStateCookie). Checked before consuming, so a forged link
-    // can't burn a legitimate user's in-flight state either.
-    if (getCookie(req, oauthStateCookieName(state)) == null) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
+    // can't burn a legitimate user's in-flight state either. A missing
+    // cookie is also what a flow that finished in another browser looks like.
+    if (!state || getCookie(req, oauthStateCookieName(state)) == null) {
+      res.redirect(signInError('oauth_state_invalid'))
       return
     }
     clearOauthStateCookie(res, state)
     const pending = consumePendingOauthState(state)
     if (!pending) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
+      res.redirect(signInError('oauth_state_invalid'))
+      return
+    }
+    // An elevation's failure returns to the page it started from.
+    const failTo = (failCode: string) => isSafeReturnTo(pending.return_to)
+      ? returnWithError(pending.return_to, failCode)
+      : signInError(failCode)
+    // Mastodon sends error=access_denied, and no code, when the user taps Deny.
+    if (!code) {
+      res.redirect(failTo(oauthError === 'access_denied' ? 'oauth_cancelled' : 'oauth_failed'))
       return
     }
     const instanceRow = db.prepare('SELECT instance_url FROM instances WHERE id = ?').get(pending.instance_id) as { instance_url: string } | undefined
-    if (!instanceRow) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
-      return
-    }
-    const instance = getInstanceByUrl(instanceRow.instance_url)
+    const instance = instanceRow ? getInstanceByUrl(instanceRow.instance_url) : undefined
     if (!instance) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
+      res.redirect(failTo('oauth_failed'))
       return
     }
   
@@ -423,7 +451,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!tokenRes.ok) {
       const errBody = await tokenRes.text().catch(() => '(unreadable)')
       console.error('Token exchange failed', tokenRes.status, errBody, 'redirect_uri:', REDIRECT_URI)
-      res.status(502).send('Failed to exchange code for token')
+      res.redirect(failTo('oauth_failed'))
       return
     }
   
@@ -439,7 +467,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
     })
     if (!verifyRes.ok) {
-      res.status(502).send('Failed to verify account credentials with Mastodon')
+      res.redirect(failTo('oauth_failed'))
       return
     }
   
@@ -466,14 +494,34 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       return
     }
   
-    if (!tokenHasScope(tokenData.scope, 'admin:read')) {
-      res.redirect(`${FRONTEND_URL}/signin?error=insufficient_permissions`)
-      return
-    }
-  
     const perms = parseRolePermissions(account)
-    if (!hasStaffPermissions(perms)) {
-      res.redirect(`${FRONTEND_URL}/signin?error=not_staff`)
+    const hasAdminRead = tokenHasScope(tokenData.scope, 'admin:read')
+    if (!hasAdminRead || !hasStaffPermissions(perms)) {
+      // Servers with a Mastodon-compatible client API (Pleroma, GoToSocial,
+      // Sharkey...) get this far. Unsupported means known non-Mastodon
+      // software, or anything else with no role; Mastodon 4+ forks have
+      // roles, so their non-staff users still get not_staff.
+      const software = await detectInstanceSoftware(instance.instance_url)
+      if (software != null && software !== 'mastodon' && (account.role == null || NON_MASTODON_SOFTWARE.has(software))) {
+        res.redirect(`${FRONTEND_URL}/signin?error=unsupported_platform&software=${encodeURIComponent(software)}`)
+        return
+      }
+      // Someone who was staff here before and isn't now loses the instance.
+      // Best-effort: a failure is reported, and they still get the not_staff page.
+      if (hasAdminRead && hooks.onStaffRoleLost && username.length > 0) {
+        // Mastodon usernames ignore case, so every row differing only in case is this person.
+        const previous = db.prepare('SELECT id, app_user_id FROM tokens WHERE instance_id = ? AND lower(username) = lower(?)')
+          .all(instance.id, username) as { id: string; app_user_id: string | null }[]
+        for (const row of previous) {
+          try {
+            await hooks.onStaffRoleLost({ tokenId: row.id, appUserId: row.app_user_id, instanceId: instance.id })
+          } catch (err) {
+            console.error('[auth] onStaffRoleLost failed:', err)
+            Sentry.captureException(err)
+          }
+        }
+      }
+      res.redirect(`${FRONTEND_URL}/signin?error=${hasAdminRead ? 'not_staff' : 'insufficient_permissions'}`)
       return
     }
   
@@ -588,6 +636,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
 
     setSessionCookie(req, res, sessionId)
+    // return_to is only set by an elevation, which re-consents an existing sign-in.
+    if (!linking && pending.return_to == null) {
+      try {
+        await hooks.onSignedIn?.(appUserId, { newUser: earlyAppUserId == null })
+      } catch (err) {
+        Sentry.captureException(err)
+      }
+    }
     const dest = isSafeReturnTo(pending.return_to) ? pending.return_to : '/'
   
     // Auto-elevate is suppressed in ephemeral mode: the scanner holds no
@@ -614,7 +670,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     } catch (err) {
       console.error('[auth] callback error:', err)
       Sentry.captureException(err)
-      if (!res.headersSent) res.status(500).send('Internal server error')
+      if (!res.headersSent) res.redirect(signInError('oauth_failed'))
     }
   })
   
@@ -693,16 +749,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const target = db.prepare('SELECT id, instance_id FROM tokens WHERE id = ? AND app_user_id = ?').get(target_token_id, app_user_id) as { id: string; instance_id: string } | undefined
     if (!target) { res.status(404).json({ error: 'Token not found' }); return }
   
-    db.transaction(() => {
-      db.prepare('DELETE FROM sessions WHERE token_id = ?').run(target_token_id)
-      db.prepare('DELETE FROM tokens WHERE id = ?').run(target_token_id)
-  
-      const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(app_user_id) as { cnt: number }).cnt
-      if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(app_user_id)
-  
-      const instanceTokens = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE instance_id = ?').get(target.instance_id) as { cnt: number }).cnt
-      if (instanceTokens === 0) clearInstanceCredentials(target.instance_id)
-    })()
+    disconnectToken(target_token_id)
   
     const isCurrentToken = target_token_id === session.token.id
     if (isCurrentToken) clearSessionCookie(req, res)
@@ -737,34 +784,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     res.json({ ok: true, color: normalized })
   })
   
-  const deleteInstanceData = db.transaction((instance_id: string, instance_url: string) => {
-    db.prepare('DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE instance_id = ?)').run(instance_id)
-    db.prepare('DELETE FROM tokens WHERE instance_id = ?').run(instance_id)
-    db.prepare('DELETE FROM bot_scanner_config WHERE instance_id = ?').run(instance_id)
-    db.prepare('DELETE FROM blocked_app_users WHERE instance_url = ?').run(instance_url)
-    db.prepare('DELETE FROM instance_settings WHERE instance_url = ?').run(instance_url)
-    db.prepare('DELETE FROM webhook_deliveries WHERE instance_id = ?').run(instance_id)
-    hooks.onDeleteInstance?.(instance_id)
-    db.prepare('DELETE FROM pending_oauth_states WHERE instance_id = ?').run(instance_id)
-    db.prepare('DELETE FROM instances WHERE id = ?').run(instance_id)
-  })
-
-  // Runs onInstanceDeleted once the deletion above has committed. Never
-  // rethrows: the instance is already gone, so reporting a 500 here would
-  // tell the caller their deletion failed when it didn't.
-  //
-  // Deliberately awaited before the response, despite possibly putting a
-  // network call on a user-facing DELETE. Backgrounding the hook would mean a
-  // crash or deploy in the gap silently skips its cleanup. A bounded wait on
-  // an action the user explicitly confirmed is the better trade; hook
-  // implementations should enforce their own timeouts.
-  const afterInstanceDeleted = async (instance_id: string) => {
-    try {
-      await hooks.onInstanceDeleted?.(instance_id)
-    } catch (err) {
-      Sentry.captureException(err)
-    }
-  }
+  const { deleteInstanceData, afterInstanceDeleted } = createInstanceDeleter(hooks)
 
   // Instances registered by an OAuth start nobody finished. Throttled, since
   // it runs on every start; one still referenced by feature data fails its
@@ -779,7 +799,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     for (const inst of listAbandonedInstances(nowUnix() - ABANDONED_INSTANCE_AGE_SECONDS, 50)) {
       if (inst.instance_url === keepUrl) continue
       try {
-        deleteInstanceData(inst.id, inst.instance_url)
+        deleteInstanceData(inst.id, inst.instance_url, false)
       } catch {
         continue
       }
@@ -787,15 +807,80 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   }
 
+  // App owners and admins may delete any instance they're linked to. In SaaS
+  // mode the instance is the customer's, so its Mastodon administrators may
+  // too: checked live. The sign-in answer is used only when the stored token
+  // can't be decrypted (access_token null) or the scheduled staff checks have
+  // been failing for a long streak, so a shut-down server's data can still be
+  // deleted. A single failed check, which the caller can cause, is not enough.
+  async function mayDeleteInstance(
+    appUserId: string | null,
+    token: { id: string; instance_id: string; instance_url: string; access_token: string | null; is_instance_admin: number | null },
+  ): Promise<'allowed' | 'forbidden' | 'needs_authority' | 'sign_in_again' | 'try_again'> {
+    if (isAppAdminOrOwner(appUserId)) return 'allowed'
+    if (!multiTenant) return 'forbidden'
+    if (hooks.actsForCustomer) {
+      if (!hooks.actsForCustomer(token.instance_id, appUserId)) return 'needs_authority'
+      // When Mastodon can't be asked, the role recorded at the last successful check decides, as above.
+      const storedRole = db.prepare('SELECT role FROM tokens WHERE id = ?').get(token.id) as { role: string | null } | undefined
+      const storedAnswer = storedRole?.role ? 'allowed' : 'forbidden'
+      if (!token.access_token) return storedAnswer
+      const staff = await checkStaffRole(token.instance_url, token.access_token)
+      if (staff === 'token_rejected') return 'sign_in_again'
+      if (staff === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'
+      if (staff === 'not_staff') {
+        // Best-effort, as at sign-in: they are refused either way.
+        try {
+          await hooks.onStaffRoleLost?.({ tokenId: token.id, appUserId, instanceId: token.instance_id })
+        } catch (err) {
+          console.error('[auth] onStaffRoleLost failed:', err)
+          Sentry.captureException(err)
+        }
+        return 'forbidden'
+      }
+      return 'allowed'
+    }
+    const storedAnswer = token.is_instance_admin === 1 ? 'allowed' : 'forbidden'
+    // Unreadable, or erased after a lapse: nothing to check with, so the role
+    // recorded at sign-in decides. Signing in again may be impossible if the
+    // server has shut down, and deleting must still be possible.
+    if (!token.access_token) return storedAnswer
+    const live = await checkAdministratorPermission(token.instance_url, token.access_token)
+    if (live === 'token_rejected') return 'sign_in_again'
+    if (live === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'
+    return live === 'admin' ? 'allowed' : 'forbidden'
+  }
+  const DELETE_INSTANCE_FORBIDDEN = !multiTenant
+    ? 'Only admins and owners can perform this action'
+    : hooks.actsForCustomer
+      ? 'You no longer hold a staff role on this Mastodon instance.'
+      : 'Only an administrator of this Mastodon instance can perform this action'
+  const DELETE_INSTANCE_NEEDS_AUTHORITY =
+    'Confirm in Settings that you can accept the Terms for this instance before you delete its data.'
+  // A revoked token can't show the user is still an administrator, and the
+  // stored answer isn't trusted on its own, so they prove it by signing in.
+  const DELETE_INSTANCE_SIGN_IN_AGAIN =
+    'Fediponics no longer has access to this Mastodon instance, so we could not confirm you are an administrator. Sign in again, then delete the instance.'
+  const DELETE_INSTANCE_TRY_AGAIN =
+    'Could not confirm your role with your Mastodon instance. Please try again later. If the server has shut down, contact us and we will delete the data.'
+  function refuseInstanceDeletion(res: Response, verdict: 'forbidden' | 'needs_authority' | 'sign_in_again' | 'try_again'): void {
+    if (verdict === 'try_again') { res.status(503).json({ error: DELETE_INSTANCE_TRY_AGAIN }); return }
+    if (verdict === 'needs_authority') { res.status(403).json({ error: DELETE_INSTANCE_NEEDS_AUTHORITY, code: 'authority_required' }); return }
+    res.status(403).json({ error: verdict === 'sign_in_again' ? DELETE_INSTANCE_SIGN_IN_AGAIN : DELETE_INSTANCE_FORBIDDEN })
+  }
   // DELETE /auth/credentials/instance — delete all data for the current session's Mastodon instance
   router.delete('/credentials/instance', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
-    const appRoleRow = session.token.app_user_id
-      ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(session.token.app_user_id) as { role: string } | undefined
-      : undefined
-    if (appRoleRow?.role !== 'owner' && appRoleRow?.role !== 'admin') {
-      res.status(403).json({ error: 'Only admins and owners can perform this action' })
+    const allowed = await mayDeleteInstance(session.token.app_user_id, {
+      id: session.token.id,
+      instance_id: session.token.instance_id,
+      instance_url: session.instance.instance_url,
+      access_token: session.token.access_token,
+      is_instance_admin: session.token.is_instance_admin,
+    })
+    if (allowed !== 'allowed') {
+      refuseInstanceDeletion(res, allowed)
       return
     }
   
@@ -805,28 +890,31 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     res.json({ ok: true })
   })
   
-  // DELETE /auth/credentials/instance/:token_id — delete all data for a linked instance by token_id (admin/owner only)
+  // DELETE /auth/credentials/instance/:token_id — delete all data for a linked instance by token_id
   router.delete('/credentials/instance/:token_id', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
     const { app_user_id } = session.token
-    const appRoleRow = app_user_id
-      ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(app_user_id) as { role: string } | undefined
-      : undefined
-    if (appRoleRow?.role !== 'owner' && appRoleRow?.role !== 'admin') {
-      res.status(403).json({ error: 'Only admins and owners can perform this action' })
-      return
-    }
-  
+
     const target_token_id = req.params.token_id as string
     if (!target_token_id) { res.status(400).json({ error: 'Invalid token id' }); return }
-  
+
+    // The role checked is the one this user holds on the target instance.
     const target = db.prepare(`
-      SELECT t.instance_id, i.instance_url FROM tokens t
+      SELECT t.instance_id, i.instance_url, t.access_token, t.is_instance_admin FROM tokens t
       JOIN instances i ON i.id = t.instance_id
       WHERE t.id = ? AND t.app_user_id = ?
-    `).get(target_token_id, app_user_id) as { instance_id: string; instance_url: string } | undefined
-    if (!target) { res.status(404).json({ error: 'Token not found' }); return }
+    `).get(target_token_id, app_user_id) as { instance_id: string; instance_url: string; access_token: string; is_instance_admin: number | null } | undefined
+    if (!target) {
+      if (isAppAdminOrOwner(app_user_id)) res.status(404).json({ error: 'Token not found' })
+      else res.status(403).json({ error: DELETE_INSTANCE_FORBIDDEN })
+      return
+    }
+    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: readCredential(target.access_token) })
+    if (allowed !== 'allowed') {
+      refuseInstanceDeletion(res, allowed)
+      return
+    }
   
     deleteInstanceData(target.instance_id, target.instance_url)
     await afterInstanceDeleted(target.instance_id)

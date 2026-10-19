@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, type Mock } from 'vitest'
 import {
-  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, mastodonFetch, mastodonRequest,
+  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError, mastodonFetch, mastodonRequest,
   postStatus, uploadMedia, resolveStatusIdFromUrl, resolveAdminAccountByUsername,
 } from './scanner-mastodon.js'
 
@@ -79,6 +79,20 @@ describe('mastodonFetch', () => {
   it('rejects off-instance URLs', async () => {
     await expect(mastodonFetch(INSTANCE, TOKEN, 'https://evil.example/steal'))
       .rejects.toThrow('Refusing off-instance URL')
+  })
+
+  it('treats an unreachable instance as transient, like a timeout', async () => {
+    const m = await undiciFetchMock()
+    m.mockRejectedValue(new TypeError('fetch failed', { cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }))
+    const err = await mastodonFetch(INSTANCE, TOKEN, PATH).catch(e => e)
+    expect(err).toMatchObject({ name: 'TimeoutError', message: `Could not reach example.social (UND_ERR_CONNECT_TIMEOUT): GET ${PATH}` })
+  })
+
+  it('passes other fetch failures through', async () => {
+    const m = await undiciFetchMock()
+    const failure = new TypeError('fetch failed', { cause: Object.assign(new Error('bad cert'), { code: 'CERT_HAS_EXPIRED' }) })
+    m.mockRejectedValue(failure)
+    await expect(mastodonFetch(INSTANCE, TOKEN, PATH)).rejects.toBe(failure)
   })
 })
 
@@ -374,5 +388,28 @@ describe('resolveAdminAccountByUsername', () => {
     await mockFetch(200, {}, [{ id: '2', username: 'bob2' }, { id: '1', username: 'bob' }])
     const result = await resolveAdminAccountByUsername(INSTANCE, TOKEN, 'bob')
     expect(result).toEqual({ id: '1', username: 'bob' })
+  })
+})
+
+describe('MastodonHttpError message', () => {
+  it('includes a JSON error body', () => {
+    const err = new MastodonHttpError('POST', '/x', 422, '{"error":"nope"}')
+    expect(err.message).toBe('Mastodon POST /x → 422: {"error":"nope"}')
+  })
+
+  it('leaves an HTML error page out of the message but keeps it on body', () => {
+    const html = '<!DOCTYPE html>\n<html><body>oops</body></html>'
+    const err = new MastodonHttpError('POST', '/x', 500, html)
+    expect(err.message).toBe('Mastodon POST /x → 500: HTML error page')
+    expect(err.body).toBe(html)
+  })
+})
+
+describe('isServerError', () => {
+  it('is true for a 5xx MastodonHttpError only', () => {
+    expect(isServerError(new MastodonHttpError('POST', '/x', 500))).toBe(true)
+    expect(isServerError(new MastodonHttpError('POST', '/x', 503))).toBe(true)
+    expect(isServerError(new MastodonHttpError('POST', '/x', 422))).toBe(false)
+    expect(isServerError(new Error('500'))).toBe(false)
   })
 })

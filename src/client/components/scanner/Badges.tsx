@@ -63,10 +63,10 @@ export function ActionBadge({ action, dry }: { action: ScannerAction | 'none'; d
         Sensitive
       </span>
     )
-  if (action === 'unsuspended' || action === 'unsilenced')
+  if (action === 'unsuspended' || action === 'unsilenced' || action === 'unfrozen')
     return (
       <span className="text-xs px-2 py-0.5 rounded-full bg-green-50 text-green-700">
-        {action === 'unsuspended' ? 'Unsuspend' : 'Unsilence'}
+        {action === 'unsuspended' ? 'Unsuspend' : action === 'unsilenced' ? 'Unsilence' : 'Unfreeze'}
       </span>
     )
   if (action === 'approved')

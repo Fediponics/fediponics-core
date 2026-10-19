@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, IpCountBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { Toggle, SignalRow, signalAccessor, CollapsibleSection, Highlight } from './ScoringPrimitives.tsx'
 import { CustomGroupRow, AddGroupForm } from './CustomKeywordGroups.tsx'
@@ -12,10 +12,11 @@ import { DisposableEmailSection } from './DisposableEmailSection.tsx'
 import { EmailDomainSection } from './EmailDomainSection.tsx'
 import { IpSignalsSection } from './IpSignalsSection.tsx'
 import { LockableSection } from './LockableSection.tsx'
+import { sectionMatchesFilter } from './scoringFilter.ts'
 import {
   HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, EMAIL_TLD_SIGS, ACCOUNT_SIGNUP_SIGS, COMMERCIAL_STATIC_SIGS,
   USERNAME_SIGS, DISPOSABLE_EMAIL_SIGS, EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG, ACCOUNT_PROFILE_SIGS,
-  ACTIVITY_SIGS, POST_SIGS, IP_SIGS, SECTION_TITLES, ALL_STATIC_SIGS,
+  ACTIVITY_SIGS, POST_SIGS, IP_SECTION_SIGS, SECTION_TITLES, ALL_STATIC_SIGS,
 } from './scoring-signal-defs.ts'
 
 interface Props {
@@ -79,6 +80,10 @@ interface Props {
   customDisposableListText: string; setCustomDisposableListText: (v: string) => void
   domainAgeEnabled: boolean; setDomainAgeEnabled: (v: boolean) => void
   domainAgeBands: DomainAgeBand[]; setDomainAgeBands: (v: DomainAgeBand[]) => void
+  multipleIpsEnabled: boolean; setMultipleIpsEnabled: (v: boolean) => void
+  multipleIpsBands: IpCountBand[]; setMultipleIpsBands: (v: IpCountBand[]) => void
+  multipleCountriesEnabled: boolean; setMultipleCountriesEnabled: (v: boolean) => void
+  multipleCountriesBands: IpCountBand[]; setMultipleCountriesBands: (v: IpCountBand[]) => void
   mxCustomProvidersEnabled: boolean; setMxCustomProvidersEnabled: (v: boolean) => void
   mxCustomProviderEntries: MxProviderEntry[]; setMxCustomProviderEntries: (v: MxProviderEntry[]) => void
   useCustomVpsHostKeywords: boolean; setUseCustomVpsHostKeywords: (v: boolean) => void
@@ -97,10 +102,18 @@ interface Props {
   // overrides (Basic tier) — the sections below that edit custom lists
   // are visually locked and show default values only.
   customListsLocked?: boolean
+  // Filter query, owned by the parent so sections rendered outside this one
+  // (vendor reputation, deployment extras) follow the same box. Falls back
+  // to local state when omitted.
+  filterText?: string; setFilterText?: (v: string) => void
+  // Checks living in those outside sections, for the "No checks match" note.
+  extraSearch?: Array<{ title: string; signals: Array<{ label: string; desc: string }> }>
 }
 
 export function ScoringTestsSection(p: Props) {
-  const [filterText, setFilterText] = useState('')
+  const [localFilter, setLocalFilter] = useState('')
+  const filterText = p.filterText ?? localFilter
+  const setFilterText = p.setFilterText ?? setLocalFilter
 
   const uSig = signalAccessor(p.usernameSignals, p.setUsernameSignals)
   const aSig = signalAccessor(p.accountSignals, p.setAccountSignals)
@@ -112,7 +125,8 @@ export function ScoringTestsSection(p: Props) {
     SECTION_TITLES.some(t => t.toLowerCase().includes(q)) ||
     ALL_STATIC_SIGS.some(s => s.label.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q)) ||
     p.keywordLists.some(l => l.label.toLowerCase().includes(q)) ||
-    p.customKeywordGroups.some(g => g.label.toLowerCase().includes(q))
+    p.customKeywordGroups.some(g => g.label.toLowerCase().includes(q)) ||
+    (p.extraSearch ?? []).some(s => sectionMatchesFilter(s.title, s.signals, filterText))
   )
 
   return (
@@ -317,12 +331,16 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* IP signals */}
-      <CollapsibleSection title="IP signals" count={IP_SIGS.length} filterText={filterText} signals={IP_SIGS}>
+      <CollapsibleSection title="IP signals" count={IP_SECTION_SIGS.length} filterText={filterText} signals={IP_SECTION_SIGS}>
         <IpSignalsSection
           ipSignals={p.ipSignals} setIpSignals={p.setIpSignals}
           useCustomVpsHostKeywords={p.useCustomVpsHostKeywords} setUseCustomVpsHostKeywords={p.setUseCustomVpsHostKeywords}
           vpsHostKeywordListText={p.vpsHostKeywordListText} setVpsHostKeywordListText={p.setVpsHostKeywordListText}
           asnBlocklistText={p.asnBlocklistText} setAsnBlocklistText={p.setAsnBlocklistText}
+          multipleIpsEnabled={p.multipleIpsEnabled} setMultipleIpsEnabled={p.setMultipleIpsEnabled}
+          multipleIpsBands={p.multipleIpsBands} setMultipleIpsBands={p.setMultipleIpsBands}
+          multipleCountriesEnabled={p.multipleCountriesEnabled} setMultipleCountriesEnabled={p.setMultipleCountriesEnabled}
+          multipleCountriesBands={p.multipleCountriesBands} setMultipleCountriesBands={p.setMultipleCountriesBands}
           filterText={filterText}
           customListsLocked={p.customListsLocked}
         />

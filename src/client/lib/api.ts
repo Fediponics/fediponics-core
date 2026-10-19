@@ -72,6 +72,13 @@ export function wasElevationHandled(res: Response): boolean {
 // Response so it can short-circuit its own error handling. Pass `silent:
 // true` to suppress the prompt for background callers (e.g. those that
 // already show their own inline scope-error UI).
+// A host app can handle its own 403 codes (the `code` field of the body) the
+// way elevation_required is handled here. Marks the response as handled.
+const forbiddenHandlers = new Map<string, (message: string) => void>()
+export function registerForbiddenHandler(code: string, handler: (message: string) => void): void {
+  forbiddenHandlers.set(code, handler)
+}
+
 export function apiFetch(input: string, init?: ApiFetchInit): Promise<Response> {
   const { silent, ...fetchInit } = init ?? {}
   const method = (fetchInit.method ?? 'GET').toUpperCase()
@@ -88,7 +95,12 @@ export function apiFetch(input: string, init?: ApiFetchInit): Promise<Response> 
     if (!silent && res.status === 403) {
       // Parse the body once and reuse — the caller still gets the original
       // Response with an unread body via the clone-on-read below.
-      const parsed = await res.clone().json().catch(() => null) as { error?: string; detail?: string } | null
+      const parsed = await res.clone().json().catch(() => null) as { error?: string; detail?: string; code?: string } | null
+      const handler = parsed?.code ? forbiddenHandlers.get(parsed.code) : undefined
+      if (handler) {
+        elevationHandled.add(res)
+        handler(parsed?.error ?? '')
+      }
       if (parsed?.error === ELEVATION_REQUIRED) {
         elevationHandled.add(res)
         const detail = parsed.detail ?? 'This action needs write access to your Mastodon account.'

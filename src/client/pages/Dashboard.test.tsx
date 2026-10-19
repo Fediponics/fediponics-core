@@ -1,0 +1,119 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import Dashboard from 'saas_else_core/pages/Dashboard'
+import type { AuthStatus } from '../auth-types.ts'
+import type { DashboardTabDef } from '../lib/appTabs.tsx'
+
+vi.mock('../components/DashboardHeader.tsx', () => ({ default: () => null }))
+vi.mock('../components/DashboardSidebar.tsx', () => ({
+  default: ({ instanceTabs }: { instanceTabs: DashboardTabDef[] }) =>
+    <nav data-testid="sidebar">{instanceTabs.map(t => t.id).join(',')}</nav>,
+}))
+vi.mock('../components/DashboardContent.tsx', () => ({
+  default: ({ activeTab }: { activeTab: string }) => <main>content:{activeTab}</main>,
+}))
+vi.mock('saas_else_core/components/BackgroundDecoration', () => ({ default: () => null }))
+vi.mock('saas_else_core/lib/useHelloEmoji', () => ({ useHelloEmoji: () => ({}) }))
+vi.mock('saas_else_core/lib/appTabs', () => ({
+  appTabs: [],
+  footerTabs: [{ id: 'pricing', label: 'Pricing', icon: '💰', homeWhenInactive: true }],
+  renderAppTab: () => null,
+}))
+
+class MockEventSource {
+  static instances: MockEventSource[] = []
+  onmessage: ((e: MessageEvent<string>) => void) | null = null
+  constructor(public url: string) { MockEventSource.instances.push(this) }
+  close() {}
+}
+
+const fetchMock = vi.fn(() => Promise.resolve(new Response('null')))
+
+beforeEach(() => {
+  MockEventSource.instances = []
+  fetchMock.mockClear()
+  vi.stubGlobal('EventSource', MockEventSource)
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+function renderAt(path: string, overrides: Partial<AuthStatus> = {}) {
+  const auth: AuthStatus = {
+    authenticated: true, instance_url: 'https://mastodon.example', username: 'alice', scope: 'read', app_role: 'user',
+    ...overrides,
+  }
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route path="/*" element={<Dashboard auth={auth} onLogout={vi.fn()} onRefresh={vi.fn()} />} />
+      </Routes>
+    </MemoryRouter>
+  )
+}
+
+const fetchedUrls = () => fetchMock.mock.calls.map(c => String((c as unknown[])[0]))
+
+describe('Dashboard with an inactive subscription', () => {
+  it('sends the default tab to the inactive home tab', () => {
+    renderAt('/', { subscription_active: false })
+    expect(screen.getByText('content:pricing')).toBeTruthy()
+  })
+
+  it('sends a deep link to an instance tab to the inactive home tab', () => {
+    renderAt('/mastodon.example/bot_scanner', { subscription_active: false })
+    expect(screen.getByText('content:pricing')).toBeTruthy()
+  })
+
+  it('leaves Settings reachable', () => {
+    renderAt('/settings', { subscription_active: false })
+    expect(screen.getByText('content:settings')).toBeTruthy()
+  })
+
+  it('hides instance tabs and skips the instance API calls', () => {
+    renderAt('/pricing', { subscription_active: false })
+    expect(screen.getByTestId('sidebar').textContent).toBe('')
+    expect(MockEventSource.instances).toHaveLength(0)
+    expect(fetchedUrls()).toEqual([])
+  })
+})
+
+describe('Dashboard with an active or absent subscription flag', () => {
+  it.each([true, undefined])('shows instance tabs when subscription_active is %s', (subscription_active) => {
+    renderAt('/', { subscription_active })
+    expect(screen.getByText('content:overview')).toBeTruthy()
+    expect(screen.getByTestId('sidebar').textContent).toContain('bot_scanner')
+    expect(MockEventSource.instances).toHaveLength(1)
+    expect(fetchedUrls()).toContain('/api/rate-limits')
+  })
+})
+
+describe('Dashboard tab badges', () => {
+  const countCalls = () => fetchedUrls().filter(u => u.startsWith('/api/scanner/scan-results/pending-count')).length
+  const emit = (data: object) => act(() => {
+    MockEventSource.instances[0].onmessage?.({ data: JSON.stringify(data) } as MessageEvent<string>)
+  })
+
+  it('recounts when a scan finishes, not on the first state message', async () => {
+    renderAt('/')
+    expect(countCalls()).toBe(1)
+    emit({ _type: 'scanner_state', enabled: true, is_scanning: false })
+    expect(countCalls()).toBe(1)
+    emit({ _type: 'scanner_state', enabled: true, is_scanning: true })
+    emit({ _type: 'scanner_state', enabled: true, is_scanning: false })
+    expect(countCalls()).toBe(2)
+  })
+
+  it('skips the reports count when the plan lacks reports', () => {
+    renderAt('/', { entitlements: { reports: false } as AuthStatus['entitlements'] })
+    expect(countCalls()).toBe(1)
+    expect(fetchedUrls().some(u => u.startsWith('/api/admin/reports'))).toBe(false)
+  })
+
+  it('fetches the reports count when reports are entitled', () => {
+    renderAt('/')
+    expect(fetchedUrls()).toContain('/api/admin/reports?limit=11')
+  })
+})

@@ -22,6 +22,28 @@ describe('migrateEncryptAtRest', () => {
     return (() => { const __iid = globalThis.crypto.randomUUID(); mod.rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(__iid, url, 'cid', clientSecret); return __iid })()
   }
 
+  it('stores an erased credential as the plain marker, converting the old encrypted form, and leaves it plain', () => {
+    const instanceId = insertInstance()
+    const insert = mod.rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
+    const legacy = globalThis.crypto.randomUUID()
+    const plain = globalThis.crypto.randomUUID()
+    const live = globalThis.crypto.randomUUID()
+    insert.run(legacy, instanceId, mod.encrypt(''), 'Bearer', 'read')
+    insert.run(plain, instanceId, '', 'Bearer', 'read')
+    insert.run(live, instanceId, mod.encrypt('a-token'), 'Bearer', 'read')
+
+    mod.migrateEncryptAtRest()
+    mod.migrateEncryptAtRest()
+
+    const stored = (id: string) => (mod.rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').get(id) as { access_token: string }).access_token
+    expect(stored(legacy)).toBe('')
+    expect(stored(plain)).toBe('')
+    expect(mod.db.readCredential(stored(live))).toBe('a-token')
+    // Erased rows are skipped without decrypting: only the live token is usable.
+    expect(mod.db.getTokensForInstance(instanceId).map(t => t.id)).toEqual([live])
+    expect(mod.db.countOrphanTokensForInstance(instanceId)).toBe(1)
+  })
+
   it('encrypts plaintext access_token values in the tokens table', () => {
     const instanceId = insertInstance()
     mod.rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(globalThis.crypto.randomUUID(), instanceId, 'plaintext-token', 'Bearer', 'read')

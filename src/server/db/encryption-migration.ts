@@ -1,12 +1,19 @@
 import db from './client.js'
-import { encrypt, isEncrypted } from '../encryption.js'
+import { encrypt, isEncrypted, ENC_PREFIX } from '../encryption.js'
 import { SENSITIVE_INSTANCE_KEYS } from './instances.js'
+import { ERASED_CREDENTIAL } from './tokens.js'
 
 export function migrateEncryptAtRest(): void {
   let count = 0
 
+  // Erased credentials used to be stored encrypted; an empty plaintext has an
+  // empty middle segment. Store them as the plain marker instead.
+  count += db.prepare(`UPDATE tokens SET access_token = ? WHERE access_token LIKE ? || '%::%'`).run(ERASED_CREDENTIAL, ENC_PREFIX).changes
+
   const tokens = db.prepare('SELECT id, access_token FROM tokens').all() as { id: number; access_token: string }[]
   for (const t of tokens) {
+    // The erased marker is plain on purpose.
+    if (t.access_token === ERASED_CREDENTIAL) continue
     if (!isEncrypted(t.access_token)) {
       db.prepare('UPDATE tokens SET access_token = ? WHERE id = ?').run(encrypt(t.access_token), t.id)
       count++

@@ -371,13 +371,40 @@ describe('checkStopForumSpam', () => {
   it('queries api.stopforumspam.org by default', async () => {
     mockFetch({ body: { success: 1, email: { appears: 0 } } })
     await checkStopForumSpam('x@example.com')
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('https://api.stopforumspam.org/api?'), expect.anything())
+    expect(fetch).toHaveBeenCalledWith('https://api.stopforumspam.org/api', expect.anything())
+  })
+
+  it('sends the email in a POST body, never in the URL', async () => {
+    mockFetch({ body: { success: 1, email: { appears: 0 } } })
+    await checkStopForumSpam('x@example.com')
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    expect(url).not.toContain('example.com')
+    expect(init.method).toBe('POST')
+    expect((init.body as URLSearchParams).get('email')).toBe('x@example.com')
+    expect((init.body as URLSearchParams).has('json')).toBe(true)
+  })
+
+  it('sends only an MD5 of the address when hashing, and reads the emailhash result', async () => {
+    mockFetch({ body: { success: 1, emailhash: { appears: 1, frequency: 7 } } })
+    const result = await checkStopForumSpam('test@example.com', 'global', undefined, true)
+    const body = (vi.mocked(fetch).mock.calls[0] as [string, RequestInit])[1].body as URLSearchParams
+    expect(body.get('emailhash')).toBe('55502f40dc8b7c769880b10874abc9d0')
+    expect(body.has('email')).toBe(false)
+    expect(body.toString()).not.toContain('example.com')
+    expect(result).toBe(7)
+  })
+
+  it('hashes the lowercased, trimmed address, as Stop Forum Spam stores it', async () => {
+    mockFetch({ body: { success: 1, emailhash: { appears: 0 } } })
+    await checkStopForumSpam(' Test@Example.COM ', 'global', undefined, true)
+    const body = (vi.mocked(fetch).mock.calls[0] as [string, RequestInit])[1].body as URLSearchParams
+    expect(body.get('emailhash')).toBe('55502f40dc8b7c769880b10874abc9d0')
   })
 
   it('queries europe.stopforumspam.org when region is "eu"', async () => {
     mockFetch({ body: { success: 1, email: { appears: 0 } } })
     await checkStopForumSpam('x@example.com', 'eu')
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('https://europe.stopforumspam.org/api?'), expect.anything())
+    expect(fetch).toHaveBeenCalledWith('https://europe.stopforumspam.org/api', expect.anything())
   })
 })
 
@@ -407,6 +434,8 @@ describe('checkGravatar', () => {
     const [urlA] = fetchSpy.mock.calls[0] as [string]
     const [urlB] = fetchSpy.mock.calls[1] as [string]
     expect(urlA).toBe(urlB)
+    // SHA-256 of "person@example.com", not the address or an MD5.
+    expect(urlA).toContain('/avatar/542d240129883c019e106e3b1b2d3f3cb3537c43c425364de8e951d5a3083345')
   })
 })
 
@@ -480,21 +509,18 @@ describe('checkIpqsIp', () => {
   it('returns null and reports onError when success is falsy', async () => {
     mockFetch({ body: { success: false, message: 'rate limited' } })
     const onError = vi.fn()
-    const result = await checkIpqsIp('key', '1.2.3.4', undefined, onError)
+    const result = await checkIpqsIp('key', '1.2.3.4', onError)
     expect(result).toBeNull()
     expect(onError).toHaveBeenCalledWith(expect.stringContaining('rate limited'))
   })
 
-  it('includes optional username/email/userLanguage in the query params when provided', async () => {
-    const fetchSpy = vi.fn().mockResolvedValue({
-      status: 200, ok: true, json: () => Promise.resolve({ success: true }),
-    })
-    vi.stubGlobal('fetch', fetchSpy)
-    await checkIpqsIp('key', '1.2.3.4', { username: 'alice', email: 'a@example.com', userLanguage: 'en' })
-    const [url] = fetchSpy.mock.calls[0] as [string]
-    expect(url).toContain('username=alice')
-    expect(url).toContain('email=a%40example.com')
-    expect(url).toContain('user_language=en')
+  it('sends only the IP, never the username or email', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) })
+    vi.stubGlobal('fetch', fetchMock)
+    await checkIpqsIp('key', '1.2.3.4')
+    const url = fetchMock.mock.calls[0][0] as string
+    expect(url).toContain('/api/json/ip/key/1.2.3.4?')
+    expect(url).not.toMatch(/username=|email=/)
   })
 
   it('returns null on non-2xx HTTP status without throwing', async () => {

@@ -253,4 +253,22 @@ describe('account_scan_results', () => {
       expect(await db.getAccountScanResults(instanceId)).toEqual([])
     })
   })
+
+  describe('countPendingReviewLogResults', () => {
+    const pending = { ...baseStatus, approved: false }
+
+    it('counts only un-actioned, unapproved rows for the instance', async () => {
+      await db.upsertAccountScanResult({ instanceId, ...makeRow({ accountId: '1', accountStatus: pending }) })
+      await db.upsertAccountScanResult({ instanceId, ...makeRow({ accountId: '2', accountStatus: pending }) })
+      await db.upsertAccountScanResult({ instanceId, ...makeRow({ accountId: '3' }) })
+      await db.upsertAccountScanResult({ instanceId, ...makeRow({ accountId: '4', accountStatus: pending, predictedAction: 'suspended' }) })
+      await db.upsertAccountScanResult({ instanceId: otherInstanceId, ...makeRow({ accountId: '5', accountStatus: pending }) })
+      expect(await db.countPendingReviewLogResults(instanceId)).toBe(2)
+    })
+
+    it('returns 0 when every row is already approved (open registration)', async () => {
+      await db.upsertAccountScanResult({ instanceId, ...makeRow({ accountId: '1' }) })
+      expect(await db.countPendingReviewLogResults(instanceId)).toBe(0)
+    })
+  })
 })

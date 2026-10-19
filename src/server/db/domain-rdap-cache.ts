@@ -1,16 +1,23 @@
 import { dbClient } from './client.js'
 import { nowUnix } from './time.js'
+import { createHmacHasher } from './hmac-secret.js'
+import { REPUTATION_CACHE_MAX_TTL_DAYS } from './hashed-value-cache.js'
 import type { DomainRdapData } from '../../shared/scanner-dns-types.js'
 
-const HIT_TTL_SECONDS = 30 * 86400
+const HIT_TTL_DAYS = REPUTATION_CACHE_MAX_TTL_DAYS
+const HIT_TTL_SECONDS = HIT_TTL_DAYS * 86400
 const MISS_TTL_SECONDS = 1 * 86400
 const MAX_ROWS = 10000
 
 export const DOMAIN_RDAP_CACHE_LIMITS = {
-  hit_ttl_days: 30,
+  hit_ttl_days: HIT_TTL_DAYS,
   miss_ttl_days: 1,
   max_rows: MAX_ROWS,
 }
+
+// The `domain` column holds a keyed hash, never the domain itself.
+const hashDomain = createHmacHasher('domain_rdap_cache_key_secret')
+const cacheKey = (domain: string): string => hashDomain(domain.toLowerCase())
 
 export interface DomainRdapCacheStats {
   total: number
@@ -24,7 +31,7 @@ export interface DomainRdapCacheStats {
 }
 
 export async function getDomainRdapCacheEntry(domain: string): Promise<{ data: DomainRdapData | null } | null> {
-  const key = domain.toLowerCase()
+  const key = cacheKey(domain)
   const row = await dbClient.get<{ rdap_data: string | null; fetched_at: number }>(
     'SELECT rdap_data, fetched_at FROM domain_rdap_cache WHERE domain = ?', [key]
   )
@@ -40,7 +47,7 @@ export async function getDomainRdapCacheEntry(domain: string): Promise<{ data: D
 }
 
 export async function setDomainRdapCacheEntry(domain: string, data: DomainRdapData | null): Promise<void> {
-  const key = domain.toLowerCase()
+  const key = cacheKey(domain)
   await dbClient.run(
     `INSERT INTO domain_rdap_cache (domain, rdap_data, fetched_at) VALUES (?, ?, ?)
      ON CONFLICT (domain) DO UPDATE SET rdap_data = excluded.rdap_data, fetched_at = excluded.fetched_at`,
@@ -51,7 +58,7 @@ export async function setDomainRdapCacheEntry(domain: string, data: DomainRdapDa
   if (Math.random() < 0.02) await pruneDomainRdapCache()  // nosemgrep: ajinabraham.njsscan.crypto.crypto_node.node_insecure_random_generator
 }
 
-async function pruneDomainRdapCache(): Promise<void> {
+export async function pruneDomainRdapCache(): Promise<void> {
   const now = nowUnix()
   await dbClient.run('DELETE FROM domain_rdap_cache WHERE rdap_data IS NULL AND fetched_at < ?', [now - MISS_TTL_SECONDS])
   await dbClient.run('DELETE FROM domain_rdap_cache WHERE rdap_data IS NOT NULL AND fetched_at < ?', [now - HIT_TTL_SECONDS])

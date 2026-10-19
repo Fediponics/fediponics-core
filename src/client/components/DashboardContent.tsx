@@ -25,6 +25,9 @@ import CacheAdminTab from './CacheAdminTab.tsx'
 import OverviewTab from './OverviewTab.tsx'
 import OverviewBillboard from 'saas_else_core/components/OverviewBillboard'
 import BillingBanner from 'saas_else_core/components/BillingBanner'
+import TermsNoticeBanner from 'saas_else_core/components/TermsNoticeBanner'
+import DashboardFooter from 'saas_else_core/components/DashboardFooter'
+import DashboardNotices from 'saas_else_core/components/DashboardNotices'
 import { renderAppTab } from 'saas_else_core/lib/appTabs'
 
 // Shows real tab content, or the upsell, based on plan entitlement.
@@ -64,6 +67,8 @@ export default function DashboardContent({
 }: DashboardContentProps) {
   return (
     <main className="flex-1 overflow-y-auto sm:p-6">
+      {isCurrentAuthedHost && <DashboardNotices key={auth.instance_url} />}
+      {isCurrentAuthedHost && <TermsNoticeBanner />}
       {isCurrentAuthedHost && <BillingBanner activeTab={activeTab} />}
       {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard />}
       <InstanceChrome active={showInstanceChrome} color={instanceColor} host={instanceHost ?? null}>
@@ -75,7 +80,7 @@ export default function DashboardContent({
           </div>
         )}
         {isCurrentAuthedHost && activeTab === 'overview' && <OverviewTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
-        {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} /> : <AccountsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />)}
+        {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} /> : <AccountsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />)}
         {isCurrentAuthedHost && activeTab === 'reports' && (
           <GatedTab locked={auth.entitlements?.reports === false} feature="reports">
             {reportDetailId ? <ReportDetailTab reportId={reportDetailId} instanceUrl={auth.instance_url ?? ''} /> : <ReportsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
@@ -108,17 +113,18 @@ export default function DashboardContent({
         )}
         {isCurrentAuthedHost && activeTab === 'scanner_stats' && (
           <GatedTab locked={auth.entitlements?.scannerStats === false} feature="scanner_stats">
-            <ScannerStatsTab key={auth.instance_url} />
+            <ScannerStatsTab key={auth.instance_url} instanceHost={instanceHost} />
           </GatedTab>
         )}
         {isCurrentAuthedHost && activeTab === 'app_settings' && <AppSettingsTab myAppRole={auth.app_role ?? 'user'} />}
         {isCurrentAuthedHost && activeTab === 'app_users' && <AppUsersTab myAppRole={auth.app_role ?? 'user'} />}
-        {isCurrentAuthedHost && activeTab === 'app_stats' && <AppStatsTab />}
+        {isCurrentAuthedHost && activeTab === 'app_stats' && <AppStatsTab instanceHost={instanceHost} />}
         {isCurrentAuthedHost && activeTab === 'cache' && <CacheAdminTab detailSegment={detailSegment} />}
         {isCurrentAuthedHost && !CORE_RENDERED_IDS.has(activeTab) && renderAppTab(
           { activeTab, detailSegment, thirdSegment, auth }
         )}
       </InstanceChrome>
+      <DashboardFooter />
     </main>
   )
 }

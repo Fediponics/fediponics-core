@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import crypto from 'crypto'
+import { FULL_SCOPES } from './oauth-scopes.js'
 
 process.env.DB_PATH = ':memory:'
 process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
@@ -9,13 +10,11 @@ process.env.ALLOW_TEST_INSTANCE = 'http://mock.test'
 
 // /auth/callback talks to Mastodon through instanceFetch (undici), which
 // bypasses globalThis.fetch — mock the ssrf module directly.
-const instanceFetchSpy = vi.fn(async () => new Response('{}', { status: 200 }))
+const instanceFetchSpy = vi.fn(async (_url: string) => new Response('{}', { status: 200 }))
 vi.mock('./ssrf.js', async () => {
   const actual = await vi.importActual<typeof import('./ssrf.js')>('./ssrf.js')
   return { ...actual, instanceFetch: instanceFetchSpy }
 })
-
-const FULL_SCOPES = 'read write:statuses admin:read admin:write'
 
 async function loadApp(hooks: import('./create-app.js').CoreAppHooks = {}) {
   vi.resetModules()
@@ -66,7 +65,8 @@ describe('OAuth state is bound to the browser that started the flow', () => {
     const state = env.db.createPendingOauthState(instanceId, 'read admin:read')
 
     const forged = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
-    expect(forged.status).toBe(400)
+    expect(forged.status).toBe(302)
+    expect(forged.headers.location).toMatch(/\/signin\?error=oauth_state_invalid$/)
     expect(instanceFetchSpy).not.toHaveBeenCalled()
 
     // The legitimate browser can still finish its own flow.
@@ -90,7 +90,8 @@ describe('OAuth state is bound to the browser that started the flow', () => {
   it.each(['cross-site', 'same-site'])('refuses /auth/elevate started from another site (Sec-Fetch-Site: %s)', async (site) => {
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app).get('/auth/elevate?return_to=/x').set('Cookie', cookie).set('Sec-Fetch-Site', site)
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/signin\?error=elevate_cross_site$/)
     expect(env.rawDb.prepare('SELECT 1 FROM pending_oauth_states WHERE instance_id = ?').get(instanceId)).toBeUndefined()
   })
 
@@ -99,6 +100,45 @@ describe('OAuth state is bound to the browser that started the flow', () => {
     const res = await request(env.app).get('/auth/elevate?return_to=/x').set('Cookie', cookie).set('Sec-Fetch-Site', site)
     expect(res.status).toBe(302)
     expect(res.headers.location).toContain('/oauth/authorize?')
+  })
+})
+
+describe('OAuth failures return to the app instead of a text page', () => {
+  let env: Env
+  beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })
+
+  it('sends a sign-in cancelled on Mastodon back to /signin', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read')
+    const res = await request(env.app)
+      .get(`/auth/callback?error=access_denied&state=${state}`)
+      .set('Cookie', `oauth_state_${state}=1`)
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/signin\?error=oauth_cancelled$/)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('sends a cancelled elevation back to the page it started from', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    const state = env.db.createPendingOauthState(instanceId, FULL_SCOPES, '/a.social/bot_scanner?tab=x#top')
+    const res = await request(env.app)
+      .get(`/auth/callback?error=access_denied&state=${state}`)
+      .set('Cookie', `oauth_state_${state}=1`)
+    expect(res.headers.location).toMatch(/\/a\.social\/bot_scanner\?tab=x&auth_error=oauth_cancelled#top$/)
+  })
+
+  it('sends a failed token exchange back with oauth_failed', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read')
+    instanceFetchSpy.mockImplementation(async () => new Response('nope', { status: 400 }))
+    const res = await callback(env, state)
+    expect(res.headers.location).toMatch(/\/signin\?error=oauth_failed$/)
+  })
+
+  it('sends /auth/elevate without a session to /signin', async () => {
+    const res = await request(env.app).get('/auth/elevate?return_to=/x')
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/signin\?error=session_expired$/)
   })
 })
 
@@ -310,9 +350,126 @@ describe('a never-before-seen instance linked by an existing user', () => {
     const user = await env.seedSession({ instanceUrl: 'https://home.social' })
     const mockId = insertInstance(env, 'http://mock.test')
     scriptMastodon('alice')
-    expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(500)
+    const res = await callback(env, await link(user.cookie), [user.cookie])
+    expect(res.headers.location).toMatch(/\/signin\?error=oauth_failed$/)
     expect(tokenFor(env, mockId, 'alice')).toBeUndefined()
     expect(activatedAt(mockId)).toBeNull()
+  })
+})
+
+// An instance row can date from a sign-in nobody finished. The first real
+// sign-in moves its signal baseline to that day's defaults, once.
+describe('first sign-in resets an untouched signal baseline', () => {
+  let env: Env
+  beforeEach(async () => {
+    env = await loadApp()
+    instanceFetchSpy.mockReset()
+  })
+
+  async function link(cookie: string): Promise<string> {
+    const start = await request(env.app).post('/auth/link').set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ instance: 'http://mock.test' })
+    return new URL(start.body.url).searchParams.get('state')!
+  }
+  const baseline = (id: string) =>
+    JSON.parse((env.rawDb.prepare('SELECT signal_baseline FROM bot_scanner_config WHERE instance_id = ?').get(id) as { signal_baseline: string }).signal_baseline)
+  const setOlderBaseline = async (id: string) => {
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const { hex: _hex, ...older } = DEFAULT_USERNAME_SIGNALS
+    env.rawDb.prepare(`INSERT INTO bot_scanner_config (instance_id, signal_baseline) VALUES (?, ?)
+      ON CONFLICT (instance_id) DO UPDATE SET signal_baseline = excluded.signal_baseline`).run(id, JSON.stringify({ username_signals: older }))
+  }
+
+  it('resets on the first sign-in, and not on a later one', async () => {
+    const user = await env.seedSession({ instanceUrl: 'https://home.social' })
+    const mockId = insertInstance(env, 'http://mock.test')
+    await setOlderBaseline(mockId)
+
+    scriptMastodon('alice')
+    expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(302)
+    expect(baseline(mockId).username_signals.hex).toEqual({ enabled: true, score: 30 })
+
+    await setOlderBaseline(mockId)
+    scriptMastodon('bob')
+    await callback(env, await link(user.cookie), [user.cookie])
+    expect(baseline(mockId).username_signals.hex).toBeUndefined()
+  })
+
+  it('a failing activation hook does not block the sign-in or the reset', async () => {
+    const { addInstanceActivatedHook } = await import('./instance-hooks.js')
+    const hook = vi.fn(() => { throw new Error('boom') })
+    addInstanceActivatedHook(hook)
+    const user = await env.seedSession({ instanceUrl: 'https://home.social' })
+    const mockId = insertInstance(env, 'http://mock.test')
+    await setOlderBaseline(mockId)
+
+    scriptMastodon('alice')
+    expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(302)
+    expect(hook).toHaveBeenCalledWith(mockId)
+    expect(tokenFor(env, mockId, 'alice')).toBeDefined()
+    expect(baseline(mockId).username_signals.hex).toEqual({ enabled: true, score: 30 })
+  })
+})
+
+describe('the onSignedIn hook', () => {
+  const onSignedIn = vi.fn()
+  let env: Env
+  beforeEach(async () => {
+    onSignedIn.mockReset()
+    env = await loadApp({ onSignedIn })
+    instanceFetchSpy.mockReset()
+  })
+
+  it('runs with the app user for a sign-in from the sign-in page', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    expect(onSignedIn).toHaveBeenCalledExactlyOnceWith(tokenFor(env, instanceId, 'alice')!.app_user_id, { newUser: true })
+  })
+
+  it('reports an existing user signing in again as not new', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    onSignedIn.mockReset()
+
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    expect(onSignedIn).toHaveBeenCalledExactlyOnceWith(tokenFor(env, instanceId, 'alice')!.app_user_id, { newUser: false })
+  })
+
+  it('runs for a new user signing in while the browser still holds someone else\'s session', async () => {
+    const other = await env.seedSession({ instanceUrl: 'https://home.social' })
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'), [other.cookie])
+    expect(onSignedIn).toHaveBeenCalledExactlyOnceWith(tokenFor(env, instanceId, 'alice')!.app_user_id, { newUser: true })
+  })
+
+  it('is skipped for an elevation, which re-consents an existing sign-in', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read admin:write', '/settings'))
+    expect(onSignedIn).not.toHaveBeenCalled()
+  })
+
+  it('is skipped when linking an instance', async () => {
+    const user = await env.seedSession({ instanceUrl: 'https://home.social' })
+    insertInstance(env, 'http://mock.test')
+    const start = await request(env.app).post('/auth/link').set('Cookie', user.cookie).set('x-requested-with', 'test')
+      .send({ instance: 'http://mock.test' })
+    scriptMastodon('alice')
+    await callback(env, new URL(start.body.url).searchParams.get('state')!, [user.cookie])
+    expect(onSignedIn).not.toHaveBeenCalled()
+  })
+
+  it('does not block the sign-in when it throws', async () => {
+    onSignedIn.mockRejectedValue(new Error('boom'))
+    const instanceId = insertInstance(env, 'https://a.social')
+    scriptMastodon('alice')
+    const res = await callback(env, env.db.createPendingOauthState(instanceId, 'read admin:read'))
+    expect(res.status).toBe(302)
+    expect(res.headers.location).not.toMatch(/error=/)
   })
 })
 
@@ -346,5 +503,56 @@ describe('abandoned instance registrations', () => {
     const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'http://mock.test' })
     expect(res.status).toBe(200)
     expect(env.rawDb.prepare('SELECT 1 FROM pending_oauth_states WHERE instance_id = ?').get(id)).toBeDefined()
+  })
+})
+
+describe('sign-in against a non-Mastodon server', () => {
+  let env: Env
+  beforeEach(async () => { env = await loadApp() })
+
+  function scriptServer(software: string | null, appsStatus = 404) {
+    instanceFetchSpy.mockClear()
+    instanceFetchSpy.mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/apps')) return new Response('', { status: appsStatus })
+      if (software == null) return new Response('Not Found', { status: 404 })
+      if (url.endsWith('/.well-known/nodeinfo')) {
+        return new Response(JSON.stringify({ links: [{ rel: 'http://nodeinfo.diaspora.software/ns/schema/2.1', href: 'http://mock.test/nodeinfo/2.1' }] }))
+      }
+      return new Response(JSON.stringify({ software: { name: software } }))
+    })
+  }
+
+  function login() {
+    return request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'mock.test' })
+  }
+
+  it('reports unsupported_platform with the software name and stores nothing', async () => {
+    scriptServer('misskey')
+    const res = await login()
+    expect(res.status).toBe(400)
+    expect(res.body).toEqual({ error: 'unsupported_platform', software: 'misskey' })
+    expect(env.rawDb.prepare('SELECT id FROM instances').all()).toEqual([])
+  })
+
+  it('keeps the retryable registration error on a transient failure, whatever the software', async () => {
+    scriptServer('kmyblue', 503)
+    const res = await login()
+    expect(res.status).toBe(502)
+    expect(res.body.error).toMatch(/Failed to register app/)
+    expect(instanceFetchSpy.mock.calls.some(([url]) => url.includes('nodeinfo'))).toBe(false)
+  })
+
+  it('keeps the generic registration error when nodeinfo is unavailable', async () => {
+    scriptServer(null)
+    const res = await login()
+    expect(res.status).toBe(502)
+    expect(res.body.error).toMatch(/Failed to register app/)
+  })
+
+  it('keeps the generic registration error for a Mastodon server', async () => {
+    scriptServer('mastodon')
+    const res = await login()
+    expect(res.status).toBe(502)
+    expect(res.body.error).toMatch(/Failed to register app/)
   })
 })

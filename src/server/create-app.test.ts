@@ -378,7 +378,7 @@ describe('POST /webhooks/:instanceId', () => {
       await env.db.setOnboardingEnabled(instanceId, true)
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: false,
-          externalScanApiEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify(fullPayload()))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -392,7 +392,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('does not trigger a scan when the caller\'s plan does not include webhook-driven scanning', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -405,7 +405,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('still triggers a scan when webhookScanningEnabled is true', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -473,6 +473,29 @@ describe('final error handler', () => {
     expect(res.text).toContain('Something went wrong')
     // The error message is escaped into the dev-mode stack trace, not left as raw HTML.
     expect(res.text).toContain('kaboom')
+  })
+
+  it("allows the 500 page's inline style by hash, without 'unsafe-inline'", async () => {
+    const boom = () => { throw new Error('kaboom') }
+    const env = await loadApp({ preAuthMounts: [{ path: '/boom', handler: boom }] })
+
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await request(env.app).get('/boom')
+    consoleSpy.mockRestore()
+
+    const css = /<style>([\s\S]*?)<\/style>/.exec(res.text)![1]
+    const hash = crypto.createHash('sha256').update(css).digest('base64')
+    const styleSrc = /style-src ([^;]*)/.exec(res.headers['content-security-policy'])![1]
+    expect(styleSrc).toBe(`'self' 'sha256-${hash}'`)
+  })
+
+  it('only sends frame-src when a hook supplies origins', async () => {
+    const bare = await loadApp()
+    expect((await request(bare.app).get('/health')).headers['content-security-policy']).not.toContain('frame-src')
+
+    const env = await loadApp({ frameSrc: ['https://video.example'] })
+    const csp = (await request(env.app).get('/health')).headers['content-security-policy']
+    expect(/frame-src ([^;]*)/.exec(csp)![1]).toBe("'self' https://video.example")
   })
 })
 

@@ -9,7 +9,13 @@ import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNAL
 import { scoreUsernameSignals } from './scanner-scoring-username.js'
 import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
-import { scoreIpSignals } from './scanner-scoring-ip.js'
+import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry } from './scanner-scoring-ip.js'
+import { MAX_COUNTRY_LOOKUPS_PER_RUN } from '../shared/scanner-defaults.js'
+
+// Hashed and plain lookups can answer differently, so they're cached apart.
+function sfsCacheKey(email: string, hashEmail: boolean): string {
+  return hashEmail ? `md5:${email.trim().toLowerCase()}` : email
+}
 
 export type { ScoringOptions }
 
@@ -81,7 +87,7 @@ export async function scoreAccount(
       ? getIpqsCacheEntry<IpqsIpResult>(ipCacheType, account.ip)
       : Promise.resolve(null),
     !pre && emailDomain && !TOP_EMAIL_DOMAINS.has(emailDomain) && emailSignalConfig.stopForumSpam.enabled
-      ? getSfsCacheEntry(emailNorm!)
+      ? getSfsCacheEntry(sfsCacheKey(emailNorm!, emailSignalConfig.stopForumSpam.hashEmail))
       : Promise.resolve(null),
   ])
 
@@ -118,13 +124,32 @@ export async function scoreAccount(
       if (options.ipVendor === 'abuseipdb') {
         ipqsIpPromise = checkAbuseIpdbIp(options.ipqsApiKey, account.ip, onServiceError)
       } else {
-        ipqsIpPromise = checkIpqsIp(options.ipqsApiKey, account.ip, {
-          username: account.username,
-          email: emailNorm ?? undefined,
-        }, onServiceError)
+        ipqsIpPromise = checkIpqsIp(options.ipqsApiKey, account.ip, onServiceError)
       }
     }
   }
+
+  // multipleCountries needs a country for the account's other IPs too:
+  // cache-first, then one vendor call per miss (capped by countryLookupIps
+  // per account and countryLookupBudget per run).
+  const extraIpKey = !pre && options?.multipleCountries?.enabled ? options.ipqsApiKey : undefined
+  const budget = options?.countryLookupBudget
+  const extraIpsPromise = Promise.all((extraIpKey ? countryLookupIps(account.ip, account.ips) : []).map(async (extraIp) => {
+    const cached = await getIpqsCacheEntry<IpqsIpResult>(ipCacheType, extraIp)
+    if (cached) return { ip: extraIp, country: cached.country_code ?? null, apiCall: false }
+    if (budget) {
+      if (budget.remaining <= 0) {
+        onServiceError(`Country lookup limit (${MAX_COUNTRY_LOOKUPS_PER_RUN} per run) reached; "IPs from multiple countries" only used cached results for later accounts`)
+        return { ip: extraIp, country: null, apiCall: false, skipped: true }
+      }
+      budget.remaining--
+    }
+    const result = options?.ipVendor === 'abuseipdb'
+      ? await checkAbuseIpdbIp(extraIpKey!, extraIp, onServiceError)
+      : await checkIpqsIp(extraIpKey!, extraIp, onServiceError)
+    if (result) await setIpqsCacheEntry(ipCacheType, extraIp, result, instanceUrl)
+    return { ip: extraIp, country: result?.country_code ?? null, apiCall: true }
+  }))
 
   // emailNorm is non-null whenever emailDomain is, since it's derived from it.
   let sfsPromise: Promise<number> = Promise.resolve(0)
@@ -132,8 +157,8 @@ export async function scoreAccount(
     const cachedSfs = prefetchedSfs
     sfsPromise = cachedSfs !== null
       ? Promise.resolve(cachedSfs)
-      : checkStopForumSpam(emailNorm!, options?.sfsRegion, onServiceError).then(async (frequency) => {
-          if (frequency !== null) await setSfsCacheEntry(emailNorm!, frequency)
+      : checkStopForumSpam(emailNorm!, options?.sfsRegion, onServiceError, emailSignalConfig.stopForumSpam.hashEmail).then(async (frequency) => {
+          if (frequency !== null) await setSfsCacheEntry(sfsCacheKey(emailNorm!, emailSignalConfig.stopForumSpam.hashEmail), frequency)
           return frequency ?? 0
         })
   }
@@ -159,13 +184,14 @@ export async function scoreAccount(
   }
   // ─────────────────────────────────────────────────────────────────────────
 
-  const [posts, isTorExit, ipqsEmail, ipqsIp, dnsResult, firstFollowing] = await Promise.all([
+  const [posts, isTorExit, ipqsEmail, ipqsIp, dnsResult, firstFollowing, extraIps] = await Promise.all([
     postsPromise,
     torExitPromise,
     ipqsEmailPromise,
     ipqsIpPromise,
     dnsChecksPromise,
     firstFollowingPromise,
+    extraIpsPromise,
   ])
 
   let ipqsApiCalls = 0
@@ -190,6 +216,23 @@ export async function scoreAccount(
       }
     }
   }
+
+  for (const extra of extraIps) {
+    if (extra.apiCall) ipqsApiCalls++
+    else if (!('skipped' in extra)) ipqsCacheHits++
+  }
+  // Latest use across the IP's /64, matching how multipleIps buckets IPs
+  // (countryLookupIps looks up one IP per bucket).
+  const usedAtOf = (ip: string | null): number | null => {
+    if (!ip) return null
+    const bucket = ipBucket(ip)
+    const times = (account.ips ?? []).filter((e) => ipBucket(e.ip) === bucket).map((e) => Date.parse(e.used_at)).filter((t) => !Number.isNaN(t))
+    return times.length ? Math.max(...times) : null
+  }
+  const ipCountries: IpCountry[] = [
+    { country: ipqsIp?.country_code, usedAt: usedAtOf(account.ip) },
+    ...extraIps.map((e) => ({ country: e.country, usedAt: usedAtOf(e.ip) })),
+  ].filter((c): c is IpCountry => !!c.country)
 
   // ── Score each signal group ───────────────────────────────────────────────
 
@@ -218,7 +261,10 @@ export async function scoreAccount(
   })
   score += acResult.score; reasons.push(...acResult.reasons); signals.push(...acResult.signals)
 
-  const ipResult = scoreIpSignals({ ip: account.ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts: options ?? {}, ipSignalConfig, ipVendor: options?.ipVendor })
+  const ipResult = scoreIpSignals({
+    ip: account.ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts: options ?? {}, ipSignalConfig, ipVendor: options?.ipVendor,
+    ipHistory: account.ips, ipCountries,
+  })
   score += ipResult.score; reasons.push(...ipResult.reasons); signals.push(...ipResult.signals)
 
   if (options?.inviteChain?.enabled && account.invited_by_account?.id) {

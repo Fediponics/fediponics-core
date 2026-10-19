@@ -45,20 +45,6 @@ export function renderEvent(event: NotifyEvent): RenderedMessage {
       color: 'blue',
     }
   }
-  if (event.kind === 'iftas_sync_error') {
-    const host = hostnameOf(event.instanceUrl)
-    return {
-      title: `⚠️ IFTAS sync failing on ${host}`,
-      summary: `Couldn't reach ${host}'s Mastodon admin API while syncing the "${event.listId}" denylist. Check the instance's token and connectivity.`,
-      reasons: [event.message],
-      scoreLine: null,
-      thresholdLine: null,
-      beforeStateLine: null,
-      sourceLine: `List: ${event.listId}`,
-      link: null,
-      color: 'red',
-    }
-  }
   if (event.kind !== 'scanner_action') {
     // Exhaustiveness — keep compiler happy if new kinds are added.
     throw new Error(`Unknown notify event kind`)

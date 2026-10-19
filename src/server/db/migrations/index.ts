@@ -12,6 +12,18 @@ import { migration as migration010 } from './010-token-staff-verified-at.js'
 import { migration as migration011 } from './011-token-staff-check-backoff.js'
 import { migration as migration012 } from './012-host-session-cookie-cutoff.js'
 import { migration as migration013 } from './013-instance-activated-at.js'
+import { migration as migration014 } from './014-iftas-action-adopted-existing.js'
+import { migration as migration015 } from './015-remove-iftas.js'
+import { migration as migration016 } from './016-pin-stop-forum-spam.js'
+import { migration as migration017 } from './017-pin-gravatar-and-plain-sfs.js'
+import { migration as migration018 } from './018-drop-scanner-feedback.js'
+import { migration as migration019 } from './019-instance-previous-oauth-app.js'
+import { migration as migration020 } from './020-pin-tor-exit.js'
+import { migration as migration021 } from './021-scanner-action-monthly-totals.js'
+import { migration as migration022 } from './022-hash-domain-rdap-cache-keys.js'
+import { migration as migration023 } from './023-scanner-signal-baseline.js'
+import { migration as migration024 } from './024-delete-phantom-admin-reversals.js'
+import { migration as migration025 } from './025-monthly-totals-points.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -27,4 +39,16 @@ export const migrations: IMigration[] = [
   migration011,
   migration012,
   migration013,
+  migration014,
+  migration015,
+  migration016,
+  migration017,
+  migration018,
+  migration019,
+  migration020,
+  migration021,
+  migration022,
+  migration023,
+  migration024,
+  migration025,
 ]

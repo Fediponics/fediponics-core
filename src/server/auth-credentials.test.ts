@@ -232,6 +232,40 @@ describe('DELETE /auth/credentials/instance', () => {
     expect(res.status).toBe(200)
   })
 
+  it('deletes an instance that has scan history, leaving no rows behind', async () => {
+    const { cookie, instanceId, appUserId, tokenId } = await env.seedSession()
+    await setRole(env.db, appUserId, 'owner')
+    const rawDb = (await import('./db/index.js')).default
+    const { instance_url } = rawDb.prepare('SELECT instance_url FROM instances WHERE id = ?').get(instanceId) as { instance_url: string }
+
+    rawDb.prepare("INSERT INTO scanner_actions (instance_id, account_id, action) VALUES (?, 'a1', 'suspend')").run(instanceId)
+    rawDb.prepare("INSERT INTO account_scan_results (instance_id, account_id, scan_run_id, score, raw_score, predicted_action) VALUES (?, 'a1', 1, 90, 90, 'suspend')").run(instanceId)
+    rawDb.prepare('INSERT INTO scanner_run_stats (instance_id) VALUES (?)').run(instanceId)
+    rawDb.prepare("INSERT INTO scanner_daily_stats (instance_id, date) VALUES (?, '2026-01-01')").run(instanceId)
+    rawDb.prepare("INSERT INTO notification_channels (instance_id, kind, label, webhook_url) VALUES (?, 'slack', 'l', 'u')").run(instanceId)
+    // Both configs pin the token, as a running scanner and onboarding do.
+    rawDb.prepare(`INSERT INTO bot_scanner_config (instance_id, preferred_token_id) VALUES (?, ?)
+      ON CONFLICT(instance_id) DO UPDATE SET preferred_token_id = excluded.preferred_token_id`).run(instanceId, tokenId)
+    rawDb.prepare('INSERT INTO onboarding_config (instance_id, preferred_token_id) VALUES (?, ?)').run(instanceId, tokenId)
+    const { lastInsertRowid: postId } = rawDb.prepare("INSERT INTO onboarding_posts (instance_id, template) VALUES (?, 't')").run(instanceId)
+    rawDb.prepare("INSERT INTO onboarding_post_sends (onboarding_post_id, instance_id, account_id) VALUES (?, ?, 'a1')").run(postId, instanceId)
+    rawDb.prepare("INSERT INTO onboarding_signup_queue (instance_id, account_id, account_username, account_created_at, discovered_via) VALUES (?, 'a1', 'u', 1, 'webhook')").run(instanceId)
+    rawDb.prepare("INSERT INTO ipqs_cache (type, key, result, instance_url) VALUES ('ip', 'k', '{}', ?)").run(instance_url)
+
+    const res = await request(env.app).delete('/auth/credentials/instance').set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(200)
+
+    // Any table keyed to the instance, so a table added later is covered too.
+    const tables = rawDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]
+    const leftovers: string[] = []
+    for (const { name } of tables) {
+      const cols = (rawDb.prepare(`PRAGMA table_info("${name}")`).all() as { name: string }[]).map((c) => c.name)
+      if (cols.includes('instance_id') && rawDb.prepare(`SELECT 1 FROM "${name}" WHERE instance_id = ?`).get(instanceId)) leftovers.push(name)
+      if (cols.includes('instance_url') && rawDb.prepare(`SELECT 1 FROM "${name}" WHERE instance_url = ?`).get(instance_url)) leftovers.push(name)
+    }
+    expect(leftovers).toEqual([])
+  })
+
   it('invokes the onDeleteInstance hook', async () => {
     const onDeleteInstance = vi.fn()
     env = await loadApp({ onDeleteInstance })

@@ -6,8 +6,8 @@ import {
   DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
   DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
 } from '../shared/scanner-signal-configs.js'
-import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS } from '../shared/scanner-defaults.js'
-import type { FraudBand } from '../shared/scanner-defaults.js'
+import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMMERCIAL_DOMAINS, MAX_COUNTRY_LOOKUPS_PER_RUN } from '../shared/scanner-defaults.js'
+import type { FraudBand, IpCountBand } from '../shared/scanner-defaults.js'
 import { buildKeywordPattern } from '../shared/scanner-text-normalize.js'
 import { compileRegexGroup, type CompiledKeywordPattern } from '../shared/scanner-regex.js'
 
@@ -45,6 +45,8 @@ export const DEFAULT_SCORING_OPTIONS: ScoringOptions = {
   unconfirmedEmail: DEFAULT_MISC_SIGNALS.unconfirmedEmail,
   decorativeScript: DEFAULT_MISC_SIGNALS.decorativeScript,
   domainAge: DEFAULT_MISC_SIGNALS.domainAge,
+  multipleIps: DEFAULT_MISC_SIGNALS.multipleIps,
+  multipleCountries: DEFAULT_MISC_SIGNALS.multipleCountries,
   mxCustomProviders: DEFAULT_MISC_SIGNALS.mxCustomProviders,
 }
 
@@ -109,6 +111,8 @@ function buildCompiledRegexes(config: ScannerConfig): NonNullable<ScoringOptions
 // Fraud-band arrays are stored in whatever order the client last saved them;
 // scoring wants highest threshold first so it can early-out on the first match.
 const byThresholdDesc = (bands: FraudBand[]): FraudBand[] => [...bands].sort((a, b) => b.threshold - a.threshold)
+
+const sortCountBands = (bands: IpCountBand[]): IpCountBand[] => [...bands].sort((a, b) => b.score - a.score || b.count - a.count)
 
 export function buildScoringOptions(
   config: ScannerConfig, ipqsApiKey?: string, ipVendor?: 'ipqs' | 'abuseipdb', sfsRegion?: 'global' | 'eu'
@@ -185,6 +189,12 @@ export function buildScoringOptions(
       // falls under; break ties on score descending, as for decorativeScript.
       bands: [...misc.domainAge.bands].sort((a, b) => a.days - b.days || b.score - a.score),
     },
+    // By score descending, so the first match is the highest-scoring tier
+    // reached; windowed tiers don't order by count alone.
+    multipleIps: { ...misc.multipleIps, bands: sortCountBands(misc.multipleIps.bands) },
+    multipleCountries: { ...misc.multipleCountries, bands: sortCountBands(misc.multipleCountries.bands) },
+    // Fresh per call: each scan run builds its options once.
+    countryLookupBudget: { remaining: MAX_COUNTRY_LOOKUPS_PER_RUN },
     mxCustomProviders: misc.mxCustomProviders,
   }
 }

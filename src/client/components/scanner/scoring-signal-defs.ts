@@ -3,6 +3,8 @@
 // subcomponents.
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { DECORATIVE_MIN_LETTERS } from '../../../shared/scanner-text-normalize.ts'
+import { MAX_COUNTRY_LOOKUP_IPS, MAX_COUNTRY_LOOKUPS_PER_RUN } from '../../../shared/scanner-defaults.ts'
+import { getScannerExtraSearch } from '../../lib/scannerExtraSections.tsx'
 
 export type SigDef = { label: string; desc: string; subtract?: boolean }
 export type KeyedSigDef<K extends string> = SigDef & { key: K; link?: { href: string; label: string } }
@@ -25,6 +27,16 @@ export const MX_CUSTOM_PROVIDERS_SIG: SigDef = {
 export const DOMAIN_AGE_SIG: SigDef = {
   label: 'Email domain age',
   desc: 'Scores email domains registered recently, in tiers (younger = higher), using the registration date from RDAP. Skipped when the date is unavailable.',
+}
+
+export const MULTIPLE_IPS_SIG: SigDef = {
+  label: 'Multiple IPs used',
+  desc: 'Scores by how many different IPs the account has signed up and logged in from, in tiers, optionally within a time window. IPv6 addresses on the same /64 network count once. Real people move between home, work, and mobile networks, so a few IPs a day is normal; many IPs in a short time is the stronger signal.',
+}
+
+export const MULTIPLE_COUNTRIES_SIG: SigDef = {
+  label: 'IPs from multiple countries',
+  desc: `Scores by how many different countries the account's IPs are in, in tiers, optionally within a time window. Countries changing over weeks can be travel; within hours it points to proxy or VPN hopping. Needs the IP reputation vendor: besides the signup IP, up to ${MAX_COUNTRY_LOOKUP_IPS} of the account's most recent other IPs are looked up, each costing one vendor API call unless already cached (at most ${MAX_COUNTRY_LOOKUPS_PER_RUN} calls per scan).`,
 }
 
 export const EMAIL_TLD_SIGS: SigDef[] = [
@@ -71,8 +83,8 @@ export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
 export const EMAIL_DOMAIN_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
   { key: 'notCommonProvider', label: 'Not a common provider', desc: 'Domain is not a well-known email provider' },
   { key: 'noMx', label: 'No MX record', desc: 'Email domain has no mail exchange records' },
-  { key: 'stopForumSpam', label: 'Stop Forum Spam', desc: 'Email found in the Stop Forum Spam database', link: { href: 'https://www.stopforumspam.com/', label: 'via stopforumspam.org API' } },
-  { key: 'gravatar', label: 'Has Gravatar (good signal)', desc: 'Subtracted from score: account has an established Gravatar', subtract: true, link: { href: 'https://docs.gravatar.com/api/avatars/images/', label: 'via Gravatar API' } },
+  { key: 'stopForumSpam', label: 'Stop Forum Spam', desc: "Email found in the Stop Forum Spam database. Turning this on sends a hash of each registrant's email address (or the address itself, if you choose) to Stop Forum Spam, an independent project with no data processing agreement.", link: { href: 'https://www.stopforumspam.com/', label: 'via stopforumspam.org API' } },
+  { key: 'gravatar', label: 'Has Gravatar (good signal)', desc: "Subtracted from score: account has an established Gravatar. Turning this on sends a SHA-256 hash of each registrant's email address to Gravatar.", subtract: true, link: { href: 'https://docs.gravatar.com/api/avatars/images/', label: 'via Gravatar API' } },
   { key: 'spfMissing', label: 'No Sender Policy Framework record', desc: 'Email domain has no SPF (Sender Policy Framework) record' },
   { key: 'spfPermissive', label: 'Permissive Sender Policy Framework', desc: "SPF record doesn't restrict who can send email for this domain" },
   { key: 'dmarcMissing', label: 'No DMARC policy', desc: 'Email domain has no DMARC (Domain-based Message Authentication, Reporting, and Conformance) record' },
@@ -132,11 +144,14 @@ export const POST_SIGS: KeyedSigDef<keyof PostSignalsConfig>[] = [
 ]
 
 export const IP_SIGS: KeyedSigDef<keyof IpSignalsConfig>[] = [
-  { key: 'torExit', label: 'Tor exit node', desc: 'Signup IP is a known Tor exit node', link: { href: 'https://2019.www.torproject.org/projects/tordnsel.html.en', label: 'via Tor Project DNS exit list' } },
+  { key: 'torExit', label: 'Tor exit node', desc: "Signup IP is a known Tor exit node. Turning this on sends each registrant's signup IP address, in a DNS query, to the Tor Project's public exit list.", link: { href: 'https://2019.www.torproject.org/projects/tordnsel.html.en', label: 'via Tor Project DNS exit list' } },
   { key: 'sharedIp', label: 'IP shared with other new accounts', desc: 'Power-law score based on how many new accounts share this signup IP: 1 other account (×0.4), 3 others (×1.17), 6 others (×2.67), 8+ others (×3.33, capped).' },
   { key: 'knownVpsHost', label: 'Known VPS/hosting provider', desc: 'Signup IP is a datacenter/hosting address: ISP, reverse-DNS domain, or hostname (per IPQS/AbuseIPDB) matches a well-known cloud/VPS host (DigitalOcean, AWS, Hetzner, OVH, etc.), the vendor classifies its usage/connection type as Data Center/Web Hosting, or its ASN is on your blocklist' },
   { key: 'mobileNetwork', label: 'Mobile network (good signal)', desc: 'Subtracted from score: signup IP is a mobile carrier network per IPQS/AbuseIPDB. Bot/spam infrastructure runs on cheap VPS, proxy, or Tor hosts, not real mobile connections, so this is weak evidence of a real person. An assumption, not measured data, so off by default', subtract: true },
 ]
+
+// Everything the IP signals section renders, keyed and band signals alike.
+export const IP_SECTION_SIGS: SigDef[] = [...IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG]
 
 // All static searchable text — used for "no results" detection. Section titles are included
 // so that searching e.g. "activity" correctly reports a match even if no signal label matches.
@@ -148,8 +163,79 @@ export const SECTION_TITLES = [
 ]
 
 export const ALL_STATIC_SIGS: SigDef[] = [
-  HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, DOMAIN_AGE_SIG,
+  HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, DOMAIN_AGE_SIG, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG,
   ...EMAIL_TLD_SIGS, ...ACCOUNT_SIGNUP_SIGS, ...COMMERCIAL_STATIC_SIGS,
   ...USERNAME_SIGS, ...DISPOSABLE_EMAIL_SIGS, ...EMAIL_DOMAIN_SIGS, ...ACCOUNT_PROFILE_SIGS,
   ...ACTIVITY_SIGS, ...POST_SIGS, ...IP_SIGS,
 ]
+
+// Vendor reputation checks (IpqsConfigSection), keyed by scored-signal key.
+// `ipqsOnly` rows don't exist for AbuseIPDB; `abuseipdbDesc` swaps the wording.
+export type IpVendor = 'ipqs' | 'abuseipdb'
+type IpqsSigDef = KeyedSigDef<string> & { group: 'composite' | 'individual'; ipqsOnly?: boolean; abuseipdbDesc?: string }
+
+export const IPQS_SIGS: IpqsSigDef[] = [
+  { key: 'ipqsFraudScore', group: 'composite', ipqsOnly: true, label: 'Email fraud score', desc: 'Score awarded when IPQS fraud_score meets a band threshold' },
+  { key: 'ipqsIpFraudScore', group: 'composite', label: 'IP abuse score', desc: 'Score awarded when IPQS fraud_score meets a band threshold', abuseipdbDesc: 'Score awarded when AbuseIPDB abuseConfidenceScore meets a band threshold' },
+  { key: 'ipqsHoneypot', group: 'individual', ipqsOnly: true, label: 'Honeypot / spam trap', desc: 'Email is a known honeypot or spam trap' },
+  { key: 'ipqsSpamTrap', group: 'individual', ipqsOnly: true, label: 'Spam trap score ≥ 75', desc: 'High spam trap score (fires only if not honeypot)' },
+  { key: 'ipqsDisposable', group: 'individual', ipqsOnly: true, label: 'Disposable address', desc: 'Temporary/throwaway email provider' },
+  { key: 'ipqsRecentAbuse', group: 'individual', ipqsOnly: true, label: 'Recent abuse', desc: 'Email has recent abuse history' },
+  { key: 'ipqsLeaked', group: 'individual', ipqsOnly: true, label: 'Data breach', desc: 'Email found in a known data breach' },
+  { key: 'ipqsBot', group: 'individual', ipqsOnly: true, label: 'Bot activity', desc: 'IP is associated with automated bot activity' },
+  { key: 'ipqsProxy', group: 'individual', ipqsOnly: true, label: 'Known proxy', desc: 'IP is a known proxy (skipped for Tor)' },
+  { key: 'ipqsVpn', group: 'individual', ipqsOnly: true, label: 'VPN', desc: 'IP is a known VPN (skipped for Tor); VPNs IPQS reports as currently inactive score less' },
+  { key: 'ipqsIpRecentAbuse', group: 'individual', label: 'Recent abuse', desc: 'IP has recent abuse history; score scales with abuse velocity (high/medium/low)', abuseipdbDesc: 'IP has abuse reports on AbuseIPDB; score scales with report volume and how many distinct users reported it' },
+  { key: 'ipqsCountry', group: 'individual', label: 'Signup country', desc: 'Score accounts based on the country IPQS associates with the signup IP (negative scores lower risk)', abuseipdbDesc: 'Score accounts based on the country AbuseIPDB associates with the signup IP (negative scores lower risk)' },
+]
+
+// The vendor checks shown for `vendor`, with that vendor's wording.
+export function ipqsSigs(vendor: IpVendor, group?: IpqsSigDef['group']): KeyedSigDef<string>[] {
+  return IPQS_SIGS
+    .filter((d) => (vendor === 'ipqs' || !d.ipqsOnly) && (!group || d.group === group))
+    .map((d) => ({ key: d.key, label: d.label, desc: vendor === 'abuseipdb' && d.abuseipdbDesc ? d.abuseipdbDesc : d.desc }))
+}
+
+// "Filter checks" query that finds a scored signal (by its SIGNAL_LABELS
+// key) on the scanner page; null when the signal has no check there.
+export const SIGNAL_FOCUS_PARAM = 'signal'
+
+// Signals whose check has no keyed def above (or a differently-named one).
+const UNKEYED_FILTER_TEXT: Record<string, string> = {
+  suspiciousTld: 'Suspicious email TLD',
+  uncommonTld: 'Uncommon email TLD',
+  subdomain: 'Email domain subdomains',
+  nightSignup: 'Middle-of-night signup',
+  languageMismatch: 'Bio language check',
+  noAvatar: 'No profile picture',
+  emptyBio: 'Empty bio',
+  noHeader: 'No header/banner image',
+  noPosts: 'Zero posts',
+  inviteChain: 'Invite chain',
+  unconfirmedEmail: 'Unconfirmed email',
+  fieldsPaymentLink: 'Payment/fundraising links in profile fields',
+  fieldsCommercialLink: 'Commercial platform links in profile fields',
+  commercialKeyword: 'Commercial keyword lists',
+  commercialPromo: 'Commercial keyword lists',
+  customKeyword: 'Custom keyword groups',
+  decorativeScript: DECORATIVE_SIG.label,
+  domainAge: DOMAIN_AGE_SIG.label,
+  multipleIps: MULTIPLE_IPS_SIG.label,
+  multipleCountries: MULTIPLE_COUNTRIES_SIG.label,
+  mxCustomProvider: MX_CUSTOM_PROVIDERS_SIG.label,
+}
+
+const KEYED_FILTER_TEXT = new Map<string, string>(
+  [...USERNAME_SIGS, ...DISPOSABLE_EMAIL_SIGS, ...EMAIL_DOMAIN_SIGS, ...ACCOUNT_PROFILE_SIGS, ...ACTIVITY_SIGS, ...POST_SIGS, ...IP_SIGS, ...IPQS_SIGS]
+    .map((d) => [d.key, d.label]),
+)
+
+export function signalFilterText(key: string): string | null {
+  const core = KEYED_FILTER_TEXT.get(key) ?? UNKEYED_FILTER_TEXT[key]
+  if (core) return core
+  for (const section of getScannerExtraSearch()) {
+    const hit = section.signals.find((sig) => sig.signalKey === key)
+    if (hit) return hit.label
+  }
+  return null
+}

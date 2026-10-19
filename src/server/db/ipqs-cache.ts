@@ -2,6 +2,7 @@ import { dbClient } from './client.js'
 import { getAppSetting } from './app-settings.js'
 import { createHmacHasher } from './hmac-secret.js'
 import { nowUnix } from './time.js'
+import { REPUTATION_CACHE_MAX_TTL_DAYS } from './hashed-value-cache.js'
 
 // HMAC-SHA256 of the raw email/IP. The cache stores only the hash so the row
 // itself contains no recoverable PII; a per-install secret blocks brute-force
@@ -27,7 +28,8 @@ export interface IpqsCacheStats {
 
 export function getIpqsCacheSetting(key: 'ttl_days' | 'max_rows_per_type'): number {
   const raw = getAppSetting(`ipqs_cache_${key}`)
-  return raw !== null ? Number(raw) : IPQS_CACHE_DEFAULTS[key]
+  const n = raw !== null ? Number(raw) : IPQS_CACHE_DEFAULTS[key]
+  return key === 'ttl_days' ? Math.min(n, REPUTATION_CACHE_MAX_TTL_DAYS) : n
 }
 
 export async function getIpqsCacheEntry<T>(type: 'email' | 'ip' | 'abuseipdb_ip', key: string): Promise<T | null> {
@@ -55,7 +57,7 @@ export async function setIpqsCacheEntry(type: 'email' | 'ip' | 'abuseipdb_ip', k
   await pruneIpqsCache()
 }
 
-async function pruneIpqsCache(): Promise<void> {
+export async function pruneIpqsCache(): Promise<void> {
   const ttlSeconds = getIpqsCacheSetting('ttl_days') * 86400
   const maxRows = getIpqsCacheSetting('max_rows_per_type')
   await dbClient.run('DELETE FROM ipqs_cache WHERE last_used_at < ?', [nowUnix() - ttlSeconds])

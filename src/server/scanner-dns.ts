@@ -59,7 +59,7 @@ export async function checkDomainMx(domain: string): Promise<DomainDnsResult> {
 
 // RDAP (RFC 7483). rdap.org redirects to the authoritative registry, so
 // we don't maintain the IANA bootstrap registry ourselves. Cached in
-// domain_rdap_cache (30d hit / 1d miss); top email domains are skipped by
+// domain_rdap_cache (14d hit / 1d miss); top email domains are skipped by
 // the caller. In-flight requests are deduped and bounded so a scan of
 // ~80 mixed domains can't fan out 80 simultaneous requests and trigger
 // rate-limiting.
@@ -206,21 +206,37 @@ export function parseRdapResponse(json: Record<string, unknown>): DomainRdapData
 // `region` picks which host resolves the query: 'global' uses api.stopforumspam.org
 // (routed to the nearest server), 'eu' forces europe.stopforumspam.org so the
 // registrant's email never leaves the EU — same API, same path, different host.
-// See https://www.stopforumspam.com/usage.
-export async function checkStopForumSpam(email: string, region: 'global' | 'eu' = 'global', onError?: (msg: string) => void): Promise<number | null> {
+// Sent as a POST body: Stop Forum Spam logs a GET's parameters for 5 days but
+// not a POST's contents. See https://www.stopforumspam.com/usage and /gdpr.
+//
+// `hashEmail` sends an MD5 of the address in place of the address. Stop Forum
+// Spam then skips its blacklists and its own normalisation (Gmail dots and
+// plus-tags), so some listed addresses are missed.
+export async function checkStopForumSpam(
+  email: string, region: 'global' | 'eu' = 'global', onError?: (msg: string) => void, hashEmail = false,
+): Promise<number | null> {
   try {
     const host = region === 'eu' ? 'europe.stopforumspam.org' : 'api.stopforumspam.org'
-    const res = await fetch(`https://${host}/api?email=${encodeURIComponent(email)}&json`, {
+    const res = await fetch(`https://${host}/api`, {
+      method: 'POST',
+      body: new URLSearchParams(hashEmail
+        // Stop Forum Spam can't normalise a hash, so match its lowercase form here.
+        // MD5 is the format its API defines for `emailhash`; not our choice of hash.
+        // nosemgrep: ajinabraham.njsscan.crypto.crypto_node.node_md5
+        ? { emailhash: createHash('md5').update(email.trim().toLowerCase()).digest('hex'), json: '' }
+        : { email, json: '' }),
       signal: AbortSignal.timeout(5_000),
     })
     if (!res.ok) {
       onError?.(`Stop Forum Spam returned HTTP ${res.status}`)
       return null
     }
-    const json = await res.json() as { success?: number; email?: { appears?: number; frequency?: number } }
+    type Listing = { appears?: number; frequency?: number }
+    const json = await res.json() as { success?: number; email?: Listing; emailhash?: Listing }
     if (json.success !== 1) return null
-    if (json.email?.appears !== 1) return 0
-    return json.email?.frequency ?? 1
+    const listing = hashEmail ? json.emailhash : json.email
+    if (listing?.appears !== 1) return 0
+    return listing.frequency ?? 1
   } catch (err) {
     onError?.(`Stop Forum Spam unavailable: ${(err as Error).message}`)
     return null
@@ -230,7 +246,7 @@ export async function checkStopForumSpam(email: string, region: 'global' | 'eu' 
 // Gravatar: if a real gravatar exists for this email, it's a real-person signal (reduce score).
 export async function checkGravatar(email: string, onError?: (msg: string) => void): Promise<boolean> {
   try {
-    const hash = createHash('md5').update(email.trim().toLowerCase()).digest('hex')  // nosemgrep: ajinabraham.njsscan.crypto.crypto_node.node_md5
+    const hash = createHash('sha256').update(email.trim().toLowerCase()).digest('hex')
     const res = await fetch(`https://www.gravatar.com/avatar/${hash}?d=404`, {
       method: 'HEAD',
       signal: AbortSignal.timeout(5_000),
@@ -347,13 +363,7 @@ export interface IpqsIpResult {
   last_reported_at: string | null
 }
 
-export interface IpqsIpOptions {
-  username?: string
-  email?: string
-  userLanguage?: string
-}
-
-export async function checkIpqsIp(apiKey: string, ip: string, opts?: IpqsIpOptions, onError?: (msg: string) => void): Promise<IpqsIpResult | null> {
+export async function checkIpqsIp(apiKey: string, ip: string, onError?: (msg: string) => void): Promise<IpqsIpResult | null> {
   try {
     const params = new URLSearchParams({
       strictness: '1',
@@ -361,9 +371,6 @@ export async function checkIpqsIp(apiKey: string, ip: string, opts?: IpqsIpOptio
       lighter_penalties: 'true',
       fast: 'false',
     })
-    if (opts?.username) params.set('username', opts.username)
-    if (opts?.email) params.set('email', opts.email)
-    if (opts?.userLanguage) params.set('user_language', opts.userLanguage)
     const url = `https://www.ipqualityscore.com/api/json/ip/${encodeURIComponent(apiKey)}/${encodeURIComponent(ip)}?${params}`
     const res = await fetch(url, { signal: AbortSignal.timeout(10_000) })
     if (!res.ok) return null

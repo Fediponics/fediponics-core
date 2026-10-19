@@ -1,3 +1,7 @@
+// The oldest account a scan will look at, in days. The settings form offers
+// 1 to 7; a stored value above this reads as this.
+export const MAX_ACCOUNT_AGE_DAYS_LIMIT = 7
+
 export const SCANNER_CONFIG_DEFAULTS = {
   enabled: false,
   interval_minutes: 5,

@@ -2,7 +2,7 @@ import db from './client.js'
 import { decrypt, ENC_PREFIX } from '../encryption.js'
 import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
-import { SENSITIVE_INSTANCE_KEYS } from './instances.js'
+import { SENSITIVE_INSTANCE_KEYS, clearInstanceCredentials } from './instances.js'
 import { nowUnix } from './time.js'
 import { ensureScannerConfigRow } from './scanner-config.js'
 
@@ -14,30 +14,47 @@ export interface TokenSummary {
   scope: string
 }
 
-// Which token id a feature should use: the pinned one if it still exists,
-// else the most recently created one for the instance. Single source of
-// truth for the fallback rule — resolvePreferredOrLatestToken below just
-// adds the full (decrypted) row on top of this id.
-function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
-  const row = preferredId
-    ? db.prepare('SELECT id FROM tokens WHERE id = ? AND instance_id = ?').get(preferredId, instanceId) as { id: string } | undefined
-      ?? db.prepare('SELECT id FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as { id: string } | undefined
-    : db.prepare('SELECT id FROM tokens WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1').get(instanceId) as { id: string } | undefined
-  return row?.id ?? null
+// An instance's tokens that can still be used, the preferred one first and
+// then newest first. One whose credential was erased (see
+// clearStoredCredential) keeps its row but is left out: it can't run a scan,
+// so it must not be chosen, protected or offered either. Single source of
+// truth for that rule.
+//
+// Lazy, so picking one token decrypts only until the first usable row, and a
+// row that can't be decrypted is skipped rather than failing the others.
+function* usableTokenRows(instanceId: string, preferredId: string | null, columns = '*'): Generator<Record<string, unknown> & { accessToken: string }> {
+  const rows = db.prepare(`SELECT ${columns} FROM tokens WHERE instance_id = ? AND access_token != '${ERASED_CREDENTIAL}' ORDER BY (id = ?) DESC, created_at DESC`)
+    .all(instanceId, preferredId) as Record<string, unknown>[]
+  for (const row of rows) {
+    const accessToken = readCredential(row.access_token as string)
+    if (accessToken) yield { ...row, accessToken }
+  }
 }
 
-// Resolves the effective token given an already-looked-up preferred token
-// id. Shared by the bot scanner, onboarding, and IFTAS sync, so the
-// row/decrypt mapping can't drift between them.
+// What clearStoredCredential leaves in place of a token: stored as is, not
+// encrypted, so queries can skip erased rows without decrypting anything.
+export const ERASED_CREDENTIAL = ''
+
+// '' = erased by clearStoredCredential; null = can't be decrypted.
+export function readCredential(stored: string): string | null {
+  try { return decrypt(stored) } catch { return null }
+}
+
+// Which token id a feature should use: the pinned one if it is still usable,
+// else the most recently created usable one for the instance.
+function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
+  return (usableTokenRows(instanceId, preferredId, 'id, access_token').next().value?.id as string | undefined) ?? null
+}
+
+// The same choice with the full (decrypted) row. Shared by the bot scanner
+// and onboarding, so the mapping can't drift between them.
 export function resolvePreferredOrLatestToken(instanceId: string, preferredId: string | null): Token | null {
-  const id = resolvePreferredOrLatestTokenId(instanceId, preferredId)
-  if (!id) return null
-  const row = db.prepare('SELECT * FROM tokens WHERE id = ?').get(id) as Record<string, unknown> | undefined
+  const row = usableTokenRows(instanceId, preferredId).next().value
   if (!row) return null
   return {
     id: row.id as string,
     instance_id: row.instance_id as string,
-    access_token: decrypt(row.access_token as string),
+    access_token: row.accessToken,
     token_type: row.token_type as string,
     scope: row.scope as string,
     username: row.username as string | null,
@@ -91,10 +108,15 @@ export function getLatestTokenForInstance(instanceId: string): Token | null {
   return resolvePreferredOrLatestToken(instanceId, config?.preferred_token_id ?? null)
 }
 
+// The accounts a feature can be pinned to: usable tokens only, newest first.
 export function getTokensForInstance(instanceId: string): TokenSummary[] {
-  return db
-    .prepare('SELECT id, username, display_name, created_at, scope FROM tokens WHERE instance_id = ? ORDER BY created_at DESC')
-    .all(instanceId) as TokenSummary[]
+  return [...usableTokenRows(instanceId, null)].map(row => ({
+    id: row.id as string,
+    username: row.username as string | null,
+    display_name: row.display_name as string | null,
+    created_at: row.created_at as number,
+    scope: row.scope as string,
+  }))
 }
 
 // Features that pin a token via a `preferred_token_id` column, plus how to
@@ -115,12 +137,6 @@ function isEnabledColumnSet(table: string, instanceId: string): boolean {
 const PINNABLE_FEATURES: ReadonlyArray<PinnableFeature> = [
   { table: 'bot_scanner_config', isActive: (id) => isEnabledColumnSet('bot_scanner_config', id) },
   { table: 'onboarding_config', isActive: (id) => isEnabledColumnSet('onboarding_config', id) },
-  {
-    // IFTAS activity lives per-list in iftas_subscriptions, not as a
-    // single column on iftas_instance_config.
-    table: 'iftas_instance_config',
-    isActive: (id) => db.prepare('SELECT 1 FROM iftas_subscriptions WHERE instance_id = ? AND enabled = 1 LIMIT 1').get(id) !== undefined,
-  },
 ]
 
 // Pins reference tokens by FK, so a pin to another instance's token would
@@ -180,6 +196,26 @@ export function deleteToken(tokenId: string): void {
   })()
 }
 
+// Takes one linked instance off a user's account: the token and its
+// sessions, the user's role if it was their last token, and the instance's
+// OAuth registration if nobody else is signed in to it.
+export function disconnectToken(tokenId: string): void {
+  db.transaction(() => {
+    const target = db.prepare('SELECT app_user_id, instance_id FROM tokens WHERE id = ?').get(tokenId) as
+      { app_user_id: string | null; instance_id: string } | undefined
+    if (!target) return
+    clearPreferredTokenReferences(tokenId)
+    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+    db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
+    if (target.app_user_id) {
+      const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(target.app_user_id) as { cnt: number }).cnt
+      if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(target.app_user_id)
+    }
+    const instanceTokens = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE instance_id = ?').get(target.instance_id) as { cnt: number }).cnt
+    if (instanceTokens === 0) clearInstanceCredentials(target.instance_id)
+  })()
+}
+
 // Used by /auth/downgrade only. Mastodon has no "reduce scope in place"
 // API, but deleting the row like deleteToken would sever the
 // (instance_id, username) -> app_user_id link, making the next
@@ -196,20 +232,36 @@ export function downgradeToken(tokenId: string): void {
   })()
 }
 
+// Destroys a token's credential and sessions but keeps its row and pins.
+// The row is what ties (instance_id, username) to the app user, so the
+// same person can sign in again and upsertToken refills it.
+export function clearStoredCredential(tokenId: string): void {
+  db.transaction(() => {
+    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+    db.prepare('UPDATE tokens SET access_token = ?, scope = NULL WHERE id = ?').run(ERASED_CREDENTIAL, tokenId)
+  })()
+}
+
 // "Orphan" = a token whose sessions all expired without explicit logout —
 // the leak ephemeral mode surfaces, since no token should outlive its
 // session. Matches getSessionById's SESSION_MAX_AGE_SECONDS freshness check.
-export function countOrphanTokensForInstance(instanceId: string): number {
-  const row = db.prepare(`
-    SELECT COUNT(*) AS n FROM tokens t
-    WHERE t.instance_id = ?
+// A row whose credential was erased (clearStoredCredential) holds no token
+// to leak and is kept on purpose, so it is not an orphan.
+function orphanTokenIds(instanceId: string, exceptTokenId?: string): string[] {
+  const rows = db.prepare(`
+    SELECT t.id FROM tokens t
+    WHERE t.instance_id = ? AND t.access_token != '${ERASED_CREDENTIAL}'
       AND NOT EXISTS (
         SELECT 1 FROM sessions s
         WHERE s.token_id = t.id
           AND s.last_used_at > ?
       )
-  `).get(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { n: number }
-  return row.n
+  `).all(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { id: string }[]
+  return rows.filter(r => r.id !== exceptTokenId).map(r => r.id)
+}
+
+export function countOrphanTokensForInstance(instanceId: string): number {
+  return orphanTokenIds(instanceId).length
 }
 
 // Deletes every orphan token for this instance and any sessions still
@@ -217,22 +269,8 @@ export function countOrphanTokensForInstance(instanceId: string): number {
 // token from being reaped if a race briefly made it look orphaned.
 export function clearOrphanTokensForInstance(instanceId: string, exceptTokenId?: string): number {
   return db.transaction(() => {
-    const exclusion = exceptTokenId != null ? ' AND t.id != ?' : ''
-    const cutoff = nowUnix() - SESSION_MAX_AGE_SECONDS
-    const params: unknown[] = exceptTokenId != null
-      ? [instanceId, cutoff, exceptTokenId]
-      : [instanceId, cutoff]
-    const rows = db.prepare(`
-      SELECT t.id FROM tokens t
-      WHERE t.instance_id = ?
-        AND NOT EXISTS (
-          SELECT 1 FROM sessions s
-          WHERE s.token_id = t.id
-            AND s.last_used_at > ?
-        )${exclusion}
-    `).all(...params) as Array<{ id: number }>
-    if (rows.length === 0) return 0
-    const ids = rows.map(r => r.id)
+    const ids = orphanTokenIds(instanceId, exceptTokenId)
+    if (ids.length === 0) return 0
     const placeholders = ids.map(() => '?').join(',')
     db.prepare(`DELETE FROM sessions WHERE token_id IN (${placeholders})`).run(...ids)
     db.prepare(`DELETE FROM tokens WHERE id IN (${placeholders})`).run(...ids)

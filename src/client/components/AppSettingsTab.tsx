@@ -162,7 +162,7 @@ export default function AppSettingsTab({
               <button
                 onClick={toggleScannerDisabled}
                 disabled={!isAdminOrOwner || scannerSaving}
-                className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors disabled:opacity-50 ${
+                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
                   botScannerDisabled ? 'bg-amber-500' : 'bg-gray-200'
                 }`}
               >

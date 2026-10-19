@@ -29,12 +29,6 @@ const ALLOWED_DELETE_PATHS: RegExp[] = [
 
 const ALLOWED_PUT_PATHS: RegExp[] = [
   /^\/api\/v1\/admin\/reports\/[^/]+$/,
-  // Upgrading an existing domain block's severity (IFTAS's manual "Approve &
-  // Block" on an already-blocked-at-a-lower-severity conflict): Mastodon's
-  // create endpoint 422s on a domain that already has a block regardless of
-  // the requested severity, so escalating it means PUT-ing the existing
-  // block's own id — see tryRecoverDuplicateBlock in iftas-sync.ts.
-  /^\/api\/v1\/admin\/domain_blocks\/[^/]+$/,
 ]
 
 // `delete` permanently destroys an account — this app never does that.

@@ -3,6 +3,8 @@ import { encrypt, decrypt } from '../encryption.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
 import { escapeLikePattern } from './like-utils.js'
+import { ensureScannerConfigRow, resetSignalBaselineIfUnsaved } from './scanner-config.js'
+import { runInstanceCreatedHooks, runInstanceActivatedHooks } from '../instance-hooks.js'
 
 // All known per-instance setting keys. Adding a new key here makes it visible
 // to TypeScript at every call site. If the key holds a secret, also add it to
@@ -30,6 +32,9 @@ export interface Instance {
   client_secret: string | null
   oauth_state: string | null
   registered_scope: string | null
+  // The app registered before the last re-registration; see mastodon-revoke.ts.
+  prev_client_id?: string | null
+  prev_client_secret?: string | null
 }
 
 export interface InstanceListItem {
@@ -134,6 +139,14 @@ export function getInstanceDetail(instanceId: string): InstanceDetail | null {
   }
 }
 
+export function previousApp(row: Record<string, unknown>): Pick<Instance, 'prev_client_id' | 'prev_client_secret'> {
+  const rawSecret = row.prev_client_secret as string | null
+  return {
+    prev_client_id: (row.prev_client_id as string | null) || null,
+    prev_client_secret: rawSecret ? decrypt(rawSecret) : null,
+  }
+}
+
 export function getInstanceById(instanceId: string): Instance | null {
   const row = db
     .prepare('SELECT * FROM instances WHERE id = ?')
@@ -147,6 +160,7 @@ export function getInstanceById(instanceId: string): Instance | null {
     client_secret: rawSecret != null ? decrypt(rawSecret) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
+    ...previousApp(row),
   }
 }
 
@@ -163,6 +177,7 @@ export function getInstanceByUrl(instanceUrl: string): Instance | null {
     client_secret: rawSecret != null ? decrypt(rawSecret) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
+    ...previousApp(row),
   }
 }
 
@@ -202,9 +217,23 @@ export function getAllInstanceUrls(): string[] {
 }
 
 export function insertInstance(instanceUrl: string, clientId: string, clientSecret: string, scope: string): Instance {
-  db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
-    .run(newId(), instanceUrl, clientId, encrypt(clientSecret), scope)
+  const id = newId()
+  setUpNewInstance(id, () => {
+    db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
+      .run(id, instanceUrl, clientId, encrypt(clientSecret), scope)
+  })
   return getInstanceByUrl(instanceUrl)!
+}
+
+// Every step of creating an instance after `insertRow` writes its instances
+// row. Seeds the scanner config now, not on first use, so it gets the defaults
+// of the day it was created. Exported so test helpers create instances the same way.
+export function setUpNewInstance(id: string, insertRow: () => void): void {
+  db.transaction(() => {
+    insertRow()
+    ensureScannerConfigRow(id)
+  })()
+  runInstanceCreatedHooks(id)
 }
 
 export function isInstanceActivated(instanceId: string): boolean {
@@ -213,9 +242,18 @@ export function isInstanceActivated(instanceId: string): boolean {
 }
 
 // True only for the sign-in that activates the instance for the first time.
+// Its signal baselines move to that day's defaults unless something was
+// already saved: the row may date from an abandoned sign-in long before, and
+// an instance nobody has activated has no customer to give notice to.
 export function markInstanceActivated(instanceId: string): boolean {
-  return db.prepare('UPDATE instances SET activated_at = ? WHERE id = ? AND activated_at IS NULL')
-    .run(nowUnix(), instanceId).changes === 1
+  const first = db.transaction(() => {
+    const changed = db.prepare('UPDATE instances SET activated_at = ? WHERE id = ? AND activated_at IS NULL')
+      .run(nowUnix(), instanceId).changes === 1
+    if (changed) resetSignalBaselineIfUnsaved(instanceId)
+    return changed
+  })()
+  if (first) runInstanceActivatedHooks(instanceId)
+  return first
 }
 
 // Registered by an OAuth start that never completed, older than `olderThan`.
@@ -230,12 +268,22 @@ export function listAbandonedInstances(olderThan: number, limit: number): { id: 
 }
 
 export function updateInstanceCredentials(instanceId: string, clientId: string, clientSecret: string, scope: string): void {
-  db.prepare('UPDATE instances SET client_id = ?, client_secret = ?, registered_scope = ? WHERE id = ?')
-    .run(clientId, encrypt(clientSecret), scope, instanceId)
+  // Keeps the app being replaced, so tokens issued to it can still be revoked.
+  db.prepare(`
+    UPDATE instances SET
+      prev_client_id = CASE WHEN client_id != '' AND client_id != ? THEN client_id ELSE prev_client_id END,
+      prev_client_secret = CASE WHEN client_id != '' AND client_id != ? THEN client_secret ELSE prev_client_secret END,
+      client_id = ?, client_secret = ?, registered_scope = ?
+    WHERE id = ?
+  `).run(clientId, clientId, clientId, encrypt(clientSecret), scope, instanceId)
 }
 
+// Includes the previous OAuth app kept for revoking older tokens: with no
+// tokens left there is nothing to revoke, so no app secret is kept.
 export function clearInstanceCredentials(instanceId: string): boolean {
-  const result = db.prepare("UPDATE instances SET client_id = '', client_secret = '' WHERE id = ?").run(instanceId)
+  const result = db.prepare(
+    "UPDATE instances SET client_id = '', client_secret = '', prev_client_id = NULL, prev_client_secret = NULL WHERE id = ?"
+  ).run(instanceId)
   return result.changes > 0
 }
 

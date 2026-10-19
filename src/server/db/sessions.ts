@@ -3,7 +3,7 @@ import { dbClient } from './client.js'
 import { encrypt, decrypt } from '../encryption.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
-import type { Instance } from './instances.js'
+import { previousApp, type Instance } from './instances.js'
 
 export interface Token {
   id: string
@@ -80,7 +80,8 @@ export async function getSessionById(sessionId: string): Promise<ActiveSession |
   const storedId = hashSessionId(sessionId)
   const row = await dbClient.get<Record<string, unknown>>(
     `SELECT t.id as token_id, t.instance_id, t.access_token, t.token_type, t.scope, t.username, t.display_name, t.color, t.app_user_id, t.is_instance_admin,
-            i.instance_url, i.client_id, i.client_secret, i.oauth_state, i.registered_scope
+            i.instance_url, i.client_id, i.client_secret, i.oauth_state, i.registered_scope,
+            i.prev_client_id, i.prev_client_secret
      FROM sessions s
      JOIN tokens t ON s.token_id = t.id
      JOIN instances i ON t.instance_id = i.id
@@ -113,6 +114,7 @@ export async function getSessionById(sessionId: string): Promise<ActiveSession |
       client_secret: decrypt(row.client_secret as string),
       oauth_state: row.oauth_state as string | null,
       registered_scope: row.registered_scope as string | null,
+      ...previousApp(row),
     },
   }
 }

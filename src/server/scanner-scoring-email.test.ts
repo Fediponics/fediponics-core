@@ -317,7 +317,7 @@ describe('scoreEmailSignals — Stop Forum Spam', () => {
   it('scores when the domain count is > 0 and < 255', () => {
     const { score, reasons } = runEmailDns(
       'user@example.com',
-      { stopForumSpam: { enabled: true, score: 40, useBlacklist: false } },
+      { stopForumSpam: { enabled: true, score: 40, useBlacklist: false, hashEmail: false } },
       makeDns({ isInStopForumSpam: 5 })
     )
     expect(score).toBe(40)
@@ -327,7 +327,7 @@ describe('scoreEmailSignals — Stop Forum Spam', () => {
   it('does not score when count is 0 (not listed)', () => {
     const { score } = runEmailDns(
       'user@example.com',
-      { stopForumSpam: { enabled: true, score: 40, useBlacklist: false } },
+      { stopForumSpam: { enabled: true, score: 40, useBlacklist: false, hashEmail: false } },
       makeDns({ isInStopForumSpam: 0 })
     )
     expect(score).toBe(0)
@@ -337,7 +337,7 @@ describe('scoreEmailSignals — Stop Forum Spam', () => {
     // 255 = "blacklisted domain" — only scored when the operator opts in
     const { score } = runEmailDns(
       'user@example.com',
-      { stopForumSpam: { enabled: true, score: 40, useBlacklist: false } },
+      { stopForumSpam: { enabled: true, score: 40, useBlacklist: false, hashEmail: false } },
       makeDns({ isInStopForumSpam: 255 })
     )
     expect(score).toBe(0)
@@ -346,7 +346,7 @@ describe('scoreEmailSignals — Stop Forum Spam', () => {
   it('scores the 255 sentinel when useBlacklist is true', () => {
     const { score } = runEmailDns(
       'user@example.com',
-      { stopForumSpam: { enabled: true, score: 40, useBlacklist: true } },
+      { stopForumSpam: { enabled: true, score: 40, useBlacklist: true, hashEmail: false } },
       makeDns({ isInStopForumSpam: 255 })
     )
     expect(score).toBe(40)

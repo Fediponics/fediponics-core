@@ -48,19 +48,19 @@ describe('domain_rdap_cache', () => {
     expect((await db.getDomainRdapCacheEntry('example.com'))?.data?.registrar).toBe('New Registrar')
   })
 
-  it('expires a hit older than the hit TTL (30 days)', async () => {
+  it('expires a hit older than the hit TTL (14 days)', async () => {
     await db.setDomainRdapCacheEntry('example.com', sample)
-    // Push fetched_at 31 days into the past.
-    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ? WHERE domain = ?')
-      .run(31 * 86400, 'example.com')
+    // Push fetched_at 15 days into the past.
+    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ?')
+      .run(15 * 86400)
     expect(await db.getDomainRdapCacheEntry('example.com')).toBeNull()
   })
 
   it('keeps a hit just under the hit TTL', async () => {
     await db.setDomainRdapCacheEntry('example.com', sample)
-    // 29 days old — still fresh under the 30-day hit TTL.
-    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ? WHERE domain = ?')
-      .run(29 * 86400, 'example.com')
+    // 13 days old — still fresh under the 14-day hit TTL.
+    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ?')
+      .run(13 * 86400)
     expect((await db.getDomainRdapCacheEntry('example.com'))?.data).toEqual(sample)
   })
 
@@ -68,16 +68,22 @@ describe('domain_rdap_cache', () => {
   // poison the cache for a month.
   it('expires a miss older than the miss TTL (1 day) even though the hit TTL would still cover it', async () => {
     await db.setDomainRdapCacheEntry('unregistered.example', null)
-    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ? WHERE domain = ?')
-      .run(2 * 86400, 'unregistered.example')
+    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ?')
+      .run(2 * 86400)
     expect(await db.getDomainRdapCacheEntry('unregistered.example')).toBeNull()
   })
 
   it('keeps a miss just under the miss TTL', async () => {
     await db.setDomainRdapCacheEntry('unregistered.example', null)
-    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ? WHERE domain = ?')
-      .run(12 * 3600, 'unregistered.example')
+    db.default.prepare('UPDATE domain_rdap_cache SET fetched_at = unixepoch() - ?')
+      .run(12 * 3600)
     expect(await db.getDomainRdapCacheEntry('unregistered.example')).toEqual({ data: null })
+  })
+
+  it('stores a keyed hash, not the domain', async () => {
+    await db.setDomainRdapCacheEntry('jane-doe.example', sample)
+    const row = db.default.prepare('SELECT domain FROM domain_rdap_cache').get() as { domain: string }
+    expect(row.domain).toMatch(/^[0-9a-f]{64}$/)
   })
 
   it('serializes and deserializes structured rdap_data accurately', async () => {
@@ -101,7 +107,7 @@ describe('domain_rdap_cache stats and purging', () => {
     expect(s.misses).toBe(0)
     expect(s.oldest_at).toBeNull()
     expect(s.newest_at).toBeNull()
-    expect(s.hit_ttl_days).toBe(30)
+    expect(s.hit_ttl_days).toBe(14)
     expect(s.miss_ttl_days).toBe(1)
   })
 

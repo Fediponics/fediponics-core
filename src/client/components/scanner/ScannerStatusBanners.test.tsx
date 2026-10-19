@@ -13,7 +13,6 @@ const baseProps = {
   writeCapableAvailable: false,
   isRateLimited: false,
   rateLimitedUntil: null as Date | null,
-  now: Date.now(),
   onClearAlerts: vi.fn(),
 }
 
@@ -95,10 +94,17 @@ describe('ScannerStatusBanners', () => {
 
   describe('rate-limit banner', () => {
     it('shows the paused message and time remaining', () => {
-      const now = Date.now()
-      render(<ScannerStatusBanners {...baseProps} isRateLimited now={now} rateLimitedUntil={new Date(now + 90_000)} />)
-      expect(screen.getByText('Scanner paused — rate limit')).toBeInTheDocument()
-      expect(screen.getByText(/Resumes in 1m 30s/)).toBeInTheDocument()
+      vi.useFakeTimers({ now: Date.parse('2026-10-17T12:00:00Z') })
+      // Unmount before restoring real timers, so the countdown's interval is
+      // cleared by the fake clock that created it.
+      const { unmount } = render(<ScannerStatusBanners {...baseProps} isRateLimited rateLimitedUntil={new Date(Date.now() + 90_000)} />)
+      try {
+        expect(screen.getByText('Scanner paused — rate limit')).toBeInTheDocument()
+        expect(screen.getByText(/Resumes in 1m 30s/)).toBeInTheDocument()
+      } finally {
+        unmount()
+        vi.useRealTimers()
+      }
     })
 
     it('does not render when isRateLimited is true but rateLimitedUntil is null', () => {

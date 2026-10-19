@@ -192,6 +192,18 @@ export async function getNotificationChannel(
   return row ? toFull(row) : null
 }
 
+// Identity only, no decryption: safe to read even when a channel's stored
+// secret is unreadable.
+export async function getNotificationChannelSummary(
+  id: number,
+  instanceId: string
+): Promise<{ kind: string; label: string; enabled: boolean } | null> {
+  const row = await dbClient.get<{ kind: string; label: string; enabled: number }>(
+    'SELECT kind, label, enabled FROM notification_channels WHERE id = ? AND instance_id = ?', [id, instanceId]
+  )
+  return row ? { kind: row.kind, label: row.label, enabled: row.enabled === 1 } : null
+}
+
 // Count check and INSERT run in a single transaction to prevent a TOCTOU race
 // where two concurrent requests both pass the count check and both insert.
 export async function addNotificationChannel(

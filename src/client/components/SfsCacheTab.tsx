@@ -124,7 +124,7 @@ export default function SfsCacheTab() {
             <input
               type="number"
               min={1}
-              max={365}
+              max={14}
               value={ttlDays}
               onChange={e => setTtlDays(e.target.value)}
               className="w-32 border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"

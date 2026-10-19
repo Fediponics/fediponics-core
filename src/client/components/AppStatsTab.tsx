@@ -16,7 +16,7 @@ function instanceQuery(instanceId: string | null): string {
   return instanceId != null ? `&instance_id=${instanceId}` : ''
 }
 
-export default function AppStatsTab() {
+export default function AppStatsTab({ instanceHost }: { instanceHost?: string | null }) {
   const now = new Date()
   const currentYear = now.getFullYear()
   const currentMonth = now.getMonth() + 1
@@ -212,7 +212,7 @@ export default function AppStatsTab() {
       </div>
 
       {/* Scoring signal breakdown */}
-      <SignalBreakdownPanel endpoint="/api/app/scanner/stats/action-counts" instanceId={selectedInstanceId} />
+      <SignalBreakdownPanel endpoint="/api/app/scanner/stats/action-counts" instanceId={selectedInstanceId} scannerPath={instanceHost && selectedLabel === instanceHost ? `/${instanceHost}/bot_scanner` : undefined} />
 
       {/* Actions chart */}
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">

@@ -9,6 +9,7 @@
 // `beforeEach` so the DB is fresh per test.
 
 import { createCoreApp, type CoreAppHooks } from './create-app.js'
+import { FULL_SCOPES } from './oauth-scopes.js'
 
 export function buildTestApp(hooks: CoreAppHooks = {}) {
   return createCoreApp(hooks, { rateLimiting: false })
@@ -19,11 +20,11 @@ export function buildTestApp(hooks: CoreAppHooks = {}) {
 // admin:write, enough for every per-instance scanner route.
 export async function seedSession(opts: { instanceUrl?: string; scope?: string; appUserId?: string } = {}) {
   const rawDb = (await import('./db/index.js')).default
-  const { createSession, newId } = await import('./db/index.js')
+  const { createSession, newId, setUpNewInstance } = await import('./db/index.js')
   const instanceId = newId()
-  rawDb.prepare(
-    'INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)'
-  ).run(instanceId, opts.instanceUrl ?? 'https://test.social', 'cid', 'csec')
+  setUpNewInstance(instanceId, () => rawDb.prepare(
+    'INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)'
+  ).run(instanceId, opts.instanceUrl ?? 'https://test.social', 'cid', 'csec', FULL_SCOPES))
   const appUserId = opts.appUserId ?? (() => { const id = newId(); rawDb.prepare('INSERT INTO app_users (id) VALUES (?)').run(id); return id })()
   const tokenId = newId()
   rawDb.prepare(

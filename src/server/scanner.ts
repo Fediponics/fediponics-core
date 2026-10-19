@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/node'
-import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
+import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
@@ -10,8 +10,9 @@ import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinu
 import type { ScannerConfig } from './db/scanner-config.js'
 import type { ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
-import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
-import { SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
+import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
+import { wasReversed, retractReversals } from './scanner-reversals.js'
+import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { instanceFetch } from './ssrf.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { ScannerActionTrigger } from '../shared/scanner-action-types.js'
@@ -172,6 +173,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
   const sfsRegion = getSfsRegion(instance_url)
 
+    // Taken before the listing: anything actioned after it, the listing can't show.
+    const listedAfterId = await getLatestScannerActionId(instanceId)
     const [instanceInfo, { data: accountsData }] = await Promise.all([
       // Best-effort: only feeds the language and approval-required signals, so a
       // failure shouldn't kill the scan. A 429 still aborts the run (RateLimitError).
@@ -206,7 +209,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // up to 2 Mastodon requests per account (statuses + first-following) —
     // counted below by mirroring scoreAccount's fetch conditions — and a real
     // run may add 1 action POST per account.
-    const INTERACTIVE_RESERVE = 100
     const firstFollowEnabled = (scoringOptions.activitySignals ?? DEFAULT_ACTIVITY_SIGNALS).firstFollowBskyBridgy.enabled
     const scoringFetches = toScan.reduce((n, a) =>
       n +
@@ -278,11 +280,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
       const prevAction = prevActionsByAccountId.get(account.id)
       if (prevAction) {
-        const wasReversed =
-          (prevAction === 'suspended' && !account.suspended) ||
-          (prevAction === 'frozen' && !account.disabled) ||
-          (prevAction === 'silenced' && !account.silenced)
-        if (wasReversed) {
+        if (wasReversed(prevAction, account)) {
           if (action !== 'none') {
             reasons.push('Action skipped — account was manually reinstated by an admin')
             action = 'none'
@@ -293,6 +291,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
             const reversalAction = reversalActionToRecord(
               prevAction, allLatestActionsByAccount.get(account.id)?.action
             )
+            // Once per reversal: the record written here is what stops a repeat.
             if (reversalAction) {
               await recordScannerAction({
                 instanceId, accountId: account.id, action: reversalAction,
@@ -375,6 +374,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
         ipqs_cache_hits,
         service_errors,
         didAction,
+        actionedOnOwnScore: !contrib || actionedWithoutHook(baseRawScore, config, account),
         scopeError,
         action,
         previewEntry: buildPreviewEntry(
@@ -387,15 +387,16 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Hand the accounts we actually actioned to the scoring hook so it can persist
     // them as known-bad (e.g. the cross-instance fingerprint pool). Only on real
-    // runs, and only accounts an action was applied to — unactioned signups never
-    // enter the pool.
+    // runs, and only accounts actioned on their own score, so the hook's
+    // contribution never becomes its own confirmation.
     if (!dryRun) {
-      const actionedAccounts = scanResults.filter((r) => r.didAction).map((r) => r.account)
+      const actionedAccounts = scanResults.filter((r) => r.didAction && r.actionedOnOwnScore).map((r) => r.account)
       if (actionedAccounts.length) {
         await getScannerScoringHook()?.recordActioned?.({
           instanceId, instanceUrl: instance_url, accounts: actionedAccounts,
         })
       }
+      await retractReversals(instanceId, instance_url, accounts, listedAfterId)
     }
 
     let actioned = 0, silenced = 0, frozen = 0, suspended = 0
@@ -707,6 +708,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     const allServiceErrors = new Set<string>(errors)
     const warnings: string[] = []
     const preview: import('./scanner-types.js').DryRunEntry[] = []
+    // Actioned on their own score; only these go to the scoring hook.
     const actionedAccounts: AdminAccount[] = []
     // Unique per real run so account_scan_results rows are tagged consistently
     // with runScan's convention — not used for pruning here since a targeted
@@ -746,7 +748,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         if (action === 'silenced') silenced++
         else if (action === 'frozen') frozen++
         else if (action === 'suspended') suspended++
-        actionedAccounts.push(account)
+        if (actionedWithoutHook(r.base_raw_score, config, account)) actionedAccounts.push(account)
       }
 
       await upsertAccountScanResult({
@@ -847,6 +849,8 @@ export function getIntervalScanConcurrency(): { active: number; queued: number; 
 }
 
 async function runIntervalScan(instanceId: string, options: RunScanOptions): Promise<void> {
+  // Paused, not stopped: the timer keeps ticking and the next run goes ahead once allowed.
+  if (!getScannerEntitlements(instanceId).scheduledScanningEnabled) return
   await acquireIntervalScanSlot()
   try {
     await runScan(instanceId, false, options)

@@ -127,7 +127,7 @@ export interface ScanRunResult {
   error?: string
 }
 
-import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, FraudBand, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, MxProviderEntry } from '../shared/scanner-defaults.js'
+import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, FraudBand, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, IpCountBand, MxProviderEntry } from '../shared/scanner-defaults.js'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
 export type { IpqsEmailResult, IpqsIpResult }
@@ -210,5 +210,9 @@ export interface ScoringOptions {
   unconfirmedEmail?: { enabled: boolean; bands: UnconfirmedEmailBand[] }
   decorativeScript?: { enabled: boolean; bands: DecorativeBand[] }
   domainAge?: { enabled: boolean; bands: DomainAgeBand[] }
+  multipleIps?: { enabled: boolean; bands: IpCountBand[] }
+  multipleCountries?: { enabled: boolean; bands: IpCountBand[] }
+  // vendor calls multipleCountries may still make this run; shared across accounts
+  countryLookupBudget?: { remaining: number }
   mxCustomProviders?: { enabled: boolean; entries: MxProviderEntry[] }
 }

@@ -155,6 +155,37 @@ describe('BotScannerTab — loading & status', () => {
   })
 })
 
+describe('BotScannerTab — signal focus link', () => {
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('pre-filters to the signal named in ?signal= and scrolls to it', async () => {
+    window.history.replaceState(null, '', '/mastodon.example/bot_scanner?signal=emptyBio')
+    await renderTab(defaultConfig())
+    expect(screen.getByPlaceholderText('Filter checks…')).toHaveValue('Empty bio')
+    const mark = screen.getByText('Empty bio', { selector: 'mark' })
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts[0]).toBe(mark)
+  })
+
+  it('scrolls to the IP "Recent abuse" row, not the same-named email one', async () => {
+    window.history.replaceState(null, '', '/mastodon.example/bot_scanner?signal=ipqsIpRecentAbuse')
+    await renderTab(defaultConfig(), {
+      handlers: { '/api/scanner/ipqs-key': () => jsonResponse({ has_key: true, masked_key: '••••1234' }) },
+    })
+    expect(screen.getByPlaceholderText('Filter checks…')).toHaveValue('Recent abuse')
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+    const target = vi.mocked(Element.prototype.scrollIntoView).mock.contexts[0] as HTMLElement
+    expect(target).toHaveAttribute('data-signal-key', 'ipqsIpRecentAbuse')
+    expect(target).toHaveTextContent('IP has recent abuse history')
+  })
+
+  it('reports no match only when no section, including extras, has the check', async () => {
+    await renderTab(defaultConfig())
+    await userEvent.type(screen.getByPlaceholderText('Filter checks…'), 'zzzz')
+    expect(screen.getByText('No checks match "zzzz"')).toBeInTheDocument()
+  })
+})
+
 describe('BotScannerTab — enable toggle', () => {
   it('toggles automatic scanning via the enable switch', async () => {
     const fetchMock = defaultFetch({ 'POST /api/scanner/config': () => jsonResponse({}) })
@@ -344,6 +375,20 @@ describe('BotScannerTab — rate limit banner', () => {
   it('suppresses the scanner-error alert while rate limited (the rate-limit banner speaks for it)', async () => {
     await renderTab(defaultConfig({ last_run_error: 'boom', rate_limited_until: new Date(Date.now() + 60 * 60 * 1000).toISOString() }))
     expect(screen.queryByText(/Scanner error:/)).not.toBeInTheDocument()
+  })
+
+  it('clears the paused banner on its own when the pause ends', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { unmount } = await renderTab(defaultConfig({ last_run_error: 'boom', rate_limited_until: new Date(Date.now() + 60_000).toISOString() }))
+      expect(screen.getByText('Scanner paused — rate limit')).toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+      expect(screen.queryByText('Scanner paused — rate limit')).not.toBeInTheDocument()
+      expect(screen.getByText(/Scanner error:/)).toBeInTheDocument()
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

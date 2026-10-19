@@ -13,11 +13,14 @@ export function safeJsonParse<T>(raw: unknown, validate: (v: unknown) => v is T,
     return null
   }
   if (!validate(parsed)) {
-    Sentry.captureException(new Error(`safeJsonParse: shape mismatch for field "${field}", value ${JSON.stringify(parsed).slice(0, 200)}`))
+    Sentry.captureException(new Error(`safeJsonParse: shape mismatch for field "${field}"`))
     return null
   }
   return parsed
 }
+
+// For a JSON object column.
+export const isPlainRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 // Shared by every db module that safeJsonParses a string[] column
 // (scanner-config.ts's *_custom fields, onboarding-posts.ts's excluded_locales).

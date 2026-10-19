@@ -4,6 +4,7 @@ import Login from 'saas_else_core/pages/Login'
 import ScannerPublicProfile from './pages/ScannerPublicProfile.tsx'
 import ScrollToTop from './components/ScrollToTop.tsx'
 import UpdateAvailableBanner from './components/UpdateAvailableBanner.tsx'
+import AuthErrorBanner from './components/AuthErrorBanner.tsx'
 import { useAuthState } from './lib/useAuthState.ts'
 import { useVersionCheck } from './lib/useVersionCheck.ts'
 import { AuthStatus } from './auth-types.ts'
@@ -48,6 +49,7 @@ export default function App({ onAuthChange, extraRoutes, children, loggedOutHome
     <BrowserRouter>
       <ScrollToTop />
       {updateAvailable && <UpdateAvailableBanner onRefresh={applyUpdate} />}
+      {auth.authenticated && <AuthErrorBanner />}
       {children}
       <Routes>
         <Route

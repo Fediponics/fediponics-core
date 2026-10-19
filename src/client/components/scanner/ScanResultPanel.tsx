@@ -1,12 +1,9 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import type { ScanRunResult, ScanEntry, AccountStatus } from './types.ts'
 import { ScoreBadge, ActionBadge, AccountStatusBadges, ReasonsPanel } from './Badges.tsx'
 import { DnsDetailsPanel } from './DnsDetailsPanel.tsx'
 import { IpReputationPanel, EmailReputationPanel } from './VendorReputationPanel.tsx'
 import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../../lib/api.ts'
-import { countryFlag } from '../../lib/countryFlag.ts'
-import { sanitizeHtml } from '../../lib/sanitize.ts'
-import { formatDate } from '../../lib/formatDate.ts'
 import { CopyResultsButton } from '../CopyResultsButton.tsx'
 import { formatScanResultMarkdown } from '../../lib/scanResultMarkdown.ts'
 
@@ -146,160 +143,6 @@ function TakeActionPanel({
   )
 }
 
-function ProfileFields({ fields }: { fields: ScanEntry['profile_fields'] }) {
-  const sanitized = useMemo(
-    () => fields.map(f => ({ ...f, sanitizedValue: sanitizeHtml(f.value) })),
-    [fields]
-  )
-  return (
-    <div className="text-xs space-y-0.5">
-      <span className="text-gray-500 font-medium">Profile fields:</span>
-      {sanitized.map((f, i) => (
-        <div key={i} className="flex gap-2 pl-2">
-          <span className="text-gray-500">{f.name}:</span>
-          <span className="text-gray-700" dangerouslySetInnerHTML={{ __html: f.sanitizedValue }} />
-          {f.verified_at && <span className="text-green-600">✓</span>}
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function AccountDetailsPanel({ entry, demoMode }: { entry: ScanEntry; demoMode: boolean }) {
-  const joined = entry.created_at ? formatDate(new Date(entry.created_at)) : null
-  const lastPost = entry.last_status_at ? formatDate(new Date(entry.last_status_at)) : null
-  const hasAvatar = entry.avatar && !entry.avatar.includes('/missing.')
-  const hasHeader = entry.header && !entry.header.includes('/missing.')
-  const bioText = entry.bio?.replace(/<[^>]+>/g, '').trim()
-
-  return (
-    <div className="border-t border-gray-100 px-4 py-3 bg-gray-50 space-y-2">
-      <p className="text-xs font-semibold text-gray-600">Account details:</p>
-      <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs">
-        {entry.display_name && entry.display_name !== entry.username && (
-          <Row label="Display name" value={entry.display_name} />
-        )}
-        <Row label="Joined" value={joined ?? '—'} />
-        <Row label="Domain" value={entry.domain ?? 'local'} />
-        <Row label="Bot flag" value={entry.bot ? 'Yes' : 'No'} />
-        <Row label="Avatar" value={hasAvatar ? 'Set' : 'Missing'} className={hasAvatar ? '' : 'text-orange-600'} />
-        <Row label="Header" value={hasHeader ? 'Set' : 'Missing'} className={hasHeader ? '' : 'text-orange-600'} />
-        <Row label="Posts" value={String(entry.statuses_count)} />
-        <Row label="Following" value={String(entry.following_count)} />
-        <Row label="Followers" value={String(entry.followers_count)} />
-        {lastPost && <Row label="Last post" value={lastPost} />}
-        {entry.ip && (
-          <Row label="Signup IP" value={`${entry.ip}${entry.ip_country_code ? `  ${countryFlag(entry.ip_country_code)} ${entry.ip_country_code}` : ''}`} blur={demoMode} />
-        )}
-      </div>
-
-      {entry.ips.length > 1 && (
-        <div className="text-xs">
-          <span className="text-gray-500 font-medium">IP history: </span>
-          <span className={demoMode ? 'blur-sm select-none' : ''}>
-            {entry.ips.map(i => i.ip).join(', ')}
-          </span>
-        </div>
-      )}
-
-      {bioText && (
-        <div className="text-xs">
-          <span className="text-gray-500 font-medium">Bio: </span>
-          <span className="text-gray-700 italic">{bioText.slice(0, 200)}{bioText.length > 200 ? '…' : ''}</span>
-        </div>
-      )}
-
-      {entry.profile_fields.length > 0 && (
-        <ProfileFields fields={entry.profile_fields} />
-      )}
-
-      {entry.invite_request && (
-        <div className="text-xs">
-          <span className="text-gray-500 font-medium">Invite request: </span>
-          <span className="text-gray-700 italic">&quot;{entry.invite_request.slice(0, 300)}{entry.invite_request.length > 300 ? '…' : ''}&quot;</span>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function Row({ label, value, className, blur }: { label: string; value: string; className?: string; blur?: boolean }) {
-  return (
-    <>
-      <span className="text-gray-500">{label}</span>
-      <span className={`text-gray-800 font-mono ${className ?? ''}${blur ? ' blur-sm select-none' : ''}`}>{value}</span>
-    </>
-  )
-}
-
-function FeedbackPanel({ entry, demoMode }: { entry: ScanEntry; demoMode: boolean }) {
-  const [open, setOpen] = useState(false)
-  const [note, setNote] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [done, setDone] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const submit = async () => {
-    setSubmitting(true)
-    setError(null)
-    try {
-      const res = await apiFetch('/api/scanner/feedback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entry, note }),
-      })
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}))
-        setError((j as { error?: string }).error ?? 'Submission failed')
-      } else {
-        setDone(true)
-      }
-    } catch {
-      setError('Network error')
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  return (
-    <div className="border-t border-amber-100 bg-amber-50/50">
-      <button
-        onClick={() => setOpen(o => !o)}
-        className="w-full flex items-center justify-between px-4 py-2 text-xs text-amber-700 hover:text-amber-900 transition-colors"
-      >
-        <span className="font-semibold">Send feedback</span>
-        <span>{open ? '▲' : '▼'}</span>
-      </button>
-      {open && (
-        <div className="px-4 pb-3">
-          <AccountDetailsPanel entry={entry} demoMode={demoMode} />
-          {done ? (
-            <p className="text-xs text-green-700">Feedback submitted — thank you.</p>
-          ) : (
-            <div className="flex gap-2 items-start">
-              <textarea
-                value={note}
-                onChange={e => setNote(e.target.value)}
-                placeholder="Add a note (e.g. this is a real user, should not be flagged)"
-                rows={2}
-                className="flex-1 text-xs border border-amber-200 rounded-lg px-2.5 py-1.5 resize-none focus:outline-none focus:ring-1 focus:ring-amber-400 bg-white"
-              />
-              <button
-                onClick={submit}
-                disabled={submitting}
-                className="text-xs px-3 py-1.5 rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 transition-colors shrink-0"
-              >
-                {submitting ? 'Sending…' : 'Submit'}
-              </button>
-            </div>
-          )}
-          {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
-        </div>
-      )}
-    </div>
-  )
-}
-
 function ServiceErrors({ errors }: { errors: string[] }) {
   const groups = new Map<string, { count: number; suffixes: Set<string> }>()
   for (const err of errors) {
@@ -332,14 +175,12 @@ function ServiceErrors({ errors }: { errors: string[] }) {
 export function ScanResultPanel({
   lastResult,
   instanceUrl,
-  appRole,
   onDismiss,
   onActionTaken,
   onAccountRejected,
 }: {
   lastResult: ScanRunResult
   instanceUrl: string
-  appRole: 'owner' | 'admin' | 'user'
   onDismiss: () => void
   // Called after a status-changing action (Approve/Silence/Freeze/Suspend/
   // Unsilence/Unsuspend) succeeds from within this panel, so a host page
@@ -505,9 +346,6 @@ export function ScanResultPanel({
                       <p className="text-[10px] uppercase tracking-wide text-gray-500 font-semibold mb-1.5">Action Taken</p>
                       <ActionBadge action={entry.predicted_action} dry={false} />
                     </div>
-                  )}
-                  {isDry && (appRole === 'owner' || appRole === 'admin') && (
-                    <FeedbackPanel entry={entry} demoMode={demoMode} />
                   )}
                 </div>
               )}

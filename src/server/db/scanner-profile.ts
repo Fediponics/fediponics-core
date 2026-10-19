@@ -1,9 +1,5 @@
 import { SCANNER_CONFIG_DEFAULTS as D } from './scanner-config-defaults.js'
-import {
-  DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
-  DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
-} from '../../shared/scanner-signal-configs.js'
-import { getOrCreateScannerConfig, type ScannerConfig } from './scanner-config.js'
+import { getScannerConfigWithBaseline, type ScannerConfig } from './scanner-config.js'
 
 interface PublicDiffItem {
   key: string
@@ -43,12 +39,6 @@ const PUBLIC_PROFILE_FIELDS: Array<{ key: keyof typeof D; section: string; label
 type MiscConfigKey = 'ipqs_email_signals' | 'ipqs_ip_signals' | 'misc_signals'
 interface MiscFieldMeta { configKey: MiscConfigKey; signalKey: string; section: string; label: string; hasScore: boolean }
 
-const MISC_DEFAULTS: Record<MiscConfigKey, Record<string, { enabled: boolean; score?: number }>> = {
-  misc_signals: DEFAULT_MISC_SIGNALS as unknown as Record<string, { enabled: boolean; score?: number }>,
-  ipqs_email_signals: DEFAULT_IPQS_EMAIL_SIGNALS as unknown as Record<string, { enabled: boolean; score?: number }>,
-  ipqs_ip_signals: DEFAULT_IPQS_IP_SIGNALS as unknown as Record<string, { enabled: boolean; score?: number }>,
-}
-
 const MISC_FIELDS: MiscFieldMeta[] = [
   { configKey: 'misc_signals', signalKey: 'suspiciousTlds', section: 'Email domain', label: 'Suspicious email TLD', hasScore: true },
   { configKey: 'misc_signals', signalKey: 'commonTlds', section: 'Email domain', label: 'Common email TLD', hasScore: true },
@@ -78,10 +68,9 @@ const MISC_FIELDS: MiscFieldMeta[] = [
 type SignalRecord = Record<string, { enabled: boolean; score: number }>
 type SignalConfigKey = keyof Pick<ScannerConfig, 'username_signals' | 'email_signals' | 'account_signals' | 'activity_signals' | 'post_signals' | 'ip_signals'>
 
-const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; defaults: SignalRecord; labels: Record<string, string> }> = [
+const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels: Record<string, string> }> = [
   {
     configKey: 'username_signals', section: 'Username signals',
-    defaults: DEFAULT_USERNAME_SIGNALS as unknown as SignalRecord,
     labels: {
       trailingDigits: 'Trailing digits', digitRatio: 'High digit ratio', vowelRatio: 'Low vowel ratio',
       hex: 'Hex/UUID-like username', length: 'Long username', consonantRun: 'Consonant run', botPattern: 'Bot name pattern',
@@ -89,7 +78,6 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; defaul
   },
   {
     configKey: 'email_signals', section: 'Email address signals',
-    defaults: DEFAULT_EMAIL_SIGNALS as unknown as SignalRecord,
     labels: {
       disposableLocal: 'Disposable domain', notCommonProvider: 'Uncommon provider', noMx: 'No MX record',
       mxDisposable: 'Disposable MX provider', stopForumSpam: 'Stop Forum Spam', gravatar: 'Gravatar (trust signal)',
@@ -100,7 +88,6 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; defaul
   },
   {
     configKey: 'account_signals', section: 'Account signals',
-    defaults: DEFAULT_ACCOUNT_SIGNALS as unknown as SignalRecord,
     labels: {
       earlyAvatar: 'Early avatar', earlyLinks: 'Early profile links', earlyBio: 'Early bio',
       bioRandomChars: 'Random bio characters', bioConsonantRun: 'Consonant run in bio',
@@ -114,7 +101,6 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; defaul
   },
   {
     configKey: 'activity_signals', section: 'Activity signals',
-    defaults: DEFAULT_ACTIVITY_SIGNALS as unknown as SignalRecord,
     labels: {
       followingFast: 'Fast following', earlyPost: 'Early post', postRate: 'High post rate',
       fastConfirmation: 'Fast email confirmation', inviteRequestShort: 'Short invite request',
@@ -125,7 +111,6 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; defaul
   },
   {
     configKey: 'post_signals', section: 'Post signals',
-    defaults: DEFAULT_POST_SIGNALS as unknown as SignalRecord,
     labels: {
       duplicatePosts: 'Duplicate posts', hashtagSpam: 'Hashtag spam', mentionSpam: 'Mention spam',
       paymentLink: 'Payment links in posts', urlOnly: 'URL-only posts', burstPosting: 'Burst posting',
@@ -134,13 +119,14 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; defaul
   },
   {
     configKey: 'ip_signals', section: 'IP signals',
-    defaults: DEFAULT_IP_SIGNALS as unknown as SignalRecord,
     labels: { torExit: 'Tor exit node', sharedIp: 'Shared IP address', knownVpsHost: 'Known VPS/hosting provider' },
   },
 ]
 
 export function getPublicScannerProfile(instanceId: string, instanceUrl: string): PublicScannerProfile | null {
-  const config = getOrCreateScannerConfig(instanceId)
+  // Signals diff against what this instance started with, so one added later
+  // (off for it) doesn't show as the admin's choice.
+  const { config, baseline } = getScannerConfigWithBaseline(instanceId)
   if (!config.public_scanner_profile) return null
 
   const sectionMap = new Map<string, PublicDiffItem[]>()
@@ -160,7 +146,7 @@ export function getPublicScannerProfile(instanceId: string, instanceUrl: string)
 
   // ipqs_email_signals / ipqs_ip_signals / misc_signals: mixed-shape checks
   for (const f of MISC_FIELDS) {
-    const def = MISC_DEFAULTS[f.configKey][f.signalKey]
+    const def = (baseline[f.configKey] as unknown as Record<string, { enabled: boolean; score?: number }>)[f.signalKey]
     const cur = (config[f.configKey] as unknown as Record<string, { enabled: boolean; score?: number }>)[f.signalKey]
     if (!cur) continue
     if (cur.enabled !== def.enabled) {
@@ -174,7 +160,7 @@ export function getPublicScannerProfile(instanceId: string, instanceUrl: string)
   // Signal config objects (username, email, account, activity, post, ip)
   for (const group of SIGNAL_GROUPS) {
     const current = config[group.configKey] as unknown as SignalRecord
-    for (const [signalKey, def] of Object.entries(group.defaults)) {
+    for (const [signalKey, def] of Object.entries(baseline[group.configKey] as unknown as SignalRecord)) {
       const cur = current[signalKey]
       if (!cur) continue
       const label = group.labels[signalKey] ?? signalKey

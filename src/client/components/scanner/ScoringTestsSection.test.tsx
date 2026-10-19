@@ -390,9 +390,23 @@ describe('ScoringTestsSection — Disposable email', () => {
 })
 
 describe('ScoringTestsSection — Email domain signals', () => {
-  it('toggles the Stop Forum Spam auto-blacklist sub-option', async () => {
+  it('offers hashed lookups by default once Stop Forum Spam is turned on, and explains why', async () => {
     renderSection()
     await expandSection('Email domain signals')
+    expect(screen.queryByText(/Send a hash, not the email address/)).not.toBeInTheDocument()
+    await userEvent.click(toggleFor('Stop Forum Spam'))
+    expect(screen.getByText(/address itself never leaves Fediponics/)).toBeInTheDocument()
+    expect(screen.getByText(/you are responsible for confirming this is lawful/)).toBeInTheDocument()
+    // Hashed lookups skip Stop Forum Spam's blacklists, so that option is hidden.
+    expect(screen.queryByText(/auto-blacklist/)).not.toBeInTheDocument()
+  })
+
+  it('shows the auto-blacklist sub-option and a warning once hashing is turned off', async () => {
+    renderSection()
+    await expandSection('Email domain signals')
+    await userEvent.click(toggleFor('Stop Forum Spam'))
+    await userEvent.click(screen.getByRole('button', { name: 'Send a hash, not the email address' }))
+    expect(screen.getByText(/full email address is sent to Stop Forum Spam/)).toBeInTheDocument()
     expect(screen.getByText(/auto-blacklist/)).toBeInTheDocument()
   })
 

@@ -65,12 +65,6 @@ export default defineConfig({
         // the same file `pnpm dev` uses — so e2e runs would silently read and
         // accumulate real dev data instead of starting from a clean slate.
         DB_PATH: TEST_DB_PATH,
-        // Points every IFTAS list's CSV export at the mock server instead of
-        // the real Google Sheets URLs — see iftas-catalog.ts. The manual
-        // "Check now" cooldown is normally 1 hour, global per list; tests
-        // need to trigger it repeatedly against the same handful of list ids.
-        IFTAS_CSV_BASE_URL: `${MOCK_MASTODON_URL}/mock-iftas`,
-        IFTAS_MANUAL_REFRESH_COOLDOWN_MS: '0',
       },
     },
     {

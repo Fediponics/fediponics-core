@@ -13,7 +13,6 @@ import notificationRouter from './notification-routes.js'
 import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
-import iftasRouter from './iftas-routes.js'
 import {
   getSessionById,
   getOrCreateScannerConfig,
@@ -34,8 +33,8 @@ import {
 import type { ActiveSession } from './db/index.js'
 import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGloballyDisabled } from './scanner.js'
 import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
-import { startIftasTick } from './iftas-tick.js'
 import { startStaffReverifyTick } from './staff-reverify.js'
+import { startRetentionSweep, type RetentionTask } from './retention-sweep.js'
 import { notify } from './notifications/index.js'
 import { initEncryption } from './encryption.js'
 import { loadDisposableDomains, loadDisposableAltDomains } from './scanner-constants.js'
@@ -72,6 +71,8 @@ export interface CoreAppHooks {
   // Top-level mounts applied BEFORE the CSRF guard and /api session
   // middleware — only for endpoints that authenticate themselves.
   preAuthMounts?: { path: string; handler: RequestHandler }[]
+  // Extra origins the CSP lets the client embed in an <iframe>.
+  frameSrc?: string[]
   // Invoked when an async webhook-triggered scan fails.
   onWebhookError?: (err: unknown, instanceId: string) => void
   // Invoked in the /api session middleware with the resolved session.
@@ -85,6 +86,7 @@ export interface CoreAppHooks {
   // Merges extra fields into GET /auth/status (e.g. linked_instances).
   authStatusExtra?: (session: ActiveSession) => Record<string, unknown>
   onLoginToken?: AuthHooks['onLoginToken']
+  onSignedIn?: AuthHooks['onSignedIn']
   validateSignup?: AuthHooks['validateSignup']
   onDeleteInstance?: AuthHooks['onDeleteInstance']
   onInstanceDeleted?: AuthHooks['onInstanceDeleted']
@@ -92,6 +94,8 @@ export interface CoreAppHooks {
   // SaaS mode: allow any Mastodon instance to sign in. Omitted = locked
   // to process.env.INSTANCE_DOMAIN.
   multiTenant?: AuthHooks['multiTenant']
+  actsForCustomer?: AuthHooks['actsForCustomer']
+  onStaffRoleLost?: AuthHooks['onStaffRoleLost']
   // Extra signup modes PUT /api/app/settings accepts (e.g. 'invite_only').
   extraSignupModes?: string[]
 }
@@ -106,6 +110,21 @@ export interface CoreAppOptions {
 function escapeHtml(str: string): string {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
+
+// The 500 page's inline CSS, allowed by hash since style-src forbids 'unsafe-inline'.
+const ERROR_PAGE_CSS = `
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 48px; max-width: 480px; width: 100%; text-align: center; }
+    h1 { font-size: 64px; font-weight: 700; color: #6366f1; margin-bottom: 8px; }
+    h2 { font-size: 20px; font-weight: 600; margin-bottom: 12px; }
+    p { color: #94a3b8; line-height: 1.6; margin-bottom: 24px; }
+    a { display: inline-block; background: #6366f1; color: #fff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; }
+    a:hover { background: #4f46e5; }
+    .meta { font-size: 12px; color: #475569; margin-top: 16px; margin-bottom: 0; }
+    pre { text-align: left; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 16px; font-size: 12px; color: #94a3b8; overflow: auto; margin-top: 24px; white-space: pre-wrap; word-break: break-all; }
+  `
+const ERROR_PAGE_CSS_HASH = `'sha256-${crypto.createHash('sha256').update(ERROR_PAGE_CSS).digest('base64')}'`
 
 // Not a real secret — used so the webhook signature check below always
 // performs a genuine HMAC computation even with no per-instance secret.
@@ -133,7 +152,12 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   const trustProxyDefault = process.env.NODE_ENV === 'production' ? '1' : 'false'
   const trustProxy = process.env.TRUST_PROXY ?? trustProxyDefault
   if (trustProxy !== 'false') app.set('trust proxy', isNaN(Number(trustProxy)) ? trustProxy : Number(trustProxy))
-  app.use(helmet({ contentSecurityPolicy: { directives: { ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'img-src': ["'self'", 'data:', 'https:'] } } }))
+  app.use(helmet({ contentSecurityPolicy: { directives: {
+    ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+    'img-src': ["'self'", 'data:', 'https:'],
+    'style-src': ["'self'", ERROR_PAGE_CSS_HASH],
+    ...(hooks.frameSrc?.length ? { 'frame-src': ["'self'", ...hooks.frameSrc] } : {}),
+  } } }))
   // Helmet doesn't ship a Permissions-Policy default (removed upstream for
   // lack of a stable standard) — none of these browser features are used.
   app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -378,11 +402,14 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   })
   app.use('/auth', createAuthRouter({
     onLoginToken: hooks.onLoginToken,
+    onSignedIn: hooks.onSignedIn,
     validateSignup: hooks.validateSignup,
     onDeleteInstance: hooks.onDeleteInstance,
     onInstanceDeleted: hooks.onInstanceDeleted,
     onNewInstanceLinked: hooks.onNewInstanceLinked,
     multiTenant: hooks.multiTenant,
+    actsForCustomer: hooks.actsForCustomer,
+    onStaffRoleLost: hooks.onStaffRoleLost,
   }))
   for (const r of hooks.authRouters ?? []) app.use('/auth', r)
 
@@ -406,7 +433,6 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use('/api/notifications', notificationRouter)
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
-  app.use('/api/iftas', iftasRouter)
   app.use('/api', mastodonProxyRouter)
   app.use('/api', appUsersRouter)
   app.use('/api', createAppAdminRouter(hooks.extraSignupModes))
@@ -446,18 +472,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Server Error — Fediponics</title>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 48px; max-width: 480px; width: 100%; text-align: center; }
-    h1 { font-size: 64px; font-weight: 700; color: #6366f1; margin-bottom: 8px; }
-    h2 { font-size: 20px; font-weight: 600; margin-bottom: 12px; }
-    p { color: #94a3b8; line-height: 1.6; margin-bottom: 24px; }
-    a { display: inline-block; background: #6366f1; color: #fff; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 500; }
-    a:hover { background: #4f46e5; }
-    .meta { font-size: 12px; color: #475569; margin-top: 16px; margin-bottom: 0; }
-    pre { text-align: left; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 16px; font-size: 12px; color: #94a3b8; overflow: auto; margin-top: 24px; white-space: pre-wrap; word-break: break-all; }
-  </style>
+  <style>${ERROR_PAGE_CSS}</style>
 </head>
 <body>
   <div class="card">
@@ -484,6 +499,10 @@ export interface StartServerOptions {
   // default implementation and no AWS dependency — the OSS entry point
   // simply doesn't pass this, and the raw env var is used as-is.
   resolveEncryptionKey?: () => Promise<void>
+  // Extra clean-up for the daily retention sweep (see retention-sweep.ts).
+  retentionTasks?: RetentionTask[]
+  // Must mirror createCoreApp's hook: the daily staff re-check calls it too.
+  onStaffRoleLost?: AuthHooks['onStaffRoleLost']
 }
 
 // Resolves the encryption key (via KMS in SaaS, or the raw env var already
@@ -544,8 +563,8 @@ export async function startServer(app: express.Express, options: StartServerOpti
       startScanner(instanceId, { jitterFirstRun: true })
     }
     startOnboardingTick()
-    startIftasTick()
-    startStaffReverifyTick()
+    startStaffReverifyTick(options.onStaffRoleLost)
+    startRetentionSweep(options.retentionTasks)
     // Tells PM2 (wait_ready: true) the process is actually listening, so it
     // doesn't tear down the previous instance until this one is up.
     process.send?.('ready')

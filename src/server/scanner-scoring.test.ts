@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { RE2JS } from 're2js'
-import type { AdminAccount } from './scanner-types.js'
+import type { AdminAccount, ScoringOptions } from './scanner-types.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
 import { DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
 
@@ -342,7 +342,9 @@ describe('scoreAccount', () => {
       vi.mocked(dns.checkTorExitNode).mockResolvedValueOnce(true)
       vi.mocked(dns.checkIpqsIp).mockResolvedValueOnce({ ...baseIpqsIp, proxy: true, vpn: true, tor: true })
       const { scoreAccount } = await import('./scanner-scoring.js')
-      const { reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), { ipqsApiKey: 'testkey' })
+      const { reasons } = await scoreAccount(makeAccount(), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey', ipSignals: { ...DEFAULT_IP_SIGNALS, torExit: { enabled: true, score: 35 } },
+      })
       expect(reasons.some(r => r.includes('Tor exit node'))).toBe(true)
       expect(reasons.some(r => r.includes('proxy') && r.includes('IPQualityScore'))).toBe(false)
       expect(reasons.some(r => r.includes('VPN') && r.includes('IPQualityScore'))).toBe(false)
@@ -421,6 +423,98 @@ describe('scoreAccount', () => {
       expect(score).toBeGreaterThanOrEqual(0)
       expect(reasons.some(r => r.includes('IS') && r.includes('(-15)'))).toBe(true)
       expect(reasons.some(r => r.includes('(+-15)'))).toBe(false)
+    })
+  })
+
+  describe('multipleCountries extra-IP lookups', () => {
+    const ipResult = (country_code: string): IpqsIpResult => ({
+      fraud_score: 0, proxy: false, vpn: false, tor: false, bot_status: false, recent_abuse: false, country_code,
+      isp: null, domain: null, usage_type: null, total_reports: null, distinct_reporters: null, abuse_velocity: null,
+      active_vpn: null, active_tor: null, is_whitelisted: null, asn: null, mobile: null, hostnames: null,
+      is_crawler: null, last_reported_at: null,
+    })
+    const account = () => makeAccount({
+      email: undefined,
+      ips: [{ ip: '1.2.3.4', used_at: THIRTY_MIN_AGO }, { ip: '5.6.7.8', used_at: THIRTY_MIN_AGO }, { ip: '9.9.9.9', used_at: THIRTY_MIN_AGO }],
+    })
+    const multipleCountries = { enabled: true, bands: [{ count: 3, score: 25 }, { count: 2, score: 10 }] }
+    // Restore the module-level default mocks the tests below override.
+    afterEach(async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockReset().mockResolvedValue(null)
+      vi.mocked(dbIndex.getIpqsCacheEntry).mockReset().mockReturnValue(null as never)
+    })
+    const run = async (options: ScoringOptions) => {
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      return scoreAccount(account(), null, 'https://test.social', 'tok', null, new Map(), new Map(), options)
+    }
+
+    it('looks up the other IPs, caches them, and scores the distinct countries', async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip === '1.2.3.4' ? 'US' : ip === '5.6.7.8' ? 'DE' : 'RU'))
+      const r = await run({ ipqsApiKey: 'testkey', multipleCountries })
+      expect(r.signals.find(s => s.key === 'multipleCountries')?.score).toBe(25)
+      expect(r.ipqs_api_calls).toBe(3)
+      expect(dbIndex.setIpqsCacheEntry).toHaveBeenCalledWith('ip', '5.6.7.8', expect.objectContaining({ country_code: 'DE' }), 'https://test.social')
+    })
+
+    it('uses cached results for the other IPs without calling the vendor', async () => {
+      const dbIndex = await import('./db/index.js')
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dbIndex.getIpqsCacheEntry).mockImplementation(async (_type, ip) => ipResult(ip === '1.2.3.4' ? 'US' : 'DE') as never)
+      const r = await run({ ipqsApiKey: 'testkey', multipleCountries })
+      expect(dns.checkIpqsIp).not.toHaveBeenCalled()
+      expect(r.signals.find(s => s.key === 'multipleCountries')?.score).toBe(10)
+      expect(r.ipqs_api_calls).toBe(0)
+      expect(r.ipqs_cache_hits).toBe(3)
+    })
+
+    it('feeds each IP\'s last-used time into windowed tiers', async () => {
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip === '1.2.3.4' ? 'US' : ip === '5.6.7.8' ? 'DE' : 'RU'))
+      const windowed = (withinHours: number) => ({ enabled: true, bands: [{ count: 3, withinHours, score: 30 }] })
+      expect((await run({ ipqsApiKey: 'testkey', multipleCountries: windowed(1) })).signals.find(s => s.key === 'multipleCountries')?.score).toBe(30)
+    })
+
+    it('dates the primary IP by the latest use in its /64', async () => {
+      const dns = await import('./scanner-dns.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip.startsWith('2001:db8:1:1') ? 'US' : 'DE'))
+      const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString()
+      const r = await scoreAccount(makeAccount({
+        email: undefined,
+        ip: '2001:db8:1:1::1',
+        ips: [
+          { ip: '2001:db8:1:1::1', used_at: tenDaysAgo }, { ip: '2001:db8:1:1::2', used_at: THIRTY_MIN_AGO },
+          { ip: '5.6.7.8', used_at: THIRTY_MIN_AGO },
+        ],
+      }), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
+        ipqsApiKey: 'testkey', multipleCountries: { enabled: true, bands: [{ count: 2, withinHours: 1, score: 20 }] },
+      })
+      expect(r.signals.find(s => s.key === 'multipleCountries')?.score).toBe(20)
+    })
+
+    it('stops vendor calls once the run budget is spent', async () => {
+      const dns = await import('./scanner-dns.js')
+      vi.mocked(dns.checkIpqsIp).mockImplementation(async (_key, ip) => ipResult(ip === '1.2.3.4' ? 'US' : 'DE'))
+      const countryLookupBudget = { remaining: 1 }
+      const r = await run({ ipqsApiKey: 'testkey', multipleCountries, countryLookupBudget })
+      expect(dns.checkIpqsIp).toHaveBeenCalledTimes(2) // primary + one extra
+      expect(countryLookupBudget.remaining).toBe(0)
+      expect(r.ipqs_api_calls).toBe(2)
+      expect(r.ipqs_cache_hits).toBe(0)
+      expect(r.service_errors?.some(e => e.includes('Country lookup limit'))).toBe(true)
+    })
+
+    it('makes no extra lookups when the signal is disabled or there is no vendor key', async () => {
+      const dns = await import('./scanner-dns.js')
+      await run({ ipqsApiKey: 'testkey' })
+      expect(dns.checkIpqsIp).toHaveBeenCalledTimes(1)
+      vi.mocked(dns.checkIpqsIp).mockClear()
+      await run({ multipleCountries })
+      expect(dns.checkIpqsIp).not.toHaveBeenCalled()
     })
   })
 
@@ -648,7 +742,7 @@ describe('scoreAccount', () => {
   describe('Gravatar reduces score', () => {
     it('subtracts points when a Gravatar exists for a non-common email domain', async () => {
       // checkGravatar mock returns true by default; example.info is not in TOP_EMAIL_DOMAINS
-      const { reasons } = await score(makeAccount({ email: 'user@example.info' }))
+      const { reasons } = await score(makeAccount({ email: 'user@example.info' }), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, gravatar: { enabled: true, score: 10 } } })
       expect(reasons.some(r => r.includes('Gravatar'))).toBe(true)
       const gravatarReason = reasons.find(r => r.includes('Gravatar'))
       expect(gravatarReason).toContain('(-10)')
@@ -1737,7 +1831,7 @@ describe('scoreAccount', () => {
       const dns = await import('./scanner-dns.js')
       const { scoreAccount } = await import('./scanner-scoring.js')
       await scoreAccount(makeAccount({ email: 'user@example.info' }), null, 'https://test.social', 'tok', null, new Map(), new Map(), {
-        emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: false, score: 100, useBlacklist: false } },
+        emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: false, score: 100, useBlacklist: false, hashEmail: false } },
       })
       expect(dns.checkStopForumSpam).not.toHaveBeenCalled()
     })
@@ -1825,9 +1919,35 @@ describe('scoreAccount', () => {
       // example.info is not a top email domain so StopForumSpam is actually called
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false, hashEmail: false } } }
+      )
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function), false)
+    })
+
+    it('asks for a hashed lookup by default and caches it apart from plain lookups', async () => {
+      const dns = await import('./scanner-dns.js')
+      const dbMod = await import('./db/index.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      vi.mocked(dbMod.getSfsCacheEntry).mockClear()
+      vi.mocked(dbMod.setSfsCacheEntry).mockClear()
+      await scoreAccount(
+        makeAccount({ email: 'user@example.info' }),
+        null, 'https://test.social', 'tok', null, new Map(), new Map(),
+        { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { ...DEFAULT_EMAIL_SIGNALS.stopForumSpam, enabled: true } } }
+      )
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function), true)
+      expect(dbMod.getSfsCacheEntry).toHaveBeenCalledWith('md5:user@example.info')
+      expect(dbMod.setSfsCacheEntry).toHaveBeenCalledWith('md5:user@example.info', 0)
+    })
+
+    it('does not call StopForumSpam by default', async () => {
+      const dns = await import('./scanner-dns.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      await scoreAccount(
+        makeAccount({ email: 'user@example.info' }),
         null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
       )
-      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', undefined, expect.any(Function))
+      expect(dns.checkStopForumSpam).not.toHaveBeenCalled()
     })
 
     it('passes the configured region to StopForumSpam', async () => {
@@ -1835,9 +1955,9 @@ describe('scoreAccount', () => {
       const { scoreAccount } = await import('./scanner-scoring.js')
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
-        null, 'https://test.social', 'tok', null, new Map(), new Map(), { sfsRegion: 'eu' }
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { sfsRegion: 'eu', emailSignals: { ...DEFAULT_EMAIL_SIGNALS, stopForumSpam: { enabled: true, score: 100, useBlacklist: false, hashEmail: false } } }
       )
-      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', 'eu', expect.any(Function))
+      expect(dns.checkStopForumSpam).toHaveBeenCalledWith('user@example.info', 'eu', expect.any(Function), false)
     })
 
     it('passes normalized email to Gravatar (+ tag stripped)', async () => {
@@ -1845,9 +1965,19 @@ describe('scoreAccount', () => {
       const { scoreAccount } = await import('./scanner-scoring.js')
       await scoreAccount(
         makeAccount({ email: 'user+spam@example.info' }),
-        null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), { emailSignals: { ...DEFAULT_EMAIL_SIGNALS, gravatar: { enabled: true, score: 10 } } }
       )
       expect(dns.checkGravatar).toHaveBeenCalledWith('user@example.info', expect.any(Function))
+    })
+
+    it('does not call Gravatar by default', async () => {
+      const dns = await import('./scanner-dns.js')
+      const { scoreAccount } = await import('./scanner-scoring.js')
+      await scoreAccount(
+        makeAccount({ email: 'user@example.info' }),
+        null, 'https://test.social', 'tok', null, new Map(), new Map(), {}
+      )
+      expect(dns.checkGravatar).not.toHaveBeenCalled()
     })
 
     it('does not flag local-part digits that are only in the + tag', async () => {

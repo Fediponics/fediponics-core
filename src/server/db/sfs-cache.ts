@@ -47,6 +47,10 @@ export async function getSfsCacheStats(): Promise<SfsCacheStats> {
   }
 }
 
+export async function pruneSfsCache(): Promise<void> {
+  await cache.prune()
+}
+
 export async function purgeSfsCache(): Promise<number> {
   return cache.purge()
 }

@@ -62,6 +62,21 @@ describe('instances', () => {
       expect(updated.client_secret).toBe('new-sec')
       expect(updated.registered_scope).toBe('read')
     })
+
+    it('keeps the app it replaces, so tokens issued to it can still be revoked', () => {
+      const inst = seedInstance()
+      db.updateInstanceCredentials(inst.id, 'new-cid', 'new-sec', 'read')
+      const updated = db.getInstanceById(inst.id)!
+      expect(updated.prev_client_id).toBe('cid')
+      expect(updated.prev_client_secret).toBe(inst.client_secret)
+    })
+
+    it('does not record cleared credentials as the previous app', () => {
+      const inst = seedInstance()
+      db.clearInstanceCredentials(inst.id)
+      db.updateInstanceCredentials(inst.id, 'new-cid', 'new-sec', 'read')
+      expect(db.getInstanceById(inst.id)!.prev_client_id).toBeNull()
+    })
   })
 
   describe('clearInstanceCredentials', () => {
@@ -190,8 +205,8 @@ describe('instances', () => {
     it('counts total instances and scanner-enabled ones', () => {
       const inst1 = seedInstance('https://s1.test')
       const inst2 = seedInstance('https://s2.test')
-      rawDb.prepare('INSERT INTO bot_scanner_config (instance_id, enabled) VALUES (?, 1)').run(inst1.id)
-      rawDb.prepare('INSERT INTO bot_scanner_config (instance_id, enabled) VALUES (?, 0)').run(inst2.id)
+      rawDb.prepare('UPDATE bot_scanner_config SET enabled = 1 WHERE instance_id = ?').run(inst1.id)
+      rawDb.prepare('UPDATE bot_scanner_config SET enabled = 0 WHERE instance_id = ?').run(inst2.id)
       const stats = db.getInstanceStats()
       expect(stats.total_instances).toBe(2)
       expect(stats.scanner_instances).toBe(1)

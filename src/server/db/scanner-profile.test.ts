@@ -25,6 +25,18 @@ describe('getPublicScannerProfile', () => {
     expect(db.getPublicScannerProfile(instanceId, instanceUrl)).toBeNull()
   })
 
+  it('does not list a signal added after the instance existed as the admin\'s choice', async () => {
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../../shared/scanner-signal-configs.js')
+    const { hex: _hex, ...olderBaseline } = DEFAULT_USERNAME_SIGNALS
+    db.default.prepare('INSERT INTO bot_scanner_config (instance_id, signal_baseline, public_scanner_profile) VALUES (?, ?, 1)')
+      .run(instanceId, JSON.stringify({ username_signals: olderBaseline }))
+    const current = db.getOrCreateScannerConfig(instanceId).username_signals
+    db.updateScannerConfig(instanceId, { username_signals: { ...current, length: { enabled: false, score: 12 } } })
+
+    const items = db.getPublicScannerProfile(instanceId, instanceUrl)!.sections.flatMap((s) => s.items.map((i) => i.key))
+    expect(items).toEqual(['username_signals.length.enabled'])
+  })
+
   it('returns a profile once public_scanner_profile is enabled', () => {
     db.updateScannerConfig(instanceId, { public_scanner_profile: true })
     const profile = db.getPublicScannerProfile(instanceId, instanceUrl)

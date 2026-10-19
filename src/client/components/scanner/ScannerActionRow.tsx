@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { ScannerConfig } from './types.ts'
-import { formatTimeRemaining } from '../../lib/formatTimeRemaining.ts'
+import { TimeRemaining } from '../../lib/TimeRemaining.tsx'
 
 interface Props {
   scopeErrorBanner: ReactNode
@@ -28,7 +28,6 @@ interface Props {
   onRunHandlesDryRun: () => void
 
   rateLimits: { limit: number; remaining: number; reset: string } | null
-  now: number
 }
 
 // Bottom action row of the Bot Scanner settings card: save, run-now, dry-run
@@ -126,7 +125,7 @@ export function ScannerActionRow(p: Props) {
           </button>
           <span className="text-xs text-gray-500">
             {p.dryRunUseUnsaved
-              ? 'Previews using your current unsaved changes — no changes will be made.'
+              ? 'Previews using your current unsaved changes — no changes will be made. Stop Forum Spam, Gravatar and Tor lookups run only if they are already saved as on.'
               : p.isDirty
                 ? 'Previews using saved settings — unsaved edits above are ignored. Toggle to "Unsaved changes" to include them.'
                 : 'Previews what the scanner would do against recent accounts — no changes will be made.'}
@@ -149,7 +148,7 @@ export function ScannerActionRow(p: Props) {
             />
             <span className="text-xs text-gray-500">
               {p.dryRunUseUnsaved
-                ? 'Scores specific accounts using your unsaved changes — no changes will be made.'
+                ? 'Scores specific accounts using your unsaved changes — no changes will be made. Stop Forum Spam, Gravatar and Tor lookups run only if they are already saved as on.'
                 : p.isDirty
                   ? 'Scores by handle using saved settings — unsaved edits above are ignored.'
                   : 'Scores specific local accounts by handle — no changes will be made and the max-age filter is bypassed.'}
@@ -178,7 +177,7 @@ export function ScannerActionRow(p: Props) {
             </div>
             <span className={`text-xs whitespace-nowrap ${p.rateLimits.remaining < 150 ? 'text-amber-600' : 'text-gray-400'}`}>
               {p.rateLimits.limit - p.rateLimits.remaining}/{p.rateLimits.limit} API requests · resets{' '}
-              {formatTimeRemaining(new Date(p.rateLimits.reset), p.now)}
+              <TimeRemaining until={new Date(p.rateLimits.reset)} />
             </span>
           </div>
           {p.rateLimits.remaining < 150 && p.config?.enabled && (

@@ -224,3 +224,12 @@ export async function getAccountScanResults(instanceId: string): Promise<Account
   )
   return rows.map(rowToResult)
 }
+
+// Review Log rows still awaiting approve/reject (always 0 under open registration).
+export async function countPendingReviewLogResults(instanceId: string): Promise<number> {
+  const row = await dbClient.get<{ c: number }>(
+    "SELECT COUNT(*) as c FROM account_scan_results WHERE instance_id = ? AND predicted_action = 'none' AND acc_approved = 0",
+    [instanceId]
+  )
+  return row?.c ?? 0
+}

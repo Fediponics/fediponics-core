@@ -136,6 +136,7 @@ describe('ReviewLogTab — actions', () => {
     const fetchMock = defaultFetch({
       'GET /api/scanner/scan-results': () => jsonResponse([scanResult()]),
       'POST /api/admin/accounts/111/action': () => jsonResponse({}),
+      'DELETE /api/scanner/scan-results/111': () => jsonResponse({ ok: true, removed: true }),
     })
     vi.stubGlobal('fetch', fetchMock)
     renderTab()
@@ -149,6 +150,25 @@ describe('ReviewLogTab — actions', () => {
       expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ type: 'suspend', username: 'alice' })
     })
     await waitFor(() => expect(screen.queryByText('@alice')).not.toBeInTheDocument())
+  })
+
+  it('reloads the list when removing a row fails on the server', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const pending = scanResult({ account_status: { suspended: false, silenced: false, disabled: false, approved: false, confirmed: true } })
+    const fetchMock = defaultFetch({
+      'GET /api/scanner/scan-results': () => jsonResponse([pending]),
+      'POST /api/admin/accounts/111/reject': () => jsonResponse({}),
+      'DELETE /api/scanner/scan-results/111': () => jsonResponse({ error: 'boom' }, false),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderTab()
+    await screen.findByText('@alice')
+    await userEvent.click(screen.getByText('@alice'))
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.filter(([url, init]) => url === '/api/scanner/scan-results' && !init?.method).length).toBe(2))
+    expect(await screen.findByText('@alice')).toBeInTheDocument()
   })
 
   it('does not act when the confirmation is declined', async () => {

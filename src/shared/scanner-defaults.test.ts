@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray, isUnconfirmedEmailBandArray, MAX_UNCONFIRMED_EMAIL_BANDS, isDomainAgeBandArray, MAX_DOMAIN_AGE_BANDS, formatSignedScore } from './scanner-defaults.js'
+import { interpolateActionMessage, isCountryEntryArray, isFraudBandArray, isUnconfirmedEmailBandArray, MAX_UNCONFIRMED_EMAIL_BANDS, isDomainAgeBandArray, MAX_DOMAIN_AGE_BANDS, isIpCountBandArray, MAX_IP_COUNT_BANDS, MAX_IP_WINDOW_HOURS, DEFAULT_IP_COUNT_BANDS, DEFAULT_COUNTRY_COUNT_BANDS, formatWindowHours, formatSignedScore } from './scanner-defaults.js'
 
 describe('interpolateActionMessage', () => {
   it('substitutes {{username}}', () => {
@@ -170,5 +170,46 @@ describe('isDomainAgeBandArray', () => {
   it('caps the number of tiers', () => {
     const bands = Array.from({ length: MAX_DOMAIN_AGE_BANDS + 1 }, (_, i) => ({ days: i + 1, score: 5 }))
     expect(isDomainAgeBandArray(bands)).toBe(false)
+  })
+})
+
+describe('isIpCountBandArray', () => {
+  it('accepts valid bands and an empty list', () => {
+    expect(isIpCountBandArray([{ count: 3, score: 10 }])).toBe(true)
+    expect(isIpCountBandArray([])).toBe(true)
+  })
+  it('rejects non-arrays and out-of-range values', () => {
+    expect(isIpCountBandArray(null)).toBe(false)
+    expect(isIpCountBandArray([{ count: 1, score: 5 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 101, score: 5 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 3, score: 0 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 3, score: 101 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: '3', score: 5 }])).toBe(false)
+  })
+  it('accepts an optional whole-hour window up to the max', () => {
+    expect(isIpCountBandArray([{ count: 4, withinHours: 1, score: 25 }])).toBe(true)
+    expect(isIpCountBandArray([{ count: 4, withinHours: MAX_IP_WINDOW_HOURS, score: 25 }])).toBe(true)
+    expect(isIpCountBandArray([{ count: 4, withinHours: 0, score: 25 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 4, withinHours: 1.5, score: 25 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 4, withinHours: MAX_IP_WINDOW_HOURS + 1, score: 25 }])).toBe(false)
+    expect(isIpCountBandArray([{ count: 4, withinHours: null, score: 25 }])).toBe(false)
+  })
+  it('accepts the default bands', () => {
+    expect(isIpCountBandArray(DEFAULT_IP_COUNT_BANDS)).toBe(true)
+    expect(isIpCountBandArray(DEFAULT_COUNTRY_COUNT_BANDS)).toBe(true)
+  })
+  it('caps the number of tiers', () => {
+    const bands = Array.from({ length: MAX_IP_COUNT_BANDS + 1 }, (_, i) => ({ count: i + 2, score: 5 }))
+    expect(isIpCountBandArray(bands)).toBe(false)
+  })
+})
+
+describe('formatWindowHours', () => {
+  it('shows whole days from 48h up, hours otherwise', () => {
+    expect(formatWindowHours(1)).toBe('1h')
+    expect(formatWindowHours(24)).toBe('24h')
+    expect(formatWindowHours(36)).toBe('36h')
+    expect(formatWindowHours(72)).toBe('3d')
+    expect(formatWindowHours(720)).toBe('30d')
   })
 })

@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError } from './scanner-mastodon.js'
+import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError } from './scanner-mastodon.js'
 import { scoreAccount, type ScoringOptions } from './scanner-scoring.js'
 import type { DryRunEntry, DomainDnsResult, IpReputationResult, IpqsEmailResult } from './scanner-types.js'
 import type { ScannerConfig } from './db/scanner-config.js'
@@ -48,6 +48,16 @@ export function combineScore(
   return { score: Math.min(100, raw_score), raw_score }
 }
 
+// Whether an action would have fired on the account's own score, without
+// the scoring hook's contribution.
+export function actionedWithoutHook(
+  baseRawScore: number,
+  config: ScannerConfig,
+  account: { suspended: boolean; silenced: boolean; disabled: boolean }
+): boolean {
+  return decideAction(combineScore(baseRawScore, null).score, config, account) !== 'none'
+}
+
 export function decideAction(
   score: number,
   config: ScannerConfig,
@@ -87,18 +97,17 @@ export async function mapWithConcurrency<T, R>(
 }
 
 // When a scanner action was manually reversed, decides which reversal
-// record to write ('frozen' has none). Only fires while the scanner's own
+// record to write. Only fires while the scanner's own
 // action is still the latest log entry — otherwise it's already
 // recorded/superseded, and writing again would let this guard and the
 // state-detection guard alternate spurious rows on every scan.
 export function reversalActionToRecord(
   prevAction: Exclude<Action, 'none'>,
   latestLoggedAction: ScannerAction | undefined,
-): 'unsuspended' | 'unsilenced' | null {
+): 'unsuspended' | 'unsilenced' | 'unfrozen' | null {
   const reversalAction =
     prevAction === 'suspended' ? 'unsuspended' as const :
-    prevAction === 'silenced' ? 'unsilenced' as const : null
-  if (!reversalAction) return null
+    prevAction === 'silenced' ? 'unsilenced' as const : 'unfrozen' as const
   return latestLoggedAction === prevAction ? reversalAction : null
 }
 
@@ -174,6 +183,8 @@ export async function scoreAccountForPreview(params: {
   // applyAccountAction/recordScannerAction without re-deriving them.
   score: number
   raw_score: number
+  // Score before the scoring hook's contribution was added.
+  base_raw_score: number
   reasons: string[]
   signals: ScoredSignal[]
   accountStatus: AccountStatus
@@ -211,12 +222,53 @@ export async function scoreAccountForPreview(params: {
     previewEntry: buildPreviewEntry(account, score, raw_score, reasons, action, accountStatus, ip_country_code, dns, ip_reputation, email_reputation),
     score,
     raw_score,
+    base_raw_score: baseRawScore,
     reasons,
     signals,
     accountStatus,
     ipCountryCode: ip_country_code,
     dns,
   }
+}
+
+const ACTION_STATUS_FIELD = {
+  suspended: 'suspended',
+  frozen: 'disabled',
+  silenced: 'silenced',
+} as const satisfies Record<Exclude<Action, 'none'>, keyof AccountStatus>
+
+// Whether the account is now in the state `action` sets, having not been
+// before. A lookup failure other than a rate limit counts as "no" so the
+// original error is reported.
+async function actionLanded(
+  instance_url: string,
+  access_token: string,
+  accountId: string,
+  action: Exclude<Action, 'none'>,
+  before: AccountStatus,
+): Promise<boolean> {
+  const field = ACTION_STATUS_FIELD[action]
+  if (before[field]) return false
+  try {
+    const { data } = await mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${accountId}`)
+    return (data as Partial<AccountStatus>)[field] === true
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err
+    return false
+  }
+}
+
+// Mastodon rolls back concurrent suspends of accounts sharing an email, so
+// action requests go one at a time per instance.
+const actionQueues = new Map<string, Promise<void>>()
+function runActionSerially<T>(instanceId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (actionQueues.get(instanceId) ?? Promise.resolve()).then(fn)
+  const tail = run.then(() => {}, () => {})
+  actionQueues.set(instanceId, tail)
+  void tail.then(() => {
+    if (actionQueues.get(instanceId) === tail) actionQueues.delete(instanceId)
+  })
+  return run
 }
 
 export async function applyAccountAction(
@@ -239,8 +291,7 @@ export async function applyAccountAction(
 ): Promise<{ didAction: boolean; scopeError: boolean }> {
   const type = ACTION_TYPE[action]
   const text = buildActionMessage(action, config, account)
-  try {
-    await mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text })
+  const recordApplied = async () => {
     // An account we just actioned must never be onboarded — drop it from
     // the queue here, saving the onboarding tick a per-account fetch.
     deleteSignupQueueEntriesForAccount(instanceId, account.id)
@@ -262,6 +313,10 @@ export async function applyAccountAction(
       ipReputation,
       emailReputation,
     })
+  }
+  try {
+    await runActionSerially(instanceId, () => mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text }))
+    await recordApplied()
     return { didAction: true, scopeError: false }
   } catch (err) {
     if (err instanceof RateLimitError) throw err
@@ -289,10 +344,18 @@ export async function applyAccountAction(
       console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — account no longer exists on the instance`)
       return { didAction: false, scopeError: false }
     }
+    // Mastodon commits the action before its follow-up jobs, so a 5xx can
+    // still mean it landed — check, or the next scan credits it to a moderator.
+    if (isServerError(err) && await actionLanded(instance_url, access_token, account.id, action, accountStatus)) {
+      console.warn(`[scanner:${instanceId}] Mastodon returned an error actioning ${account.username}, but the ${type} was applied — recording it`)
+      await recordApplied()
+      return { didAction: true, scopeError: false }
+    }
     console.error(`[scanner:${instanceId}] Failed to action account ${account.username}:`, err)
     Sentry.withScope(scope => {
       scope.setTag('instanceId', String(instanceId))
-      scope.setTag('username', account.username)
+      scope.setTag('accountId', account.id)
+      scope.setTag('action', type)
       Sentry.captureException(err)
     })
     return { didAction: false, scopeError: false }

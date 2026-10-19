@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { MAX_DECORATIVE_BANDS, type DecorativeBand } from '../../../shared/scanner-defaults.ts'
-import { Toggle, ScoreInput, Highlight, RemoveRowButton } from './ScoringPrimitives.tsx'
+import { ScoreInput, RemoveRowButton } from './ScoringPrimitives.tsx'
 import { DecorativeDetails } from './DecorativeTester.tsx'
-import { useCommittedNumberInput } from '../../lib/useCommittedNumberInput.ts'
+import { TierListRow, TierNumberInput, DuplicateTier, clampTierScore } from './TierList.tsx'
 
 // Module-level id source (not a ref) so rows keep a stable React key across
 // add/remove even though bands themselves carry no id — same rationale as
@@ -15,35 +15,23 @@ function BandRow({ band, onChange, onRemove, duplicate }: {
   onRemove: () => void
   duplicate: boolean
 }) {
-  const { text, handleChange, handleFocus, handleBlur } = useCommittedNumberInput(
-    band.threshold,
-    (v) => onChange({ threshold: Math.min(100, Math.max(1, v)) }),
-  )
   return (
-    <div className={duplicate ? 'rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5' : undefined}>
+    <DuplicateTier
+      duplicate={duplicate}
+      note="another tier uses this %: only one will ever apply"
+      title="Two tiers can't share the same percentage: give each tier a distinct threshold."
+    >
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-xs text-gray-500">At</span>
-        <input
-          type="number"
-          aria-label="Decorative percent threshold"
-          min={1}
-          max={100}
-          value={text}
-          onChange={handleChange}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
-          className="w-16 px-2 py-1 border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        <TierNumberInput
+          value={band.threshold} min={1} max={100} decimals width="w-16" ariaLabel="Decorative percent threshold"
+          onChange={(threshold) => onChange({ threshold })}
         />
         <span className="text-xs text-gray-500">%+ decorative, score</span>
-        <ScoreInput value={band.score} onChange={(v) => onChange({ score: v })} />
+        <ScoreInput value={band.score} onChange={(v) => onChange({ score: clampTierScore(v) })} />
         <RemoveRowButton onClick={onRemove} />
       </div>
-      {duplicate && (
-        <p className="text-xs text-amber-700 mt-1" title="Two tiers can't share the same percentage: give each tier a distinct threshold.">
-          ⚠ another tier uses this %: only one will ever apply
-        </p>
-      )}
-    </div>
+    </DuplicateTier>
   )
 }
 
@@ -87,41 +75,24 @@ export function DecorativeScriptRow({
   for (const b of bands) thresholdCounts.set(b.threshold, (thresholdCounts.get(b.threshold) ?? 0) + 1)
 
   return (
-    <div className="px-3 py-2.5">
-      <div className="flex items-start gap-2.5">
-        <Toggle on={enabled} onToggle={onToggle} />
-        <div className="flex-1 min-w-0">
-          <span className={`text-sm font-medium ${enabled ? 'text-gray-800' : 'text-gray-400'}`}><Highlight text={label} filter={filterText} /></span>
-          <span className="text-xs text-gray-400 ml-2"><Highlight text={desc} filter={filterText} /></span>
-          {enabled && (
-            <div className="mt-2 space-y-1.5">
-              <p className="text-xs text-gray-400">Scores by how much of the text is a decorative font; the highest matching tier wins.</p>
-              {bands
-                .map((band, i) => ({ band, i, rowId: effectiveRowIds[i] }))
-                .sort((a, b) => b.band.threshold - a.band.threshold)
-                .map(({ band, i, rowId }) => (
-                  <BandRow
-                    key={rowId}
-                    band={band}
-                    onChange={(patch) => updateBand(i, patch)}
-                    onRemove={() => removeBand(i)}
-                    duplicate={(thresholdCounts.get(band.threshold) ?? 0) > 1}
-                  />
-                ))}
-              {bands.length < MAX_DECORATIVE_BANDS ? (
-                <button
-                  type="button"
-                  onClick={addBand}
-                  className="text-xs text-indigo-500 hover:text-indigo-700"
-                >+ Add tier</button>
-              ) : (
-                <span className="text-xs text-gray-400">Max {MAX_DECORATIVE_BANDS} tiers</span>
-              )}
-              <DecorativeDetails bands={bands} />
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    <TierListRow
+      label={label} desc={desc} filterText={filterText} enabled={enabled} onToggle={onToggle}
+      hint="Scores by how much of the text is a decorative font; the highest matching tier wins."
+      tierCount={bands.length} maxTiers={MAX_DECORATIVE_BANDS} onAdd={addBand}
+      footer={<DecorativeDetails bands={bands} />}
+    >
+      {bands
+        .map((band, i) => ({ band, i, rowId: effectiveRowIds[i] }))
+        .sort((a, b) => b.band.threshold - a.band.threshold)
+        .map(({ band, i, rowId }) => (
+          <BandRow
+            key={rowId}
+            band={band}
+            onChange={(patch) => updateBand(i, patch)}
+            onRemove={() => removeBand(i)}
+            duplicate={(thresholdCounts.get(band.threshold) ?? 0) > 1}
+          />
+        ))}
+    </TierListRow>
   )
 }

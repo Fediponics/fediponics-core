@@ -9,6 +9,7 @@ import {
   updateNotificationChannel,
   deleteNotificationChannel,
   getNotificationChannel,
+  getNotificationChannelSummary,
   mergeMatrixChannelConfig,
   ChannelLimitError,
   MatrixConfigPatchError,
@@ -18,8 +19,14 @@ import {
 import './db/sessions.js'
 import { sendTest } from './notifications/index.js'
 import { NOTIFY_EVENT_KINDS, type NotifyEventKind } from './notifications/types.js'
+import { reportSettingChanges } from './setting-change-hooks.js'
 
 const router = Router()
+
+// How a channel reads in the settings change record: never its address.
+function describeChannel(c: { kind: string; label: string; enabled: boolean }): string {
+  return `${c.kind}: ${c.label}${c.enabled ? '' : ' (disabled)'}`
+}
 
 const VALID_KINDS = new Set<NotificationChannelKind>(['slack', 'discord', 'zulip', 'matrix'])
 
@@ -131,6 +138,7 @@ router.post('/channels', async (req: Request, res: Response) => {
 
   try {
     const channel = await addNotificationChannel(instanceId, kind as NotificationChannelKind, label.trim(), webhook_url, config, eventKinds)
+    reportSettingChanges(req.session!, [{ setting: 'notification_channel', from: null, to: describeChannel(channel) }])
     res.json({ channel })
   } catch (err) {
     if (err instanceof ChannelLimitError) { res.status(400).json({ error: err.message }); return }
@@ -145,6 +153,15 @@ router.patch('/channels/:id', async (req: Request, res: Response) => {
 
   const body = req.body as Record<string, unknown>
   const patch: { label?: string; webhook_url?: string; enabled?: boolean; events?: NotifyEventKind[] } = {}
+  const before = await getNotificationChannelSummary(id, instanceId)
+  // Where alerts go changed, even if the label didn't.
+  const reportEdit = (after: { kind: string; label: string; enabled: boolean }) => {
+    if (!before) return
+    const moved = 'webhook_url' in body || 'room' in body || 'token' in body
+    reportSettingChanges(req.session!, [{
+      setting: 'notification_channel', from: describeChannel(before), to: describeChannel(after) + (moved ? ' (destination changed)' : ''),
+    }])
+  }
 
   if ('events' in body) {
     const parsed = parseEventsField(body.events)
@@ -192,11 +209,13 @@ router.patch('/channels/:id', async (req: Request, res: Response) => {
       res.status(500).json({ error: 'Failed to read channel data' }); return
     }
     if (!channel) { res.status(404).json({ error: 'Channel not found' }); return }
+    reportEdit(channel)
     res.json({ channel }); return
   }
 
   const channel = await updateNotificationChannel(id, instanceId, patch)
   if (!channel) { res.status(404).json({ error: 'Channel not found' }); return }
+  reportEdit(channel)
   res.json({ channel })
 })
 
@@ -204,8 +223,10 @@ router.delete('/channels/:id', async (req: Request, res: Response) => {
   const id = validId(req.params.id)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const instanceId = req.session!.instance.id
+  const channel = await getNotificationChannelSummary(id, instanceId)
   const ok = await deleteNotificationChannel(id, instanceId)
   if (!ok) { res.status(404).json({ error: 'Channel not found' }); return }
+  if (channel) reportSettingChanges(req.session!, [{ setting: 'notification_channel', from: describeChannel(channel), to: null }])
   res.json({ ok: true })
 })
 

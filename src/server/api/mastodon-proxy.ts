@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express'
 import type { ActiveSession } from '../db/index.js'
 import { recordScannerAction } from '../db/index.js'
+import { isCleared } from '../scanner-reversals.js'
+import { getScannerScoringHook } from '../scanner-hooks.js'
 import { assertAllowedMastodonMutation, ForbiddenMastodonActionError } from '../mastodon-guards.js'
 import { tokenHasScope } from '../../shared/scope.js'
 import { instanceFetch } from '../ssrf.js'
@@ -359,6 +361,18 @@ router.post(
   })
 )
 
+// Lets the scoring hook retract what it stored when the account was actioned,
+// once the account Mastodon returned is clear (see scanner-reversals.ts): an
+// account still suspended or silenced by anyone stays known bad. The hook
+// holds nothing for an account the scanner never actioned.
+async function notifyReversed(session: ActiveSession, accountId: string, account: unknown): Promise<void> {
+  const state = (account ?? {}) as { suspended?: boolean; silenced?: boolean; disabled?: boolean }
+  if (!isCleared({ suspended: state.suspended === true, silenced: state.silenced === true, disabled: state.disabled === true })) return
+  await getScannerScoringHook()?.recordReversed?.({
+    instanceId: session.instance.id, instanceUrl: session.instance.instance_url, accountIds: [accountId],
+  })
+}
+
 router.post(
   '/admin/accounts/:id/unsuspend',
   handle(async (req) => {
@@ -375,6 +389,7 @@ router.post(
       score: null,
       actorUsername: session.token.username,
     })
+    await notifyReversed(session, accountId, result)
     return result
   })
 )
@@ -395,6 +410,7 @@ router.post(
       score: null,
       actorUsername: session.token.username,
     })
+    await notifyReversed(session, accountId, result)
     return result
   })
 )

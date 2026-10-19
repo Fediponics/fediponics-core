@@ -74,7 +74,7 @@ function FlagChip({ label, active }: { label: string; active: boolean }) {
 export function IpReputationPanel({ reputation, compact, ip, ips, fetchAccountIps }: {
   reputation: IpReputationResult | null
   compact?: boolean
-  // The scored/current IP, when the caller already has it (live scan, feedback, account detail).
+  // The scored/current IP, when the caller already has it (live scan, account detail).
   ip?: string | null
   // The account's IP history, when the caller already has it. May include `ip`.
   ips?: string[]
