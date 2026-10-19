@@ -527,7 +527,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
               onClick={toggleEnabled}
               disabled={saving || form.ephemeralTokenMode}
               title={form.ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
-              className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                 config?.enabled ? 'bg-green-500' : 'bg-gray-200'
               }`}
             >
