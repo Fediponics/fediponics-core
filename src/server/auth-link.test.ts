@@ -65,7 +65,8 @@ describe('OAuth state is bound to the browser that started the flow', () => {
     const state = env.db.createPendingOauthState(instanceId, 'read admin:read')
 
     const forged = await request(env.app).get(`/auth/callback?code=fake&state=${state}`)
-    expect(forged.status).toBe(400)
+    expect(forged.status).toBe(302)
+    expect(forged.headers.location).toMatch(/\/signin\?error=oauth_state_invalid$/)
     expect(instanceFetchSpy).not.toHaveBeenCalled()
 
     // The legitimate browser can still finish its own flow.
@@ -89,7 +90,8 @@ describe('OAuth state is bound to the browser that started the flow', () => {
   it.each(['cross-site', 'same-site'])('refuses /auth/elevate started from another site (Sec-Fetch-Site: %s)', async (site) => {
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app).get('/auth/elevate?return_to=/x').set('Cookie', cookie).set('Sec-Fetch-Site', site)
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/signin\?error=elevate_cross_site$/)
     expect(env.rawDb.prepare('SELECT 1 FROM pending_oauth_states WHERE instance_id = ?').get(instanceId)).toBeUndefined()
   })
 
@@ -98,6 +100,45 @@ describe('OAuth state is bound to the browser that started the flow', () => {
     const res = await request(env.app).get('/auth/elevate?return_to=/x').set('Cookie', cookie).set('Sec-Fetch-Site', site)
     expect(res.status).toBe(302)
     expect(res.headers.location).toContain('/oauth/authorize?')
+  })
+})
+
+describe('OAuth failures return to the app instead of a text page', () => {
+  let env: Env
+  beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })
+
+  it('sends a sign-in cancelled on Mastodon back to /signin', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read')
+    const res = await request(env.app)
+      .get(`/auth/callback?error=access_denied&state=${state}`)
+      .set('Cookie', `oauth_state_${state}=1`)
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/signin\?error=oauth_cancelled$/)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('sends a cancelled elevation back to the page it started from', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    const state = env.db.createPendingOauthState(instanceId, FULL_SCOPES, '/a.social/bot_scanner?tab=x#top')
+    const res = await request(env.app)
+      .get(`/auth/callback?error=access_denied&state=${state}`)
+      .set('Cookie', `oauth_state_${state}=1`)
+    expect(res.headers.location).toMatch(/\/a\.social\/bot_scanner\?tab=x&auth_error=oauth_cancelled#top$/)
+  })
+
+  it('sends a failed token exchange back with oauth_failed', async () => {
+    const instanceId = insertInstance(env, 'https://a.social')
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read')
+    instanceFetchSpy.mockImplementation(async () => new Response('nope', { status: 400 }))
+    const res = await callback(env, state)
+    expect(res.headers.location).toMatch(/\/signin\?error=oauth_failed$/)
+  })
+
+  it('sends /auth/elevate without a session to /signin', async () => {
+    const res = await request(env.app).get('/auth/elevate?return_to=/x')
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/signin\?error=session_expired$/)
   })
 })
 
@@ -309,7 +350,8 @@ describe('a never-before-seen instance linked by an existing user', () => {
     const user = await env.seedSession({ instanceUrl: 'https://home.social' })
     const mockId = insertInstance(env, 'http://mock.test')
     scriptMastodon('alice')
-    expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(500)
+    const res = await callback(env, await link(user.cookie), [user.cookie])
+    expect(res.headers.location).toMatch(/\/signin\?error=oauth_failed$/)
     expect(tokenFor(env, mockId, 'alice')).toBeUndefined()
     expect(activatedAt(mockId)).toBeNull()
   })

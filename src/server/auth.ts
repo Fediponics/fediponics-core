@@ -92,6 +92,18 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     return true
   }
   
+  // Failures of browser navigations go back to the app with an error code:
+  // a bare text page is a dead end in the installed app, which has no URL bar.
+  function signInError(code: string): string {
+    return `${FRONTEND_URL}/signin?error=${code}`
+  }
+  // `returnTo` must already have passed isSafeReturnTo.
+  function returnWithError(returnTo: string, code: string): string {
+    const url = new URL(returnTo, FRONTEND_URL)
+    url.searchParams.set('auth_error', code)
+    return `${FRONTEND_URL}${url.pathname}${url.search}${url.hash}`
+  }
+
   // Compare scope strings as sets so reordering or whitespace doesn't trigger an
   // unnecessary re-registration of the OAuth app. Returns false when `a` is null
   // (post-migration state) so existing instances re-register once on next login.
@@ -125,7 +137,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     return url
   }
   
-  // Used by /auth/elevate, /auth/downgrade, /auth/credentials/* and other
+  // Used by /auth/downgrade, /auth/credentials/* and other
   // session-gated routes. Declared above its callers so readers scanning
   // top-down don't hit a forward reference.
   async function requireSession(req: Request, res: Response) {
@@ -342,11 +354,12 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   router.get('/elevate', async (req: Request, res: Response) => {
     const site = req.headers['sec-fetch-site']
     if (site !== undefined && site !== 'same-origin' && site !== 'none') {
-      res.status(403).send('Grant write access from within the app.')
+      res.redirect(signInError('elevate_cross_site'))
       return
     }
-    const session = await requireSession(req, res)
-    if (!session) return
+    const sessionId = getSessionIdFromRequest(req)
+    const session = sessionId ? await getSessionById(sessionId) : null
+    if (!session) { res.redirect(signInError('session_expired')); return }
 
     const rawReturn = typeof req.query.return_to === 'string' ? req.query.return_to : null
     const returnTo = isSafeReturnTo(rawReturn) ? rawReturn : '/'
@@ -357,7 +370,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       console.error('[auth] elevate re-registration failed:', err)
       clientId = null
     }
-    if (!clientId) { res.status(502).send(`Could not reach ${session.instance.instance_url} to grant write access. Please try again.`); return }
+    if (!clientId) { res.redirect(returnWithError(returnTo, 'instance_unreachable')); return }
     res.redirect(startElevation(req, res, { ...session.instance, client_id: clientId }, returnTo))
   })
   
@@ -387,34 +400,35 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   // GET /auth/callback?code=...&state=...
   router.get('/callback', async (req: Request, res: Response) => {
     try {
-    const { code, state } = req.query as { code?: string; state?: string }
-  
-    if (!code || !state) {
-      res.status(400).send('Missing code or state')
-      return
-    }
-  
+    const { code, state, error: oauthError } = req.query as { code?: string; state?: string; error?: string }
+
     // The state must have been issued to THIS browser (see
     // setOauthStateCookie). Checked before consuming, so a forged link
-    // can't burn a legitimate user's in-flight state either.
-    if (getCookie(req, oauthStateCookieName(state)) == null) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
+    // can't burn a legitimate user's in-flight state either. A missing
+    // cookie is also what a flow that finished in another browser looks like.
+    if (!state || getCookie(req, oauthStateCookieName(state)) == null) {
+      res.redirect(signInError('oauth_state_invalid'))
       return
     }
     clearOauthStateCookie(res, state)
     const pending = consumePendingOauthState(state)
     if (!pending) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
+      res.redirect(signInError('oauth_state_invalid'))
+      return
+    }
+    // An elevation's failure returns to the page it started from.
+    const failTo = (failCode: string) => isSafeReturnTo(pending.return_to)
+      ? returnWithError(pending.return_to, failCode)
+      : signInError(failCode)
+    // Mastodon sends error=access_denied, and no code, when the user taps Deny.
+    if (!code) {
+      res.redirect(failTo(oauthError === 'access_denied' ? 'oauth_cancelled' : 'oauth_failed'))
       return
     }
     const instanceRow = db.prepare('SELECT instance_url FROM instances WHERE id = ?').get(pending.instance_id) as { instance_url: string } | undefined
-    if (!instanceRow) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
-      return
-    }
-    const instance = getInstanceByUrl(instanceRow.instance_url)
+    const instance = instanceRow ? getInstanceByUrl(instanceRow.instance_url) : undefined
     if (!instance) {
-      res.status(400).send('Invalid OAuth state — possible CSRF attack')
+      res.redirect(failTo('oauth_failed'))
       return
     }
   
@@ -437,7 +451,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!tokenRes.ok) {
       const errBody = await tokenRes.text().catch(() => '(unreadable)')
       console.error('Token exchange failed', tokenRes.status, errBody, 'redirect_uri:', REDIRECT_URI)
-      res.status(502).send('Failed to exchange code for token')
+      res.redirect(failTo('oauth_failed'))
       return
     }
   
@@ -453,7 +467,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
     })
     if (!verifyRes.ok) {
-      res.status(502).send('Failed to verify account credentials with Mastodon')
+      res.redirect(failTo('oauth_failed'))
       return
     }
   
@@ -656,7 +670,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     } catch (err) {
       console.error('[auth] callback error:', err)
       Sentry.captureException(err)
-      if (!res.headersSent) res.status(500).send('Internal server error')
+      if (!res.headersSent) res.redirect(signInError('oauth_failed'))
     }
   })
   
