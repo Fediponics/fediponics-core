@@ -5,7 +5,7 @@ const VERIFY_TIMEOUT_MS = 10_000
 // 401 revoked token, 403 disabled/unapproved login, 422 no user (Api::BaseController#require_user!).
 const DEFINITIVE_REJECTIONS = new Set([401, 403, 422])
 
-export interface VerifiedAccount { role?: { name?: string; permissions?: unknown } | null }
+export interface VerifiedAccount { username?: string; role?: { name?: string; permissions?: unknown } | null }
 
 // 'rejected': Mastodon refuses this token or its user. 'unknown': it couldn't
 // be reached or answered with an error, which isn't evidence either way.
