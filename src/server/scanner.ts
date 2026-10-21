@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
-import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken } from './scanner-mastodon.js'
+import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
 import { buildInviteRequestBatch } from './scanner-scoring-account.js'
@@ -459,6 +459,9 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     } else if (err instanceof Error && err.name === 'TimeoutError') {
       errorMsg = `${err.message}. Will retry on next run.`
       console.warn(`[scanner:${instanceId}] ${err.message}`)
+    } else if (isInstanceUnavailableError(err)) {
+      errorMsg = `${(err as Error).message} (instance unavailable). Will retry on next run.`
+      console.warn(`[scanner:${instanceId}] ${(err as Error).message}`)
     } else {
       errorMsg = err instanceof Error ? err.message : 'Unknown error'
       console.error(`[scanner:${instanceId}] Scan error:`, err)

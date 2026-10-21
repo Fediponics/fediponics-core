@@ -106,6 +106,11 @@ export function isServerError(err: unknown): boolean {
   return err instanceof MastodonHttpError && err.status >= 500
 }
 
+// 502/503/504: the instance (or its proxy) is down or overloaded — not our bug.
+export function isInstanceUnavailableError(err: unknown): boolean {
+  return err instanceof MastodonHttpError && [502, 503, 504].includes(err.status)
+}
+
 // Best-effort rate-limit capture from an arbitrary fetch Response. Tolerant of
 // mocked responses that omit a real Headers object — verifyToken's tests pass
 // stripped objects with no `headers` property.
