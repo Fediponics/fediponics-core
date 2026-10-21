@@ -54,10 +54,8 @@ function scopeList(scope: string): string[] {
   return scope.split(/\s+/).filter(Boolean)
 }
 
-// The stored token, if it grants everything `newScope` does and more and
-// still works as `username`; else null. Null too when Mastodon can't answer
-// for it ('unknown'): the new token has just worked, and a downgrade is
-// recoverable through re-consent where a dead token is not.
+// The stored token if it grants more than `newScope` and verifies as `username`.
+// Null when unverifiable: the new token just worked, and re-consent can restore scope.
 async function strongerStoredToken(
   instanceUrl: string, username: string, stored: { access_token: string; scope: string | null } | undefined, newScope: string,
 ): Promise<string | null> {
@@ -607,10 +605,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // From the bitmask; role names are free text.
     const isInstanceAdmin = hasAdministratorPermission(perms)
 
-    // A plain sign-in (e.g. from another device) gets READ_SCOPES. Keep a
-    // stored token that grants more, so the scanner and other sessions
-    // don't lose write access; the new token is then revoked as unneeded.
-    // Not in ephemeral mode, which deliberately avoids widening a session.
+    // A plain sign-in gets READ_SCOPES: keep a stronger stored token so the scanner
+    // keeps write access, and revoke the new one. Not in ephemeral mode.
     const intent = getScannerUserIntent(instance.id)
     const keptToken = pending.return_to == null && !intent.ephemeral_token_mode
       ? await strongerStoredToken(instance.instance_url, username, existingTokenEarly, tokenData.scope)
