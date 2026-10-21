@@ -106,6 +106,11 @@ describe('DashboardSidebar — appeals link', () => {
     renderSidebar()
     expect(screen.getByText(/Appeals/)).toHaveAttribute('href', 'https://mastodon.example/admin/disputes/appeals')
   })
+
+  it('hides it while the subscription is inactive', () => {
+    renderSidebar({ auth: auth({ subscription_active: false }), instanceTabs: [] })
+    expect(screen.queryByText(/Appeals/)).not.toBeInTheDocument()
+  })
 })
 
 describe('DashboardSidebar — admin flyout', () => {

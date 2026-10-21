@@ -162,15 +162,18 @@ export default function DashboardSidebar({
               ))}
           </div>
         ))}
-        <a
-          href={`${auth.instance_url}/admin/disputes/appeals`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all text-left bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow"
-        >
-          <span>⚖️</span>
-          Appeals ↗
-        </a>
+        {/* Hidden with the instance tabs while the subscription is inactive. */}
+        {auth.subscription_active !== false && (
+          <a
+            href={`${auth.instance_url}/admin/disputes/appeals`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all text-left bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow"
+          >
+            <span>⚖️</span>
+            Appeals ↗
+          </a>
+        )}
 
         {showAdmin && (
           <div className="mt-3 pt-3 border-t border-gray-100">
