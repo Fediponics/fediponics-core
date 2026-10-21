@@ -738,6 +738,18 @@ describe('GET /auth/callback — keeps a stronger stored token', () => {
     expect(storedToken(rawDb, tokenId).token).toBe('new-token')
   })
 
+  it('does not keep the stored token when the sign-in is an elevation', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon('scanner-bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, '/settings')
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    // An elevation's own token is what the user just consented to.
+    expect(storedToken(rawDb, tokenId).token).toBe('new-token')
+    expect(revoked).toEqual([])
+  })
+
   it('does not keep the stored token in ephemeral mode', async () => {
     const { instanceId, tokenId, rawDb } = await seed()
     env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
