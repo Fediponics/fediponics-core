@@ -124,6 +124,13 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
   if (isScannerGloballyDisabled()) return empty
 
+  // Before the lock: broadcastState creates a config row, which a deleted instance can't have.
+  const instance = getInstanceById(instanceId)
+  if (!instance) {
+    state.lastRunError = 'Instance not found'
+    return { ...empty, error: state.lastRunError }
+  }
+
   // Claim the lock synchronously (before any await) so concurrent callers can't both pass the check.
   if (dryRun) {
     if (state.isDryRunning) return empty
@@ -142,12 +149,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       // Window has reset — clear it so the state payload stops broadcasting a
       // stale timestamp.
       state.rateLimitedUntil = null
-    }
-
-    const instance = getInstanceById(instanceId)
-    if (!instance) {
-      state.lastRunError = 'Instance not found'
-      return { ...empty, error: state.lastRunError }
     }
 
     let access_token: string

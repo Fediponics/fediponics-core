@@ -360,7 +360,8 @@ router.post('/posts/:id/media', handleImageUpload, (req: Request, res: Response)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const instanceId = req.session!.instance.id
 
-  const body = req.body as Record<string, unknown>
+  // Undefined when the request has no body at all.
+  const body = (req.body ?? {}) as Record<string, unknown>
   // Distinguish "no alt_text field" from "explicitly sent empty" — the
   // latter clears an existing description on a no-file request.
   const altTextProvided = 'alt_text' in body
