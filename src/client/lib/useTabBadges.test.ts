@@ -76,6 +76,22 @@ describe('useTabBadges', () => {
     await waitFor(() => expect(result.current).toEqual({ review_log: '1', reports: '10+' }))
   })
 
+  it('recounts for the new instance on a switch, never showing the old one\'s count', async () => {
+    const { result, rerender } = renderHook(({ instanceUrl }) => useTabBadges({ enabled: true, reportsEnabled: true, instanceUrl }), {
+      initialProps: { instanceUrl: 'https://a.social' },
+    })
+    await waitFor(() => expect(result.current).toEqual({ review_log: '3', reports: '10+' }))
+    const before = fetchMock.mock.calls.length
+    // The new instance's reports count fails: it must not inherit a's.
+    fetchMock.mockImplementation((url: string) =>
+      url.startsWith('/api/admin/reports') ? json({ error: 'rate limited' }, 429) : json({ count: 1 }))
+
+    rerender({ instanceUrl: 'https://b.social' })
+
+    await waitFor(() => expect(result.current).toEqual({ review_log: '1' }))
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(before)
+  })
+
   it('refetches when refreshTabBadges() is called', async () => {
     render()
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))

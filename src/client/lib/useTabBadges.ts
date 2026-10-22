@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from './api.ts'
 
 // Reports have no total in Mastodon's API, so fetch one past the cap and show "10+".
@@ -35,13 +35,16 @@ export function refreshTabBadges(): void {
 
 // Sidebar counts for Review Log signups awaiting approval and open Reports,
 // keyed by tab id. Refreshed on refreshTabBadges(), when the page becomes
-// visible, and every BADGE_POLL_MS. A failed fetch keeps the last known count.
-export function useTabBadges({ enabled, reportsEnabled }: {
+// visible, and every BADGE_POLL_MS. A failed fetch keeps the last known count,
+// but never across a switch to another instance.
+export function useTabBadges({ enabled, reportsEnabled, instanceUrl = null }: {
   enabled: boolean
   reportsEnabled: boolean
+  instanceUrl?: string | null
 }): Record<string, string> {
   const [badges, setBadges] = useState<Record<string, string>>({})
   const [nonce, setNonce] = useState(0)
+  const countedFor = useRef(instanceUrl)
 
   useEffect(() => {
     if (!enabled) return
@@ -59,6 +62,10 @@ export function useTabBadges({ enabled, reportsEnabled }: {
 
   useEffect(() => {
     if (!enabled) { setBadges({}); return }
+    if (countedFor.current !== instanceUrl) {
+      countedFor.current = instanceUrl
+      setBadges({})
+    }
     let cancelled = false
     const settle = (p: Promise<number | null>) => p.catch((err) => {
       console.warn('useTabBadges: count fetch failed', err)
@@ -79,7 +86,7 @@ export function useTabBadges({ enabled, reportsEnabled }: {
       })
     })
     return () => { cancelled = true }
-  }, [enabled, reportsEnabled, nonce])
+  }, [enabled, reportsEnabled, nonce, instanceUrl])
 
   return badges
 }
