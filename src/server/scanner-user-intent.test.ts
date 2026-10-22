@@ -649,13 +649,14 @@ describe('GET /auth/callback — keeps a stronger stored token', () => {
 
   // storedTokenUser: who Mastodon says the stored token belongs to, null for a
   // revoked token, or { down: true } when it can't answer for it.
-  function scriptMastodon(storedTokenUser: string | null | { down: true }) {
+  // newToken: what the code exchange returns.
+  function scriptMastodon(storedTokenUser: string | null | { down: true }, newToken = 'new-token') {
     const revoked: string[] = []
     instanceFetchSpy.mockImplementation(async (...args: unknown[]) => {
       const url = String(args[0])
       const init = (args[1] ?? {}) as RequestInit
       if (url.endsWith('/oauth/token')) {
-        return new Response(JSON.stringify({ access_token: 'new-token', token_type: 'Bearer', scope: NEW_SCOPE }), { status: 200 })
+        return new Response(JSON.stringify({ access_token: newToken, token_type: 'Bearer', scope: NEW_SCOPE }), { status: 200 })
       }
       if (url.endsWith('/oauth/revoke')) {
         revoked.push(new URLSearchParams(init.body as string).get('token') ?? '')
@@ -726,6 +727,40 @@ describe('GET /auth/callback — keeps a stronger stored token', () => {
     expect(revoked).toEqual([])
     // Re-consent recovers the write access.
     expect(res.headers.location).toMatch(/\/oauth\/authorize/)
+  })
+
+  it('matches the stored token\'s account regardless of username case', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon('Scanner-Bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'access-token-value', scope: STORED_SCOPE })
+    expect(revoked).toEqual(['new-token'])
+  })
+
+  it('revokes nothing when Mastodon hands back the stored token itself', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon('scanner-bot', 'access-token-value')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'access-token-value', scope: STORED_SCOPE })
+    expect(revoked).toEqual([])
+  })
+
+  it('replaces a stored token with no recorded scope, since it can\'t be shown to grant more', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    rawDb.prepare('UPDATE tokens SET scope = NULL WHERE id = ?').run(tokenId)
+    const revoked = scriptMastodon('scanner-bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'new-token', scope: NEW_SCOPE })
+    expect(revoked).toEqual([])
   })
 
   it('replaces a stored token that belongs to a different account', async () => {

@@ -158,6 +158,32 @@ describe('ReportsTab — filters', () => {
     await userEvent.selectOptions(screen.getAllByRole('combobox')[0], 'remote')
     expect(screen.queryByText(/Reported by @local-reporter/)).not.toBeInTheDocument()
     expect(screen.getByText(/Reported by @remote-reporter/)).toBeInTheDocument()
+
+    await userEvent.selectOptions(screen.getAllByRole('combobox')[0], 'local')
+    expect(screen.getByText(/Reported by @local-reporter/)).toBeInTheDocument()
+    expect(screen.queryByText(/Reported by @remote-reporter/)).not.toBeInTheDocument()
+  })
+
+  it('filters reports client-side by where the reported account lives', async () => {
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/admin/reports?limit=20': () => jsonResponse({
+        data: [
+          report({ id: '1', target_account: { id: 't1', username: 'here', domain: null, account: { display_name: 'Local Target', avatar: '' } } }),
+          report({ id: '2', target_account: { id: 't2', username: 'there', domain: 'remote.example', account: { display_name: 'Remote Target', avatar: '' } } }),
+        ],
+        nextMaxId: null,
+      }),
+    }))
+    renderTab()
+    await screen.findByText('Local Target')
+
+    await userEvent.selectOptions(screen.getAllByRole('combobox')[1], 'remote')
+    expect(screen.queryByText('Local Target')).not.toBeInTheDocument()
+    expect(screen.getByText('Remote Target')).toBeInTheDocument()
+
+    await userEvent.selectOptions(screen.getAllByRole('combobox')[1], 'local')
+    expect(screen.getByText('Local Target')).toBeInTheDocument()
+    expect(screen.queryByText('Remote Target')).not.toBeInTheDocument()
   })
 })
 
@@ -221,6 +247,38 @@ describe('ReportsTab — resolve / reopen', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Resolve' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/reports/1/resolve', expect.objectContaining({ method: 'POST' })))
     await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledTimes(1))
+  })
+
+  it('tells the moderator when resolving fails, and leaves the report open', async () => {
+    const alert = vi.fn()
+    vi.stubGlobal('alert', alert)
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/admin/reports?limit=20': () => jsonResponse({ data: [report()], nextMaxId: null }),
+      'POST /api/admin/reports/1/resolve': () => ({ ok: false, status: 500, json: async () => ({ error: 'Mastodon is down' }), text: async () => JSON.stringify({ error: 'Mastodon is down' }), clone() { return this } }),
+    }))
+    renderTab()
+    await screen.findByText('Target User')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => expect(alert).toHaveBeenCalledWith('Mastodon is down'))
+    expect(screen.getByRole('button', { name: 'Resolve' })).toBeEnabled()
+    expect(screen.queryByText('Resolved')).not.toBeInTheDocument()
+  })
+
+  it('explains a Mastodon 403 as a missing admin role', async () => {
+    const alert = vi.fn()
+    vi.stubGlobal('alert', alert)
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/admin/reports?limit=20': () => jsonResponse({ data: [report()], nextMaxId: null }),
+      'POST /api/admin/reports/1/resolve': () => ({ ok: false, status: 502, json: async () => ({}), text: async () => JSON.stringify({ error: 'Mastodon returned 403' }), clone() { return this } }),
+    }))
+    renderTab()
+    await screen.findByText('Target User')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+
+    await waitFor(() => expect(alert).toHaveBeenCalledWith(expect.stringMatching(/requires Admin role/)))
   })
 
   it('reopens a resolved report', async () => {

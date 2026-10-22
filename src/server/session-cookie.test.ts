@@ -20,6 +20,52 @@ async function loadApp() {
 
 const setCookies = (res: { headers: Record<string, unknown> }) => [res.headers['set-cookie'] ?? []].flat() as string[]
 
+describe('OAuth state cookie', () => {
+  const fakeRes = () => {
+    const headers: string[] = []
+    return { headers, append: (_name: string, value: string) => { headers.push(value) } }
+  }
+  const set = async (secure: boolean) => {
+    const { setOauthStateCookie } = await import('./session-cookie.js')
+    const res = fakeRes()
+    setOauthStateCookie({ secure } as never, res as never, 'abc')
+    return res.headers[0]
+  }
+
+  it('binds the flow to the browser: HttpOnly, Lax, and only sent to the callback', async () => {
+    expect(await set(true)).toMatch(/^oauth_state_abc=1; HttpOnly; SameSite=Lax; Path=\/auth\/callback; Max-Age=\d+; Secure$/)
+  })
+
+  it('is Secure in production even when the proxy does not say the request was HTTPS', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    try {
+      expect(await set(false)).toMatch(/; Secure$/)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('leaves Secure off for plain-HTTP development, where the browser would drop it', async () => {
+    vi.stubEnv('NODE_ENV', 'development')
+    try {
+      expect(await set(false)).not.toMatch(/Secure/)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
+describe('getCookie', () => {
+  it('skips malformed pairs and treats an empty value as absent', async () => {
+    const { getCookie } = await import('./session-cookie.js')
+    const req = (cookie: string) => ({ headers: { cookie } }) as never
+    expect(getCookie(req('junk; session=abc'), 'session')).toBe('abc')
+    expect(getCookie(req('session='), 'session')).toBeNull()
+    expect(getCookie(req('other=1'), 'session')).toBeNull()
+    expect(getCookie({ headers: {} } as never, 'session')).toBeNull()
+  })
+})
+
 describe('__Host-session cookie', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })

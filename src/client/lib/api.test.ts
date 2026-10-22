@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { apiFetch, onRateLimitUpdate } from './api.js'
+import {
+  apiFetch, onRateLimitUpdate, registerForbiddenHandler, wasElevationHandled, parseApiError, friendlyApiError,
+  ELEVATION_REQUIRED, MASTODON_403,
+} from './api.js'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -113,5 +116,91 @@ describe('apiFetch', () => {
     const result = await apiFetch('/api/test')
 
     expect(result).toBe(fakeResponse)
+  })
+})
+
+describe('apiFetch — refused requests (403)', () => {
+  function stubWindow(confirmAnswer: boolean) {
+    const win = {
+      confirm: vi.fn(() => confirmAnswer),
+      location: { pathname: '/scanner', search: '?tab=1', hash: '#x', href: '' },
+    }
+    vi.stubGlobal('window', win)
+    return win
+  }
+  const refuse = (body: object) => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status: 403 })))
+
+  it('offers to grant write access and sends the user to Mastodon, back to where they were', async () => {
+    const win = stubWindow(true)
+    refuse({ error: ELEVATION_REQUIRED, detail: 'Suspending needs admin:write.' })
+
+    const res = await apiFetch('/api/x', { method: 'POST' })
+
+    expect(win.confirm).toHaveBeenCalledWith(expect.stringContaining('Suspending needs admin:write.'))
+    expect(win.location.href).toBe(`/auth/elevate?return_to=${encodeURIComponent('/scanner?tab=1#x')}`)
+    expect(wasElevationHandled(res)).toBe(true)
+    // The caller still gets an unread body.
+    expect(await res.json()).toMatchObject({ error: ELEVATION_REQUIRED })
+  })
+
+  it('stays put when the user declines', async () => {
+    const win = stubWindow(false)
+    refuse({ error: ELEVATION_REQUIRED })
+    await apiFetch('/api/x', { method: 'POST' })
+    expect(win.location.href).toBe('')
+  })
+
+  it('never prompts for a silent request', async () => {
+    const win = stubWindow(true)
+    refuse({ error: ELEVATION_REQUIRED })
+    const res = await apiFetch('/api/x', { method: 'POST', silent: true })
+    expect(win.confirm).not.toHaveBeenCalled()
+    expect(wasElevationHandled(res)).toBe(false)
+  })
+
+  it('hands a refusal with a registered code to its handler, with the server\'s message', async () => {
+    stubWindow(true)
+    const handler = vi.fn()
+    registerForbiddenHandler('test_gate', handler)
+    refuse({ error: 'Confirm your authority first.', code: 'test_gate' })
+
+    const res = await apiFetch('/api/x')
+
+    expect(handler).toHaveBeenCalledWith('Confirm your authority first.')
+    expect(wasElevationHandled(res)).toBe(true)
+  })
+
+  it('leaves an unrecognised or unreadable 403 to the caller', async () => {
+    const win = stubWindow(true)
+    const handler = vi.fn()
+    registerForbiddenHandler('test_other', handler)
+    refuse({ error: 'Nope', code: 'unregistered' })
+    const res = await apiFetch('/api/x')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('not json', { status: 403 })))
+    const res2 = await apiFetch('/api/x')
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(win.confirm).not.toHaveBeenCalled()
+    expect(wasElevationHandled(res)).toBe(false)
+    expect(wasElevationHandled(res2)).toBe(false)
+  })
+})
+
+describe('parseApiError / friendlyApiError', () => {
+  it('uses the server\'s error, or the raw text when the body is not JSON', async () => {
+    expect(await parseApiError(new Response(JSON.stringify({ error: 'Bad tier' }), { status: 400 }))).toBe('Bad tier')
+    expect(await parseApiError(new Response('Gateway timeout', { status: 504 }))).toBe('Gateway timeout')
+  })
+
+  it('turns an elevation refusal into its explanation', async () => {
+    expect(await parseApiError(new Response(JSON.stringify({ error: ELEVATION_REQUIRED, detail: 'Needs admin:write.' })))).toBe('Needs admin:write.')
+    expect(await parseApiError(new Response(JSON.stringify({ error: ELEVATION_REQUIRED })))).toMatch(/needs write access/)
+  })
+
+  it('explains a Mastodon 403 as a missing admin role', async () => {
+    const msg = await parseApiError(new Response(JSON.stringify({ error: 'Mastodon returned 403' })))
+    expect(msg).toBe(MASTODON_403)
+    expect(friendlyApiError(msg)).toMatch(/requires Admin role/)
+    expect(friendlyApiError('Something else')).toBe('Something else')
   })
 })
