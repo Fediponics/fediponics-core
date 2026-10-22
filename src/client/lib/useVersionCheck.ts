@@ -17,6 +17,25 @@ async function currentWaiting(): Promise<ServiceWorker | null> {
   return registration?.waiting ?? null
 }
 
+const UPDATE_POLL_MS = 60 * 60 * 1000
+const MIN_VISIBLE_CHECK_GAP_MS = 5 * 60 * 1000
+
+// Browsers only re-check sw.js on real navigations (or ~daily), and in-app
+// route changes don't count, so a long-lived tab would never see a new build.
+function pollForUpdates(registration: ServiceWorkerRegistration): void {
+  let lastCheck = Date.now()
+  const check = () => {
+    if (!navigator.onLine) return
+    lastCheck = Date.now()
+    // Rejects when offline or when sw.js fails to fetch; the next tick retries.
+    registration.update().catch(() => {})
+  }
+  setInterval(check, UPDATE_POLL_MS)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastCheck > MIN_VISIBLE_CHECK_GAP_MS) check()
+  })
+}
+
 // Service worker's precache manifest is keyed by content hash, so a new SW
 // is only detected when a frontend-affecting file actually changed - unlike
 // polling a server-restart signal, which fires on every deploy including
@@ -28,6 +47,9 @@ export function useVersionCheck(): { updateAvailable: boolean; applyUpdate: () =
   const accepted = useRef(false)
 
   const { updateServiceWorker } = useRegisterSW({
+    onRegisteredSW(_swUrl, registration) {
+      if (registration) pollForUpdates(registration)
+    },
     onNeedRefresh() {
       void Promise.all([waitingAtLoad, currentWaiting()]).then(([atLoad, waiting]) => {
         // Navigations are NetworkFirst (see vite.config.ts), so a page that
