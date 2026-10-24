@@ -49,8 +49,8 @@ export function EmailDomainSection(p: Props) {
             {p.emailSignals.stopForumSpam.enabled && (
               <div className="pl-[46px] pr-3 py-2 border-t border-gray-100 space-y-2">
                 <p className="text-xs text-gray-500">
-                  By turning this on you direct Fediponics to make these lookups on your behalf,
-                  and you are responsible for confirming this is lawful for your instance.
+                  Fediponics makes these lookups on your instructions. Mention them in your
+                  privacy notice, alongside any other spam checks you use.
                 </p>
                 <div className="flex items-start gap-2.5">
                   <Toggle
