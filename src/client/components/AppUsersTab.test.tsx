@@ -141,7 +141,7 @@ describe('AppUsersTab — session actions', () => {
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/app/blocked' && (init as RequestInit | undefined)?.method === 'POST')
       expect(call).toBeDefined()
-      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ username: 'alice', display_name: 'Alice' })
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ token_id: '1' })
     })
   })
 

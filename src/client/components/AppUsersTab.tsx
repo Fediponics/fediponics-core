@@ -115,7 +115,7 @@ export default function AppUsersTab({ myAppRole, children }: { myAppRole: 'owner
       const res = await apiFetch('/api/app/blocked', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: s.username, display_name: s.display_name }),
+        body: JSON.stringify({ token_id: s.token_id }),
       })
       if (!res.ok) throw new Error(await res.text())
       await fetchAll()
