@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/node'
 import db from './db/client.js'
 import { INSTANCE_FEATURE_TABLES } from './db/instance-tables.js'
+import { stopScanner } from './scanner.js'
 
 export interface InstanceDeletionHooks {
   // Must stay synchronous: called from inside a db.transaction() callback
@@ -36,6 +37,9 @@ export function createInstanceDeleter(hooks: InstanceDeletionHooks) {
     hooks.onDeleteInstance?.(instance_id)
     db.prepare('DELETE FROM pending_oauth_states WHERE instance_id = ?').run(instance_id)
     db.prepare('DELETE FROM instances WHERE id = ?').run(instance_id)
+    // Last, so it runs only once every delete above has succeeded. A live
+    // interval timer would otherwise keep firing for the deleted instance.
+    stopScanner(instance_id)
   })
 
   // Runs onInstanceDeleted once the deletion above has committed. Never
