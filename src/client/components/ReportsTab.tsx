@@ -5,151 +5,8 @@ import { refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
-
-interface MediaAttachment {
-  id: string
-  type: 'image' | 'video' | 'gifv' | 'audio' | 'unknown'
-  url: string
-  preview_url: string
-  description: string | null
-}
-
-function VideoMediaItem({ m }: { m: MediaAttachment }) {
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const [volume, setVolume] = useState(0)
-  const [isMuted, setIsMuted] = useState(true)
-  const [isPlaying, setIsPlaying] = useState(false)
-
-  useEffect(() => {
-    const video = videoRef.current
-    if (!video) return
-
-    video.muted = true
-    video.volume = 0
-
-    const handlePlay = () => setIsPlaying(true)
-    const handlePause = () => setIsPlaying(false)
-
-    video.addEventListener('play', handlePlay)
-    video.addEventListener('pause', handlePause)
-
-    return () => {
-      video.removeEventListener('play', handlePlay)
-      video.removeEventListener('pause', handlePause)
-    }
-  }, [])
-
-  const togglePlay = () => {
-    if (videoRef.current) {
-      if (videoRef.current.paused) {
-        videoRef.current.play()
-      } else {
-        videoRef.current.pause()
-      }
-    }
-  }
-
-  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const vol = parseFloat(e.target.value)
-    setVolume(vol)
-    if (videoRef.current) {
-      videoRef.current.volume = vol
-      if (vol > 0 && isMuted) {
-        videoRef.current.muted = false
-        setIsMuted(false)
-      }
-    }
-  }
-
-  const toggleMute = () => {
-    if (videoRef.current) {
-      const newMuted = !isMuted
-      videoRef.current.muted = newMuted
-      setIsMuted(newMuted)
-    }
-  }
-
-  return (
-    <div key={m.id} className="mt-2">
-      <video
-        ref={videoRef}
-        src={m.url}
-        className="max-w-96 max-h-40 rounded-lg border border-gray-200 bg-black"
-      />
-      <div className="flex items-center gap-3 mt-2 bg-gray-100 p-2 rounded-lg">
-        <button
-          onClick={togglePlay}
-          className="px-3 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
-        >
-          {isPlaying ? '⏸ Pause' : '▶ Play'}
-        </button>
-        <button
-          onClick={toggleMute}
-          className="px-2 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
-        >
-          {isMuted ? '🔇' : '🔊'}
-        </button>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.1"
-          value={volume}
-          onChange={handleVolumeChange}
-          className="flex-1 max-w-xs"
-        />
-      </div>
-    </div>
-  )
-}
-
-interface MediaAttachment {
-  id: string
-  type: 'image' | 'video' | 'gifv' | 'audio' | 'unknown'
-  url: string
-  preview_url: string
-  description: string | null
-}
-
-interface Status {
-  id: string
-  content: string
-  created_at: string
-  url: string
-  sensitive: boolean
-  spoiler_text: string
-  media_attachments: MediaAttachment[]
-}
-
-interface AdminReport {
-  id: string
-  action_taken: boolean
-  action_taken_at: string | null
-  category: string
-  comment: string
-  forwarded: boolean
-  created_at: string
-  status_ids?: string[] | null
-  statuses?: Status[] | null
-  rule_ids?: string[] | null
-  rules?: { id: string; text: string }[] | null
-  target_account: {
-    id: string
-    username: string
-    domain: string | null
-    strikes_count?: number
-    account: {
-      display_name: string
-      avatar: string
-    }
-  }
-  assigned_account: null | { username: string }
-  account: {
-    id: string
-    username: string
-    domain: string | null
-  }
-}
+import { CompactVideoMediaItem } from './reportDetail/MediaItems.tsx'
+import type { AdminReport, Status } from './reportDetail/types.ts'
 
 interface SearchTarget {
   id: string
@@ -517,7 +374,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
                                 />
                               </a>
                             ) : m.type === 'video' ? (
-                              <VideoMediaItem key={m.id} m={m} />
+                              <CompactVideoMediaItem key={m.id} m={m} />
                             ) : m.type === 'audio' ? (
                               <div key={m.id} className="mt-2">
                                 <audio
