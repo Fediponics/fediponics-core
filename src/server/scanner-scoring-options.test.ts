@@ -206,6 +206,36 @@ describe('buildScoringOptions', () => {
     expect(result.usernameSignals).toEqual(DEFAULT_USERNAME_SIGNALS)
   })
 
+  it('compiles payment domains so the post paymentLink signal can fire', async () => {
+    const { scoreAccountSignals } = await import('./scanner-scoring-account.js')
+    const allOff = <T extends object>(defaults: T) =>
+      Object.fromEntries(Object.keys(defaults).map((k) => [k, { enabled: false, score: 0 }])) as unknown as T
+    const now = new Date().toISOString()
+    const { signals } = scoreAccountSignals({
+      account: {
+        id: '1', username: 'alice', domain: null, email: 'alice@gmail.com', created_at: now, ip: null, ips: [],
+        confirmed: true, suspended: false, silenced: false, disabled: false, approved: true,
+        invite_request: null, invited_by_account: null,
+        account: {
+          display_name: 'Alice', note: '', avatar: '', header: '', bot: false, fields: [],
+          followers_count: 0, following_count: 0, statuses_count: 1, created_at: now, last_status_at: null,
+        },
+      },
+      posts: [{
+        content: 'tip me at https://paypal.me/alice', tags: [], mentions: [], reblog: null, language: null,
+        in_reply_to_id: null, in_reply_to_account_id: null, created_at: now,
+      }],
+      instanceLanguage: null, timezone: null,
+      opts: opts.buildScoringOptions(makeConfig()),
+      accountSignalConfig: allOff(DEFAULT_ACCOUNT_SIGNALS),
+      activitySignalConfig: allOff(DEFAULT_ACTIVITY_SIGNALS),
+      postSignalConfig: { ...allOff(DEFAULT_POST_SIGNALS), paymentLink: { enabled: true, score: 20 } },
+      firstFollowing: null,
+      seenDisplayNames: new Map(),
+    })
+    expect(signals.map((s) => s.key)).toContain('paymentLink')
+  })
+
   it('wraps a custom keyword group pattern in \\b by default (wordBoundary omitted)', () => {
     const result = opts.buildScoringOptions(makeConfig({
       custom_keyword_groups: [{ id: 'g', label: 'Promo', enabled: true, score: 10, words: ['deals'], targets: { displayName: true, bio: true, posts: true } }],

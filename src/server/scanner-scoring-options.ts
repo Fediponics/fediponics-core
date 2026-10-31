@@ -10,6 +10,7 @@ import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, DEFAULT_PAYMENT_DOMAINS, DEFAULT_COMM
 import type { FraudBand, IpCountBand } from '../shared/scanner-defaults.js'
 import { buildKeywordPattern } from '../shared/scanner-text-normalize.js'
 import { compileRegexGroup, type CompiledKeywordPattern } from '../shared/scanner-regex.js'
+import { buildDomainRegex } from './scanner-scoring-account.js'
 
 export const DEFAULT_THRESHOLDS = {
   silence_threshold: 70,
@@ -48,16 +49,6 @@ export const DEFAULT_SCORING_OPTIONS: ScoringOptions = {
   multipleIps: DEFAULT_MISC_SIGNALS.multipleIps,
   multipleCountries: DEFAULT_MISC_SIGNALS.multipleCountries,
   mxCustomProviders: DEFAULT_MISC_SIGNALS.mxCustomProviders,
-}
-
-// Builds a hostname-anchored regex from a list of domains. Returns null
-// for an empty list (callers must treat null as "never matches"). Guards
-// mean "paypal.com" matches "paypal.com"/"https://paypal.com/foo" but not
-// "thepaypal.com".
-function buildDomainRegex(domains: readonly string[]): RegExp | null {
-  if (!domains.length) return null
-  const escaped = domains.map((d) => d.replace(/\./g, '\\.'))
-  return new RegExp(`(?:^|[^\\w.-])(?:${escaped.join('|')})(?:$|[^\\w])`, 'i')
 }
 
 function buildCompiledRegexes(config: ScannerConfig): NonNullable<ScoringOptions['compiledRegexes']> {
