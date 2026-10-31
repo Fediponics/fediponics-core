@@ -206,16 +206,32 @@ function safeId(id: string | string[]): string {
   return s
 }
 
+// A paginated list's query: limit (default 20, capped at 200), max_id, and
+// any of `passthrough` the client set.
+function pageQuery(req: Request, passthrough: string[] = []): Record<string, string> {
+  const query = req.query as Record<string, string>
+  const q: Record<string, string> = {
+    limit: String(Math.min(Math.max(1, parseInt(query.limit ?? '20', 10) || 20), 200)),
+  }
+  for (const key of ['max_id', ...passthrough]) {
+    if (query[key]) q[key] = query[key]
+  }
+  return q
+}
+
+function forwardRateLimitHeaders(req: Request, res: Response): void {
+  const rl = rateLimitStore.get(req.session!.token.id)
+  if (!rl) return
+  res.setHeader('X-RateLimit-Limit', rl.limit)
+  res.setHeader('X-RateLimit-Remaining', rl.remaining)
+  res.setHeader('X-RateLimit-Reset', rl.reset)
+}
+
 function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
   return async (req: Request, res: Response) => {
     try {
       const data = await fn(req, res)
-      const rl = rateLimitStore.get(req.session!.token.id)
-      if (rl) {
-        res.setHeader('X-RateLimit-Limit', rl.limit)
-        res.setHeader('X-RateLimit-Remaining', rl.remaining)
-        res.setHeader('X-RateLimit-Reset', rl.reset)
-      }
+      forwardRateLimitHeaders(req, res)
       res.json(data)
     } catch (err) {
       if (err instanceof ElevationRequiredError) {
@@ -227,12 +243,7 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
         return
       }
       if (err instanceof MastodonRateLimitError) {
-        const rl = rateLimitStore.get(req.session!.token.id)
-        if (rl) {
-          res.setHeader('X-RateLimit-Limit', rl.limit)
-          res.setHeader('X-RateLimit-Remaining', rl.remaining)
-          res.setHeader('X-RateLimit-Reset', rl.reset)
-        }
+        forwardRateLimitHeaders(req, res)
         res.status(429).json({ error: 'Rate limited by Mastodon — try again later', reset: err.reset })
         return
       }
@@ -250,23 +261,13 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
 router.get(
   '/admin/accounts',
   handle((req) => {
-    const { limit: rawLimit = '20', max_id, local, remote, active, pending, disabled, silenced, suspended, username, display_name, by_domain, email, order } = req.query as Record<string, string>
-    const limit = String(Math.min(Math.max(1, parseInt(rawLimit, 10) || 20), 200))
-    const q: Record<string, string> = { limit }
-    if (max_id) q.max_id = max_id
-    if (local) q.local = local
-    if (remote) q.remote = remote
-    if (active) q.active = active
-    if (pending) q.pending = pending
-    if (disabled) q.disabled = disabled
-    if (silenced) q.silenced = silenced
-    if (suspended) q.suspended = suspended
-    if (username) q.username = username
-    if (display_name) q.display_name = display_name
-    if (by_domain) q.by_domain = by_domain
-    if (email) q.email = email
+    const q = pageQuery(req, [
+      'local', 'remote', 'active', 'pending', 'disabled', 'silenced', 'suspended',
+      'username', 'display_name', 'by_domain', 'email',
+    ])
     // Mastodon only accepts a small set of values here; reject anything else
     // so a misspelled query doesn't surface as a 422 from upstream.
+    const { order } = req.query as Record<string, string>
     if (order === 'active' || order === 'recent' || order === 'new') q.order = order
     return mastodonGetPaginated(req.session!, '/api/v1/admin/accounts', q)
   })
@@ -418,15 +419,7 @@ router.post(
 // --- Admin Reports ---
 router.get(
   '/admin/reports',
-  handle((req) => {
-    const { resolved, limit: rawLimit = '20', max_id, target_account_id } = req.query as Record<string, string>
-    const limit = String(Math.min(Math.max(1, parseInt(rawLimit, 10) || 20), 200))
-    const q: Record<string, string> = { limit }
-    if (resolved) q.resolved = resolved
-    if (max_id) q.max_id = max_id
-    if (target_account_id) q.target_account_id = target_account_id
-    return mastodonGetPaginated(req.session!, '/api/v1/admin/reports', q)
-  })
+  handle((req) => mastodonGetPaginated(req.session!, '/api/v1/admin/reports', pageQuery(req, ['resolved', 'target_account_id'])))
 )
 
 router.get(
@@ -463,13 +456,7 @@ router.delete(
 // --- Domain Blocks ---
 router.get(
   '/admin/domain_blocks',
-  handle((req) => {
-    const { limit: rawLimit = '20', max_id } = req.query as Record<string, string>
-    const limit = String(Math.min(Math.max(1, parseInt(rawLimit, 10) || 20), 200))
-    const q: Record<string, string> = { limit }
-    if (max_id) q.max_id = max_id
-    return mastodonGetPaginated(req.session!, '/api/v1/admin/domain_blocks', q)
-  })
+  handle((req) => mastodonGetPaginated(req.session!, '/api/v1/admin/domain_blocks', pageQuery(req)))
 )
 
 router.post(
@@ -513,13 +500,7 @@ router.post(
 // --- Email Domain Blocks ---
 router.get(
   '/admin/email_domain_blocks',
-  handle((req) => {
-    const { limit: rawLimit = '20', max_id } = req.query as Record<string, string>
-    const limit = String(Math.min(Math.max(1, parseInt(rawLimit, 10) || 20), 200))
-    const q: Record<string, string> = { limit }
-    if (max_id) q.max_id = max_id
-    return mastodonGetPaginated(req.session!, '/api/v1/admin/email_domain_blocks', q)
-  })
+  handle((req) => mastodonGetPaginated(req.session!, '/api/v1/admin/email_domain_blocks', pageQuery(req)))
 )
 
 router.post(
@@ -535,13 +516,7 @@ router.delete(
 // --- IP Blocks ---
 router.get(
   '/admin/ip_blocks',
-  handle((req) => {
-    const { limit: rawLimit = '20', max_id } = req.query as Record<string, string>
-    const limit = String(Math.min(Math.max(1, parseInt(rawLimit, 10) || 20), 200))
-    const q: Record<string, string> = { limit }
-    if (max_id) q.max_id = max_id
-    return mastodonGetPaginated(req.session!, '/api/v1/admin/ip_blocks', q)
-  })
+  handle((req) => mastodonGetPaginated(req.session!, '/api/v1/admin/ip_blocks', pageQuery(req)))
 )
 
 router.post(

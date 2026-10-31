@@ -6,6 +6,8 @@ import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CompactVideoMediaItem } from './reportDetail/MediaItems.tsx'
+import { CursorPager } from './CursorPager.tsx'
+import { useCursorPages } from '../lib/useCursorPages.ts'
 import type { AdminReport, Status } from './reportDetail/types.ts'
 
 interface SearchTarget {
@@ -34,8 +36,8 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
   const [reporterFilter, setReporterFilter] = useState<'all' | 'local' | 'remote'>('all')
   const [targetFilter, setTargetFilter] = useState<'all' | 'local' | 'remote'>('all')
   const [actionLoading, setActionLoading] = useState<string | null>(null)
-  const [cursorHistory, setCursorHistory] = useState<string[]>([])
-  const [nextMaxId, setNextMaxId] = useState<string | null>(null)
+  const pages = useCursorPages()
+  const { setNextMaxId, reset: resetPages } = pages
   const [searchInput, setSearchInput] = useState('')
   const [searchTarget, setSearchTarget] = useState<SearchTarget | null>(null)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -62,29 +64,14 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     } finally {
       setLoading(false)
     }
-  }, [showResolved])
+  }, [showResolved, setNextMaxId])
 
-  const goNext = () => {
-    if (!nextMaxId) return
-    setCursorHistory((h) => [...h, nextMaxId])
-    fetchReports(nextMaxId, searchTarget?.id)
-  }
-
-  const goPrev = () => {
-    const newHistory = cursorHistory.slice(0, -1)
-    setCursorHistory(newHistory)
-    fetchReports(newHistory[newHistory.length - 1], searchTarget?.id)
-  }
-
-  const goFirst = () => {
-    setCursorHistory([])
-    fetchReports(undefined, searchTarget?.id)
-  }
+  const loadPage = (maxId?: string) => fetchReports(maxId, searchTarget?.id)
 
   useEffect(() => {
-    setCursorHistory([])
+    resetPages()
     fetchReports(undefined, searchTarget?.id)
-  }, [fetchReports, searchTarget])
+  }, [fetchReports, searchTarget, resetPages])
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -107,7 +94,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       }
       const acct = data[0]
       setSearchTarget({ id: acct.id, username: acct.username, domain: acct.domain })
-      setCursorHistory([])
+      resetPages()
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'Search failed')
     } finally {
@@ -119,7 +106,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     setSearchTarget(null)
     setSearchInput('')
     setSearchError('')
-    setCursorHistory([])
+    resetPages()
     searchRef.current?.focus()
   }
 
@@ -141,34 +128,9 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     return result
   }, [expandedPosts])
 
-  const pageStart = cursorHistory.length * 20 + 1
-  const pageEnd = cursorHistory.length * 20 + reports.length
-  const paginationBar = !loading && (cursorHistory.length > 0 || nextMaxId) ? (
-    <div className="flex items-center justify-between">
-      <div className="flex gap-2">
-        {cursorHistory.length > 0 && (
-          <button onClick={goFirst} className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50">« First</button>
-        )}
-        <button
-          onClick={goPrev}
-          disabled={cursorHistory.length === 0}
-          className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          ← Previous
-        </button>
-      </div>
-      <span className="text-xs text-gray-400">
-        {reports.length > 0 ? `${pageStart}–${pageEnd}` : `Page ${cursorHistory.length + 1}`}
-      </span>
-      <button
-        onClick={goNext}
-        disabled={!nextMaxId}
-        className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        Next →
-      </button>
-    </div>
-  ) : null
+  const pager = (className: string) => (
+    <CursorPager pages={pages} load={loadPage} pageSize={20} count={reports.length} loading={loading} className={className} />
+  )
 
   return (
     <div>
@@ -240,7 +202,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
         </div>
       )}
 
-      {paginationBar && <div className="mb-4">{paginationBar}</div>}
+      {pager('mb-4')}
 
       {loading && <div className="text-center py-12 text-gray-400">Loading reports...</div>}
       {error && <ApiErrorMessage error={error} />}
@@ -406,7 +368,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
         </div>
       )}
 
-      {paginationBar && <div className="mt-4">{paginationBar}</div>}
+      {pager('mt-4')}
     </div>
   )
 
@@ -437,7 +399,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       const action = report.action_taken ? 'reopen' : 'resolve'
       const res = await apiFetch(`/api/admin/reports/${report.id}/${action}`, { method: 'POST' })
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
-      await fetchReports(cursorHistory[cursorHistory.length - 1], searchTarget?.id)
+      await loadPage(pages.current)
     } catch (err) {
       alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
     } finally {

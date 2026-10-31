@@ -1,7 +1,9 @@
-import { useEffect, useState, FormEvent } from 'react'
+import { useCallback, useEffect, useState, FormEvent } from 'react'
 import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
+import { CursorPager } from './CursorPager.tsx'
+import { useCursorPages } from '../lib/useCursorPages.ts'
 
 interface DomainBlock {
   id: string
@@ -38,11 +40,10 @@ export default function DomainBlocksTab() {
   const [submitting, setSubmitting] = useState(false)
   const [deleteLoading, setDeleteLoading] = useState<string | null>(null)
   const [severityFilter, setSeverityFilter] = useState<string | null>(null)
-  // cursorHistory holds the max_id values used to reach each page (empty = first page)
-  const [cursorHistory, setCursorHistory] = useState<string[]>([])
-  const [nextMaxId, setNextMaxId] = useState<string | null>(null)
+  const pages = useCursorPages()
 
-  const fetchBlocks = async (maxId?: string) => {
+  const { setNextMaxId } = pages
+  const fetchBlocks = useCallback(async (maxId?: string) => {
     setLoading(true)
     setError('')
     try {
@@ -58,23 +59,11 @@ export default function DomainBlocksTab() {
     } finally {
       setLoading(false)
     }
-  }
-
-  const goNext = () => {
-    if (!nextMaxId) return
-    setCursorHistory((h) => [...h, nextMaxId])
-    fetchBlocks(nextMaxId)
-  }
-
-  const goPrev = () => {
-    const newHistory = cursorHistory.slice(0, -1)
-    setCursorHistory(newHistory)
-    fetchBlocks(newHistory[newHistory.length - 1])
-  }
+  }, [setNextMaxId])
 
   useEffect(() => {
     fetchBlocks()
-  }, [])
+  }, [fetchBlocks])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -105,7 +94,7 @@ export default function DomainBlocksTab() {
         obfuscate: false,
       })
       setShowForm(false)
-      setCursorHistory([])
+      pages.reset()
       await fetchBlocks()
     } catch (err) {
       alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to add domain block'))
@@ -120,7 +109,7 @@ export default function DomainBlocksTab() {
     try {
       const res = await apiFetch(`/api/admin/domain_blocks/${id}`, { method: 'DELETE' })
       if (!res.ok) throw new Error(await parseApiError(res))
-      await fetchBlocks(cursorHistory[cursorHistory.length - 1])
+      await fetchBlocks(pages.current)
     } catch (err) {
       alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to delete block'))
     } finally {
@@ -128,29 +117,9 @@ export default function DomainBlocksTab() {
     }
   }
 
-  const pageStart = cursorHistory.length * 20 + 1
-  const pageEnd = cursorHistory.length * 20 + blocks.length
-  const paginationBar = !loading && (cursorHistory.length > 0 || nextMaxId) ? (
-    <div className="flex items-center justify-between">
-      <button
-        onClick={goPrev}
-        disabled={cursorHistory.length === 0}
-        className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        ← Previous
-      </button>
-      <span className="text-xs text-gray-400">
-        {blocks.length > 0 ? `${pageStart}–${pageEnd}` : `Page ${cursorHistory.length + 1}`}
-      </span>
-      <button
-        onClick={goNext}
-        disabled={!nextMaxId}
-        className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        Next →
-      </button>
-    </div>
-  ) : null
+  const pager = (className: string) => (
+    <CursorPager pages={pages} load={fetchBlocks} pageSize={20} count={blocks.length} loading={loading} className={className} />
+  )
 
   return (
     <div>
@@ -275,7 +244,7 @@ export default function DomainBlocksTab() {
       {loading && <div className="text-center py-12 text-gray-400">Loading domain blocks...</div>}
       {error && <ApiErrorMessage error={error} />}
 
-      {paginationBar && <div className="mb-4">{paginationBar}</div>}
+      {pager('mb-4')}
 
       {!loading && !error && blocks.length === 0 && (
         <div className="text-center py-12 text-gray-400">No domain blocks configured</div>
@@ -336,7 +305,7 @@ export default function DomainBlocksTab() {
         </div>
       )}
 
-      {paginationBar && <div className="mt-4">{paginationBar}</div>}
+      {pager('mt-4')}
     </div>
   )
 }
