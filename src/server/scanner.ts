@@ -14,7 +14,7 @@ import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-s
 import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
-import { instanceFetch } from './ssrf.js'
+import { fetchActiveMonth } from './mastodon-instance.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { ScannerActionTrigger } from '../shared/scanner-action-types.js'
 
@@ -96,11 +96,7 @@ export async function maybeRefreshActiveUsers(instanceId: string, instanceUrl: s
   const updatedAt = getInstanceActiveUsersUpdatedAt(instanceId)
   if (updatedAt != null && nowUnix() - updatedAt < ACTIVE_USERS_MAX_AGE_SECONDS) return
   try {
-    const r = await instanceFetch(`${instanceUrl}/api/v2/instance`, { signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS) })
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    const data = await r.json() as { usage?: { users?: { active_month?: number } } }
-    const count = data?.usage?.users?.active_month
-    if (typeof count === 'number') setInstanceActiveUsers(instanceId, count)
+    setInstanceActiveUsers(instanceId, await fetchActiveMonth(instanceUrl, { timeoutMs: MASTODON_TIMEOUT_MS }))
   } catch (err) {
     console.error(`[scanner:${instanceId}] active_users refresh failed:`, err)
   }

@@ -4,6 +4,7 @@ import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, creat
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
+import { MASTODON_TIMEOUT_MS, fetchActiveMonth } from './mastodon-instance.js'
 import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
@@ -79,7 +80,6 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   // The app registers with the union (FULL_SCOPES) so Mastodon allows
   // either subset without re-registration.
   const APP_REGISTER_SCOPES = FULL_SCOPES
-  const MASTODON_TIMEOUT_MS = 10_000
   const APP_NAME = 'Fediponics'
 
   // Single-instance lock (OSS). Disabled in SaaS mode. Otherwise only
@@ -134,12 +134,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   }
   
   function fetchAndCacheActiveUsers(instanceId: string, instanceUrl: string): void {
-    instanceFetch(`${instanceUrl}/api/v2/instance`, { signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS) })
-      .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
-      .then(data => {
-        const count = (data as { usage?: { users?: { active_month?: number } } })?.usage?.users?.active_month
-        if (typeof count === 'number') setInstanceActiveUsers(instanceId, count)
-      })
+    fetchActiveMonth(instanceUrl)
+      .then(count => setInstanceActiveUsers(instanceId, count))
       .catch(err => console.error(`[auth] active_users fetch failed for ${instanceUrl}:`, err))
   }
   

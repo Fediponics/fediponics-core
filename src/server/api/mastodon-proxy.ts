@@ -6,6 +6,7 @@ import { getScannerScoringHook } from '../scanner-hooks.js'
 import { assertAllowedMastodonMutation, ForbiddenMastodonActionError } from '../mastodon-guards.js'
 import { tokenHasScope } from '../../shared/scope.js'
 import { instanceFetch } from '../ssrf.js'
+import { MASTODON_TIMEOUT_MS } from '../mastodon-instance.js'
 
 interface MastodonAccountResult { username?: string }
 
@@ -32,8 +33,6 @@ function neededScopeForPath(path: string): string | null {
 }
 
 const router = Router()
-
-export const MASTODON_TIMEOUT_MS = 10_000
 
 interface RateLimitInfo {
   limit: number
