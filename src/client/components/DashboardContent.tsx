@@ -13,7 +13,7 @@ import OnboardingActivityTab from './OnboardingActivityTab.tsx'
 import FeatureUpsell, { type UpsellFeature } from 'saas_else_core/components/FeatureUpsell'
 import SettingsTab from 'saas_else_core/components/SettingsTab'
 import ScannerActionsTab from './ScannerActionsTab.tsx'
-import NotificationsTab from './NotificationsTab.tsx'
+import NotificationsTab, { ActionLogBackLink } from './NotificationsTab.tsx'
 import ScannerStatsTab from './ScannerStatsTab.tsx'
 import AccountDetailTab from './AccountDetailTab.tsx'
 import ReportDetailTab from './ReportDetailTab.tsx'
@@ -109,7 +109,15 @@ export default function DashboardContent({
         {isCurrentAuthedHost && activeTab === 'review_log' && <ReviewLogTab instanceUrl={auth.instance_url ?? ''} />}
         {isCurrentAuthedHost && activeTab === 'scanner_actions' && (
           scannerActionsNotifications
-            ? <NotificationsTab instanceHost={instanceHost} />
+            ? auth.entitlements?.notifications === false
+              ? (
+                <>
+                  {instanceHost && <ActionLogBackLink instanceHost={instanceHost} />}
+                  <FeatureUpsell feature="notifications" />
+                  <NotificationsTab instanceHost={instanceHost} locked />
+                </>
+              )
+              : <NotificationsTab instanceHost={instanceHost} />
             : <ScannerActionsTab instanceHost={instanceHost} />
         )}
         {isCurrentAuthedHost && activeTab === 'scanner_stats' && (

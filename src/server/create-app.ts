@@ -240,10 +240,14 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       outcome: payload.event === 'account.created' ? 'processed' : 'ignored_event',
     })
     if (payload.event === 'account.created') {
+      // Resolved on first use, so deliveries that act on nothing skip the lookup.
+      let resolved: ReturnType<typeof getScannerEntitlements> | undefined
+      const entitlements = () => (resolved ??= getScannerEntitlements(instanceId))
       // Independent of the scanner: 'account_registered' subscribers want
       // every signup. Skip entirely when nothing's subscribed — the
       // common case, since channels default to scanner_action only.
-      if (payload.object?.id && await hasEnabledChannelSubscribedTo(instanceId, 'account_registered')) {
+      if (payload.object?.id && entitlements().notificationsEnabled
+          && await hasEnabledChannelSubscribedTo(instanceId, 'account_registered')) {
         const accountId = payload.object.id
         const username = payload.object?.username ?? null
         // Held for a beat first — if the scanner acts within that window,
@@ -273,7 +277,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       const scannerConfig = getOrCreateScannerConfig(instanceId)
       if (isScannerGloballyDisabled()) {
         console.log(`[webhook:${instanceId}] account.created — scan skipped (globally disabled)`)
-      } else if (scannerConfig.enabled && getScannerEntitlements(instanceId).webhookScanningEnabled) {
+      } else if (scannerConfig.enabled && entitlements().webhookScanningEnabled) {
         const username = payload.object?.username
         if (username) {
           console.log(`[webhook:${instanceId}] account.created — scanning @${username}`)
@@ -292,7 +296,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
 
       if (isScannerGloballyDisabled()) {
         console.log(`[webhook:${instanceId}] account.created — onboarding enqueue skipped (globally disabled)`)
-      } else if ((await getOnboardingConfig(instanceId)).enabled && getScannerEntitlements(instanceId).onboardingEnabled) {
+      } else if ((await getOnboardingConfig(instanceId)).enabled && entitlements().onboardingEnabled) {
         enqueueOnboardingSignupFromWebhook(instanceId, payload.object).catch(err => {
           console.error(`[webhook:${instanceId}] enqueueOnboardingSignupFromWebhook failed:`, err)
           hooks.onWebhookError?.(err, instanceId)

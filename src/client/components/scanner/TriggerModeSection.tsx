@@ -31,7 +31,7 @@ export function TriggerModeSection({
   // it's connected, not the URL/secret editing UI.
   webhookActive: boolean
   // True when the caller's plan doesn't include webhook-triggered scanning
-  // (Basic tier) — swaps the webhook status row's copy for an upgrade note.
+  // — swaps the webhook status row's copy for an upgrade note.
   webhookScanningLocked?: boolean
   // Token storage is reachable via the gear icon next to the section header.
   // Ephemeral mode disables the interval/webhook toggles below (storage gates

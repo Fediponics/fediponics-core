@@ -99,7 +99,7 @@ interface Props {
   ipSignals: IpSignalsConfig; setIpSignals: (v: IpSignalsConfig) => void
   ipqsCount: number
   // True when the caller's plan doesn't include custom keyword/list
-  // overrides (Basic tier) — the sections below that edit custom lists
+  // overrides — the sections below that edit custom lists
   // are visually locked and show default values only.
   customListsLocked?: boolean
   // Filter query, owned by the parent so sections rendered outside this one

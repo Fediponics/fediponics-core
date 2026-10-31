@@ -145,7 +145,7 @@ describe('runOnboardingTick', () => {
     const { setEntitlementsHook, clearEntitlementsCache } = await import('./entitlements-hooks.js')
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false,
-      customListsEnabled: false, onboardingEnabled: false, externalScanApiEnabled: false, scheduledScanningEnabled: false,
+      customListsEnabled: false, onboardingEnabled: false, externalScanApiEnabled: false, scheduledScanningEnabled: false, notificationsEnabled: false,
     }))
     clearEntitlementsCache()
     try {

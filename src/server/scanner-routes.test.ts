@@ -752,7 +752,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
 
   const ungated = () => env.setEntitlementsHook(() => ({
     scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-      externalScanApiEnabled: true, scheduledScanningEnabled: true,
+      externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
   }))
 
   it('drops a custom list field when the caller\'s plan does not include custom lists', async () => {
@@ -804,7 +804,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves misc_signals.mxCustomProviders normally when the caller\'s plan includes custom lists', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -979,7 +979,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves a caller-added commercial keyword list (and a custom word override) normally when entitled', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)

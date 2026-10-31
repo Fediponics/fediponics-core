@@ -8,6 +8,7 @@ export interface ClientEntitlements {
   scanIntervalFloorMinutes: number
   customLists: boolean
   scannerStats: boolean
+  notifications: boolean
 }
 
 export interface AuthStatus {

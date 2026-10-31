@@ -98,9 +98,25 @@ const KIND_HELP: Record<ChannelKind, string> = {
 // Matrix carries three values (homeserver, room, token) rather than one URL.
 const isMatrix = (k: ChannelKind): boolean => k === 'matrix'
 
-export default function NotificationsTab({ instanceHost }: { instanceHost?: string }) {
+// Exported so the locked view can show it above the upsell.
+export function ActionLogBackLink({ instanceHost }: { instanceHost: string }) {
+  return (
+    <Link
+      to={`/${instanceHost}/scanner_actions`}
+      className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:text-indigo-800 mb-2"
+    >
+      <span aria-hidden>←</span>
+      <span>Action Log</span>
+    </Link>
+  )
+}
+
+// locked: the plan excludes notifications. Existing channels stay listed so
+// they can still be disabled or deleted; nothing can be added, edited, or tested.
+export default function NotificationsTab({ instanceHost, locked = false }: { instanceHost?: string; locked?: boolean }) {
   const [channels, setChannels] = useState<Channel[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   // null while loading — only gates the account_registered checkbox's warning note.
   const [webhookActive, setWebhookActive] = useState<boolean | null>(null)
 
@@ -136,10 +152,15 @@ export default function NotificationsTab({ instanceHost }: { instanceHost?: stri
   const testResetTimers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
 
   const fetchChannels = useCallback(async () => {
-    const res = await apiFetch('/api/notifications/channels')
-    if (res.ok) {
-      const data = await res.json() as { channels: Channel[] }
-      setChannels(data.channels)
+    try {
+      const res = await apiFetch('/api/notifications/channels')
+      if (res.ok) {
+        const data = await res.json() as { channels: Channel[] }
+        setChannels(data.channels)
+      }
+      setLoadFailed(!res.ok)
+    } catch {
+      setLoadFailed(true)
     }
     setLoading(false)
   }, [])
@@ -296,28 +317,26 @@ export default function NotificationsTab({ instanceHost }: { instanceHost?: stri
     testResetTimers.current.set(channel.id, t)
   }
 
+  // Not on a failed load: channels may exist that still need switching off.
+  if (locked && (loading || (channels.length === 0 && !loadFailed))) return null
+
   return (
     <div className="space-y-6">
       <div>
-        {instanceHost && (
-          <Link
-            to={`/${instanceHost}/scanner_actions`}
-            className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:text-indigo-800 mb-2"
-          >
-            <span aria-hidden>←</span>
-            <span>Action Log</span>
-          </Link>
-        )}
-        <h2 className="text-xl font-bold text-gray-900">Notifications</h2>
+        {!locked && instanceHost && <ActionLogBackLink instanceHost={instanceHost} />}
+        <h2 className="text-xl font-bold text-gray-900">{locked ? 'Your channels' : 'Notifications'}</h2>
         <p className="text-sm text-gray-500 mt-1">
-          Send scanner and signup events to outside tools. Each channel can subscribe to scanner
-          actions (silence, freeze, suspend, and similar), new account signups, or both.
+          {locked
+            ? 'Your plan doesn’t include notifications, so these channels don’t send. You can still disable or delete them.'
+            : 'Send scanner and signup events to outside tools. Each channel can subscribe to scanner actions (silence, freeze, suspend, and similar), new account signups, or both.'}
         </p>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-4">
         {loading ? (
           <p className="text-sm text-gray-400">Loading…</p>
+        ) : loadFailed && channels.length === 0 ? (
+          <p className="text-sm text-red-600">Couldn’t load your channels. Refresh the page to try again.</p>
         ) : channels.length === 0 && !adding ? (
           <p className="text-sm text-gray-500">
             No channels configured yet. Add a Slack, Discord, Zulip, or Matrix channel to start receiving events.
@@ -401,7 +420,7 @@ export default function NotificationsTab({ instanceHost }: { instanceHost?: stri
                     <div className="flex items-start gap-3">
                       <button
                         onClick={() => toggleEnabled(c)}
-                        disabled={busyId === c.id}
+                        disabled={busyId === c.id || (locked && !c.enabled)}
                         className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 mt-0.5 ${c.enabled ? 'bg-green-500' : 'bg-gray-200'}`}
                       >
                         <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${c.enabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
@@ -416,7 +435,7 @@ export default function NotificationsTab({ instanceHost }: { instanceHost?: stri
                           {!c.enabled && <span className="text-xs text-gray-400">disabled</span>}
                         </div>
                         <p className="text-xs text-gray-500 mt-0.5 font-mono truncate">{c.webhook_url_preview}{isMatrix(c.kind) && c.matrix_room ? ` · ${c.matrix_room}` : ''}</p>
-                        {webhookActive === false && c.events.includes('account_registered') && (
+                        {!locked && webhookActive === false && c.events.includes('account_registered') && (
                           <p className="text-xs text-amber-600 mt-1">
                             "New accounts" won't fire — the Mastodon webhook isn't configured for this instance.{' '}
                             {instanceHost
@@ -432,19 +451,23 @@ export default function NotificationsTab({ instanceHost }: { instanceHost?: stri
                         )}
                       </div>
                       <div className="flex flex-col gap-1 items-end shrink-0">
-                        <button
-                          onClick={() => test(c)}
-                          disabled={status === 'sending'}
-                          className="px-2 py-0.5 text-xs border border-gray-200 rounded hover:bg-gray-50 disabled:opacity-50"
-                        >
-                          {status === 'sending' ? 'Sending…' : status === 'ok' ? '✓ Sent' : status === 'error' ? '✕ Failed' : 'Test'}
-                        </button>
-                        <button
-                          onClick={() => startEdit(c)}
-                          className="px-2 py-0.5 text-xs border border-gray-200 rounded hover:bg-gray-50"
-                        >
-                          Edit
-                        </button>
+                        {!locked && (
+                          <>
+                            <button
+                              onClick={() => test(c)}
+                              disabled={status === 'sending'}
+                              className="px-2 py-0.5 text-xs border border-gray-200 rounded hover:bg-gray-50 disabled:opacity-50"
+                            >
+                              {status === 'sending' ? 'Sending…' : status === 'ok' ? '✓ Sent' : status === 'error' ? '✕ Failed' : 'Test'}
+                            </button>
+                            <button
+                              onClick={() => startEdit(c)}
+                              className="px-2 py-0.5 text-xs border border-gray-200 rounded hover:bg-gray-50"
+                            >
+                              Edit
+                            </button>
+                          </>
+                        )}
                         <button
                           onClick={() => remove(c)}
                           disabled={busyId === c.id}
@@ -540,7 +563,7 @@ export default function NotificationsTab({ instanceHost }: { instanceHost?: stri
               </button>
             </div>
           </div>
-        ) : (
+        ) : !locked && (
           <button
             onClick={() => setAdding(true)}
             className="px-3 py-1.5 text-sm border border-gray-200 rounded hover:bg-gray-50"

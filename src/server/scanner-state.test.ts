@@ -123,7 +123,7 @@ describe('scanner-state', () => {
       const { setEntitlementsHook } = await import('./entitlements-hooks.js')
       setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: false, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
       }))
 
       const payload = mods.state.buildScannerStatePayload(instanceId)

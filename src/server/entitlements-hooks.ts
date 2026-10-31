@@ -28,6 +28,9 @@ export interface ScannerEntitlements {
   // Whether the scheduled scanner may run. False pauses it without turning
   // it off, so it picks up again by itself when this becomes true.
   scheduledScanningEnabled: boolean
+  // Whether notify() may dispatch to the instance's channels. Sends happen
+  // off the scanner and webhook paths, which never pass the /api gate.
+  notificationsEnabled: boolean
 }
 
 const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
@@ -38,6 +41,7 @@ const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
   onboardingEnabled: true,
   externalScanApiEnabled: true,
   scheduledScanningEnabled: true,
+  notificationsEnabled: true,
 }
 
 let resolver: ((instanceId: string) => ScannerEntitlements) | null = null

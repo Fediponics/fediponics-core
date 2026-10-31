@@ -7,6 +7,7 @@ import {
   type NotificationChannelWithSecret,
 } from '../db/notification-channels.js'
 import { assertPublicHostname, hardenedAgent, hardenedLookup, findSsrfInChain, SsrfBlockedError } from '../ssrf.js'
+import { getScannerEntitlements } from '../entitlements-hooks.js'
 import type { NotifyEvent, RenderedMessage } from './types.js'
 import { renderEvent } from './render.js'
 import { buildSlackPayload } from './slack.js'
@@ -186,6 +187,8 @@ export async function notify(
 ): Promise<void> {
   let channels: NotificationChannelWithSecret[]
   try {
+    // Inside the try: callers fire-and-forget, so a DB error here must not reject.
+    if (!getScannerEntitlements(event.instanceId).notificationsEnabled) return
     channels = await listEnabledNotificationChannelsForDispatch(event.instanceId, event.kind)
   } catch (err) {
     console.error(`[notify] failed to load channels for instance ${event.instanceId}:`, err)
