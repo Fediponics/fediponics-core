@@ -11,8 +11,7 @@ import {
 import { getAppSetting } from '../db/app-settings.js'
 import { REPUTATION_CACHE_MAX_TTL_DAYS } from '../db/hashed-value-cache.js'
 import { requireAppAdminOrOwner } from '../auth-roles.js'
-
-const CORE_SIGNUP_MODES = ['open', 'closed']
+import { CORE_SIGNUP_MODES } from '../../shared/signup-modes.js'
 
 export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
   const router = Router()

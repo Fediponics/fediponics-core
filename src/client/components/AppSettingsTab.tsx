@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiFetch } from '../lib/api.ts'
 import { isAdminOrOwner as checkAdminOrOwner } from '../lib/appRole.ts'
+import { CORE_SIGNUP_MODES } from '../../shared/signup-modes.ts'
 
 const SIGNUP_MODE_LABELS: Record<string, string> = {
   open: 'Open',
@@ -11,8 +12,6 @@ const SIGNUP_MODE_DESCRIPTIONS: Record<string, string> = {
   open: 'Anyone with a staff role on a Mastodon instance can sign in.',
   closed: 'No new users can sign in.',
 }
-
-const CORE_SIGNUP_MODES = ['open', 'closed']
 
 export default function AppSettingsTab({
   myAppRole,

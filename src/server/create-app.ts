@@ -25,12 +25,13 @@ import {
   getAllInstanceUrls,
   migrateEncryptAtRest,
   verifyEncryptionKeyAgainstExistingData,
-  getAppRole,
   recordWebhookDelivery,
   hasScannerActionForAccount,
   hasEnabledChannelSubscribedTo,
 } from './db/index.js'
 import type { ActiveSession } from './db/index.js'
+import { getAppRole } from './auth-roles.js'
+import { safeEqual } from './safe-equal.js'
 import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGloballyDisabled } from './scanner.js'
 import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
 import { startStaffReverifyTick } from './staff-reverify.js'
@@ -192,14 +193,8 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       .update(req.body as Buffer)
       .digest('hex')
 
-    let signatureMatches = false
-    if (signature) {
-      try {
-        signatureMatches = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
-      } catch { /* length mismatch, signatureMatches stays false */ }
-    }
-
-    if (!instance || !webhookSecret || !signature || !signatureMatches) {
+    const signatureMatches = signature != null && safeEqual(signature, expected)
+    if (!instance || !webhookSecret || !signatureMatches) {
       // Respond before touching the DB, or a real instanceId would
       // measurably lag the identical-looking 404 for a made-up one,
       // reopening the timing side-channel closed above.
@@ -399,7 +394,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       instance_url: session.instance.instance_url,
       username: session.token.username,
       scope: session.token.scope,
-      app_role: getAppRole(session.token.app_user_id),
+      app_role: getAppRole(session),
       instance_color: session.token.color,
       ...hooks.authStatusExtra?.(session),
     })

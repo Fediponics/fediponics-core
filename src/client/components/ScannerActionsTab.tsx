@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../lib/api.ts'
-import { countryFlag } from '../lib/countryFlag.ts'
+import { countryFlag } from '../../shared/countryFlag.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
 import { ActionBadge, AccountStatusBadges, ScoreBadge, SourceBadge } from './scanner/Badges.tsx'
 import { DnsDetailsPanel } from './scanner/DnsDetailsPanel.tsx'

@@ -73,12 +73,6 @@ export function consumePendingOauthState(state: string): PendingOauthState | nul
   return row
 }
 
-export function getAppRole(appUserId: string | null): string {
-  if (!appUserId) return 'user'
-  const row = db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(appUserId) as { role: string } | undefined
-  return row?.role ?? 'user'
-}
-
 export function sweepPendingOauth(): void {
   db.prepare('DELETE FROM pending_oauth_states WHERE created_at < ?').run(nowUnix() - OAUTH_STATE_TTL_SECONDS)
 }

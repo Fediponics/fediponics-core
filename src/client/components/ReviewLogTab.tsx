@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
-import { countryFlag } from '../lib/countryFlag.ts'
+import { countryFlag } from '../../shared/countryFlag.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
 import type { AccountScanResult } from './scanner/types.ts'
 import { ScoreBadge, AccountStatusBadges } from './scanner/Badges.tsx'
