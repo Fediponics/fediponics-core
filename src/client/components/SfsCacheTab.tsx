@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiFetch } from '../lib/api.ts'
-import { formatDate as formatDateIntl } from '../lib/formatDate.ts'
+import { formatUnixDate } from '../lib/formatDate.ts'
 
 interface CacheStats {
   count: number
@@ -9,11 +9,6 @@ interface CacheStats {
   oldest_at: number | null
   ttl_days: number
   max_rows: number
-}
-
-function formatDate(ts: number | null): string {
-  if (!ts) return '-'
-  return formatDateIntl(new Date(ts * 1000))
 }
 
 export default function SfsCacheTab() {
@@ -109,7 +104,7 @@ export default function SfsCacheTab() {
         </div>
         <div className="px-4 py-3 flex items-center justify-between">
           <span className="text-sm text-gray-600">Oldest entry</span>
-          <span className="text-sm text-gray-700">{formatDate(stats?.oldest_at ?? null)}</span>
+          <span className="text-sm text-gray-700">{formatUnixDate(stats?.oldest_at ?? null)}</span>
         </div>
       </div>
 

@@ -20,6 +20,7 @@ import './db/sessions.js'
 import { sendTest } from './notifications/index.js'
 import { NOTIFY_EVENT_KINDS, type NotifyEventKind } from './notifications/types.js'
 import { reportSettingChanges } from './setting-change-hooks.js'
+import { validId } from './route-params.js'
 
 const router = Router()
 
@@ -66,12 +67,6 @@ function isValidRoom(value: unknown): value is string {
 
 function isValidToken(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_TOKEN_LENGTH
-}
-
-function validId(param: string | string[]): number | null {
-  if (Array.isArray(param)) return null
-  const id = Number(param)
-  return Number.isInteger(id) && id > 0 ? id : null
 }
 
 // Prevent a single session from queueing an unbounded stream of outbound

@@ -49,10 +49,10 @@ describe('SfsCacheTab — stats', () => {
     expect(maxRowsInput).toHaveValue(5000)
   })
 
-  it('shows "-" for a missing oldest date', async () => {
+  it('shows "—" for a missing oldest date', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(stats({ oldest_at: null }))))
     render(<SfsCacheTab />)
-    expect(await screen.findByText('-')).toBeInTheDocument()
+    expect(await screen.findByText('—')).toBeInTheDocument()
   })
 })
 

@@ -97,3 +97,25 @@ export function renderEvent(event: NotifyEvent): RenderedMessage {
 
   return { title, summary, reasons, scoreLine, thresholdLine, beforeStateLine, sourceLine, link, color: meta.color }
 }
+
+// Discord and Slack both cap a field value at 1024 chars; trim conservatively so
+// a pathological reason list can't get the request rejected.
+const FIELD_VALUE_MAX = 1024
+
+export function clamp(s: string, max: number): string {
+  return s.length <= max ? s : s.slice(0, max - 1) + '…'
+}
+
+// The "Label: value" lines split into escaped, clamped fields for providers
+// that render native key/value fields.
+export function messageFields(msg: RenderedMessage, escape: (s: string) => string): { label: string; value: string; short: boolean }[] {
+  const field = (label: string, value: string, short: boolean) => ({ label, value: clamp(value, FIELD_VALUE_MAX), short })
+  const valueOf = (line: string) => escape(line.slice(line.indexOf(':') + 1).trim())
+  const fields = []
+  if (msg.scoreLine) fields.push(field('Score', valueOf(msg.scoreLine), true))
+  if (msg.thresholdLine) fields.push(field('Thresholds', valueOf(msg.thresholdLine), true))
+  if (msg.beforeStateLine) fields.push(field('Previously', valueOf(msg.beforeStateLine), false))
+  if (msg.reasons.length > 0) fields.push(field('Reasons', msg.reasons.map(r => `• ${escape(r)}`).join('\n'), false))
+  fields.push(field('Source', valueOf(msg.sourceLine), true))
+  return fields
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { apiFetch } from '../lib/api.ts'
-import { formatDate as formatDateIntl } from '../lib/formatDate.ts'
+import { formatUnixDate } from '../lib/formatDate.ts'
 
 interface CacheStats {
   email_count: number
@@ -10,11 +10,6 @@ interface CacheStats {
   ttl_days: number
   max_rows_per_type: number
   instances: { instance_url: string; count: number }[]
-}
-
-function formatDate(ts: number | null): string {
-  if (!ts) return '—'
-  return formatDateIntl(new Date(ts * 1000))
 }
 
 export default function IpqsCacheTab() {
@@ -109,11 +104,11 @@ export default function IpqsCacheTab() {
         </div>
         <div className="px-4 py-3 flex items-center justify-between">
           <span className="text-sm text-gray-600">Oldest email entry</span>
-          <span className="text-sm text-gray-700">{formatDate(stats?.email_oldest_at ?? null)}</span>
+          <span className="text-sm text-gray-700">{formatUnixDate(stats?.email_oldest_at ?? null)}</span>
         </div>
         <div className="px-4 py-3 flex items-center justify-between">
           <span className="text-sm text-gray-600">Oldest IP entry</span>
-          <span className="text-sm text-gray-700">{formatDate(stats?.ip_oldest_at ?? null)}</span>
+          <span className="text-sm text-gray-700">{formatUnixDate(stats?.ip_oldest_at ?? null)}</span>
         </div>
         {(stats?.instances ?? []).length > 0 && (
           <div className="px-4 py-3">

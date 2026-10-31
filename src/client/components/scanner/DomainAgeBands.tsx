@@ -1,6 +1,6 @@
 import { MAX_DOMAIN_AGE_BANDS, MAX_DOMAIN_AGE_DAYS, type DomainAgeBand } from '../../../shared/scanner-defaults.ts'
 import { ScoreInput, RemoveRowButton } from './ScoringPrimitives.tsx'
-import { TierListRow, TierNumberInput, clampTierScore } from './TierList.tsx'
+import { TierListRow, TierNumberInput, clampTierScore, patchTier } from './TierList.tsx'
 
 function BandRow({ band, onChange, onRemove }: {
   band: DomainAgeBand
@@ -32,12 +32,6 @@ export function DomainAgeRow({
   enabled: boolean; onToggle: () => void
   bands: DomainAgeBand[]; onChange: (bands: DomainAgeBand[]) => void
 }) {
-  const updateBand = (i: number, patch: Partial<DomainAgeBand>) => {
-    const next = [...bands]
-    next[i] = { ...next[i], ...patch }
-    onChange(next)
-  }
-
   return (
     <TierListRow
       label={label} desc={desc} filterText={filterText} enabled={enabled} onToggle={onToggle}
@@ -52,7 +46,7 @@ export function DomainAgeRow({
         <BandRow
           key={i}
           band={band}
-          onChange={(patch) => updateBand(i, patch)}
+          onChange={(patch) => onChange(patchTier(bands, i, patch))}
           onRemove={() => onChange(bands.filter((_, j) => j !== i))}
         />
       ))}

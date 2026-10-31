@@ -19,6 +19,8 @@ import {
 import { onboardAccountNow, imagePostsHeldBackWarning } from './onboarding-scanner.js'
 import { postStatus, resolveStatusIdFromUrl, RateLimitError, MastodonHttpError } from './scanner-mastodon.js'
 import { broadcastState } from './scanner.js'
+import { validId } from './route-params.js'
+import { nowUnix } from './db/time.js'
 import {
   isValidOnboardingCondition,
   type ConditionMatch, type OnboardingCondition,
@@ -38,12 +40,6 @@ const MAX_CONDITIONS = 10
 const LOCALE_PATTERN = /^[a-z]{2,8}(-[a-z0-9]{1,8})*$/i
 
 const VALID_CONDITION_MATCHES = new Set<ConditionMatch>(['all', 'any'])
-
-function validId(param: string | string[]): number | null {
-  if (Array.isArray(param)) return null
-  const id = Number(param)
-  return Number.isInteger(id) && id > 0 ? id : null
-}
 
 function isValidTemplate(v: unknown): v is string {
   return typeof v === 'string' && v.trim().length > 0 && v.trim().length <= MAX_TEMPLATE_LENGTH
@@ -561,7 +557,7 @@ router.get('/queue', (req: Request, res: Response) => {
   const { entries, total } = getSignupQueueForInstancePaginated(instanceId, limit, offset)
   const posts = getEnabledOnboardingPosts(instanceId)
   const confirmedKeys = getConfirmedSendKeysForInstance(instanceId)
-  const now = Math.floor(Date.now() / 1000)
+  const now = nowUnix()
   res.json({
     entries: entries.map((entry) => ({ ...entry, ...computeQueueProgress(entry, posts, confirmedKeys, now) })),
     total,

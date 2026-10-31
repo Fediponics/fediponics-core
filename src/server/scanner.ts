@@ -1,5 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
+import { nowUnix } from './db/time.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
@@ -93,8 +94,7 @@ export const ACTIVE_USERS_MAX_AGE_SECONDS = 24 * 60 * 60
 // Awaitable so tests can assert on the outcome; call sites fire it and forget.
 export async function maybeRefreshActiveUsers(instanceId: string, instanceUrl: string): Promise<void> {
   const updatedAt = getInstanceActiveUsersUpdatedAt(instanceId)
-  const nowSeconds = Math.floor(Date.now() / 1000)
-  if (updatedAt != null && nowSeconds - updatedAt < ACTIVE_USERS_MAX_AGE_SECONDS) return
+  if (updatedAt != null && nowUnix() - updatedAt < ACTIVE_USERS_MAX_AGE_SECONDS) return
   try {
     const r = await instanceFetch(`${instanceUrl}/api/v2/instance`, { signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)

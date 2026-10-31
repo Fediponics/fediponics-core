@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { MAX_UNCONFIRMED_EMAIL_BANDS, type UnconfirmedEmailBand } from '../../../shared/scanner-defaults.ts'
 import { Toggle, ScoreInput, Highlight, RemoveRowButton } from './ScoringPrimitives.tsx'
 import { useCommittedNumberInput } from '../../lib/useCommittedNumberInput.ts'
+import { patchTier } from './TierList.tsx'
 
 // Module-level (not a ref) so ids can be minted during render without
 // tripping React's "don't read refs while rendering" rule. It's fine for
@@ -101,11 +102,7 @@ export function UnconfirmedEmailRow({
   const effectiveRowIds = rowIds.length === bands.length ? rowIds : bands.map(() => nextRowId++)
   if (effectiveRowIds !== rowIds) setRowIds(effectiveRowIds)
 
-  const updateBand = (i: number, patch: Partial<UnconfirmedEmailBand>) => {
-    const next = [...bands]
-    next[i] = { ...next[i], ...patch }
-    onChange(next)
-  }
+  const updateBand = (i: number, patch: Partial<UnconfirmedEmailBand>) => onChange(patchTier(bands, i, patch))
   const addBand = () => {
     setRowIds([...effectiveRowIds, nextRowId++])
     onChange([...bands, { hours: 24, score: 10 }])

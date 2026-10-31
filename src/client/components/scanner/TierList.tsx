@@ -6,6 +6,10 @@ import { useCommittedNumberInput } from '../../lib/useCommittedNumberInput.ts'
 // out-of-range value would get the whole tier list dropped on save.
 export const clampTierScore = (v: number) => Math.min(100, Math.max(1, Math.round(v)))
 
+// A copy of `tiers` with tier `i` patched.
+export const patchTier = <T,>(tiers: T[], i: number, patch: Partial<T>): T[] =>
+  tiers.map((t, j) => (j === i ? { ...t, ...patch } : t))
+
 // A number field that commits values clamped to [min, max] (rounded unless
 // `decimals` is set), so a tier can never hold a value the server rejects.
 export function TierNumberInput({ value, min, max, ariaLabel, onChange, decimals = false, width = 'w-20' }: {
