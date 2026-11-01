@@ -1,6 +1,6 @@
-import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
 
-let histogram: IntervalHistogram | null = null
+let histogram: ReturnType<typeof monitorEventLoopDelay> | null = null
 
 // Starts a continuous, process-wide event-loop-lag monitor. Call once at
 // real server boot (startServer in create-app.ts) — not from createCoreApp,
