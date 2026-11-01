@@ -572,11 +572,29 @@ export async function startServer(app: express.Express, options: StartServerOpti
   // PM2's default stop/restart signal is SIGINT, not SIGTERM - handle both so
   // a deploy always drains in-flight requests and stops scanners cleanly
   // instead of PM2 force-killing the process after kill_timeout.
+  let shuttingDown = false
   const shutdown = (): void => {
+    if (shuttingDown) return
+    shuttingDown = true
     for (const instanceId of getAllEnabledScannerInstanceIds()) {
       stopScanner(instanceId)
     }
-    server.close()
+    // Checkpoint and close once requests drain so no -wal file with recent
+    // writes is left beside the database.
+    server.close(() => {
+      try {
+        db.pragma('wal_checkpoint(TRUNCATE)')
+        db.close()
+      } catch (err) {
+        console.error('Database checkpoint on shutdown failed:', err)
+      } finally {
+        process.exit(0)
+      }
+    })
+    // SSE streams never end by themselves; cut them after a grace period,
+    // inside PM2's kill_timeout.
+    server.closeIdleConnections()
+    setTimeout(() => server.closeAllConnections(), 5000).unref()
   }
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
