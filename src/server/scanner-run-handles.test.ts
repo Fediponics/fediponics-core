@@ -167,6 +167,37 @@ describe('runScanByHandles', () => {
       expect(stats.silenced).toBe(1)
     })
 
+    it('does not re-action an account an admin reinstated, as runScan does', async () => {
+      const { db, instanceId, runScanByHandles } = await setup()
+      db.updateScannerConfig(instanceId, { silence_threshold: 0, silence_enabled: true })
+      const account = makeAccount()
+      // The scanner silenced it before; Mastodon now shows it unsilenced.
+      await db.recordScannerAction({ instanceId, accountId: account.id, action: 'silenced', source: 'scanner', username: account.username, score: 95, notify: false })
+      const fetchMock = mockFetch(routesFor(account))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await runScanByHandles(instanceId, [account.username], false)
+
+      expect(result.actioned).toBe(0)
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/action'))).toBe(false)
+      expect(result.preview[0].reasons).toEqual(expect.arrayContaining([expect.stringContaining('manually reinstated by an admin')]))
+    })
+
+    it('stops on a 429 from the instance lookup instead of carrying on', async () => {
+      const { instanceId, runScanByHandles } = await setup()
+      const account = makeAccount()
+      const fetchMock = mockFetch([
+        { match: '/api/v1/instance', status: 429, body: {} },
+        { match: `/api/v1/admin/accounts?username=${account.username}`, status: 200, body: [account] },
+      ])
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await runScanByHandles(instanceId, [account.username], false)
+
+      expect(result.error).toMatch(/429/)
+      expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/admin/accounts'))).toBe(false)
+    })
+
     it('does not action or persist an action when the account scores below every threshold', async () => {
       const { db, instanceId, runScanByHandles } = await setup()
       db.updateScannerConfig(instanceId, {

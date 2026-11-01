@@ -36,6 +36,53 @@ function isApprovalRequired(info: InstanceInfo): boolean {
   return info.registrations?.approval_required ?? info.approval_required ?? false
 }
 
+// ── Setup shared by every scan entry point ──────────────────────────────────
+
+function accessTokenFor(instanceId: string, options: RunScanOptions): string | null {
+  return options.tokenOverride?.access_token ?? getLatestTokenForInstance(instanceId)?.access_token ?? null
+}
+
+// Language and approval-required signals from /api/v1/instance. Best-effort,
+// since they only feed two signals, but a 429 is rethrown so the run stops.
+async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; approvalRequired: boolean }> {
+  try {
+    const { data } = await mastodonFetch(instanceUrl, accessToken, '/api/v1/instance')
+    const info = data as InstanceInfo
+    return { instanceLanguage: info.languages?.[0] ?? null, approvalRequired: isApprovalRequired(info) }
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err
+    return { instanceLanguage: null, approvalRequired: false }
+  }
+}
+
+function scoringOptionsFor(instanceId: string, instanceUrl: string, config: ScannerConfig) {
+  const { apiKey, vendor } = getActiveIpReputationConfig(instanceUrl)
+  return buildScoringOptions(getEntitledScoringConfig(instanceId, config), apiKey, vendor, getSfsRegion(instanceUrl))
+}
+
+// How many accounts in this batch share each IP bucket and display name.
+function batchFrequencies(accounts: AdminAccount[]) {
+  const seenIps = new Map<string, number>()
+  const seenDisplayNames = new Map<string, number>()
+  for (const a of accounts) {
+    const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
+    for (const bucket of new Set(ips.map(ipBucket))) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
+    const dn = a.account.display_name.trim().toLowerCase()
+    if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
+  }
+  return { seenIps, seenDisplayNames }
+}
+
+// Fills in which of the batch's inviters the scanner has already actioned.
+async function resolveInviteChain(
+  scoringOptions: ReturnType<typeof scoringOptionsFor>, instanceId: string,
+  accounts: AdminAccount[], instanceUrl: string, accessToken: string,
+): Promise<void> {
+  if (!scoringOptions.inviteChain?.enabled) return
+  const inviterIds = [...new Set(accounts.map((a) => a.invited_by_account?.id).filter((id): id is string => id != null))]
+  scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(instanceId, inviterIds, instanceUrl, accessToken)
+}
+
 // Consecutive real runs a scope error must repeat on before disabling —
 // one 403 could be a fluke (e.g. a token-rotation race).
 const SCOPE_ERROR_STREAK_THRESHOLD = 2
@@ -147,16 +194,10 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       state.rateLimitedUntil = null
     }
 
-    let access_token: string
-    if (options.tokenOverride) {
-      access_token = options.tokenOverride.access_token
-    } else {
-      const token = getLatestTokenForInstance(instanceId)
-      if (!token) {
-        state.lastRunError = 'No authenticated token for this instance'
-        return { ...empty, error: state.lastRunError }
-      }
-      access_token = token.access_token
+    const access_token = accessTokenFor(instanceId, options)
+    if (!access_token) {
+      state.lastRunError = 'No authenticated token for this instance'
+      return { ...empty, error: state.lastRunError }
     }
 
     const { instance_url } = instance
@@ -167,21 +208,13 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     state.lastRunError = null
 
     const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
-    const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
-  const sfsRegion = getSfsRegion(instance_url)
 
     // Taken before the listing: anything actioned after it, the listing can't show.
     const listedAfterId = await getLatestScannerActionId(instanceId)
-    const [instanceInfo, { data: accountsData }] = await Promise.all([
-      // Best-effort: only feeds the language and approval-required signals, so a
-      // failure shouldn't kill the scan. A 429 still aborts the run (RateLimitError).
-      mastodonFetch(instance_url, access_token, '/api/v1/instance')
-        .then((r) => r.data as InstanceInfo)
-        .catch((err) => { if (err instanceof RateLimitError) throw err; return null }),
+    const [{ instanceLanguage, approvalRequired }, { data: accountsData }] = await Promise.all([
+      fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, '/api/v1/admin/accounts?local=true&order=new&limit=80'),
     ])
-    const instanceLanguage: string | null = instanceInfo?.languages?.[0] ?? null
-    const approvalRequired = instanceInfo ? isApprovalRequired(instanceInfo) : false
 
     const accounts = accountsData as AdminAccount[]
 
@@ -198,9 +231,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // All sources — used to detect manually-applied states we haven't recorded yet.
     const allLatestActionsByAccount = await getLatestActionsByAccount(instanceId, toScanIds)
 
-    const scoringOptions = buildScoringOptions(
-      getEntitledScoringConfig(instanceId, config), ipqsApiKey, ipVendor, sfsRegion
-    )
+    const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
 
     // Reserve 100 requests for the interactive session. The scoring pass makes
     // up to 2 Mastodon requests per account (statuses + first-following) —
@@ -231,23 +262,9 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       return { ...empty, error: state.lastRunError }
     }
 
-    const seenIps = new Map<string, number>()
-    const seenDisplayNames = new Map<string, number>()
-    for (const a of toScan) {
-      const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
-      const buckets = new Set(ips.map(ipBucket))
-      for (const bucket of buckets) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
-      const dn = a.account.display_name.trim().toLowerCase()
-      if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
-    }
+    const { seenIps, seenDisplayNames } = batchFrequencies(toScan)
     const inviteBatch = buildInviteRequestBatch(toScan, approvalRequired)
-
-    if (scoringOptions.inviteChain?.enabled) {
-      const inviterIds = [...new Set(
-        toScan.map(a => a.invited_by_account?.id).filter((id): id is string => id != null)
-      )]
-      scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(instanceId, inviterIds, instance_url, access_token)
-    }
+    await resolveInviteChain(scoringOptions, instanceId, toScan, instance_url, access_token)
 
     // Unique id per non-dry run so per-account upserts tag rows with this
     // run, then `pruneAccountScanResults` drops every row at a different id —
@@ -489,25 +506,15 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
   const instance = getInstanceById(instanceId)
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
-  let access_token: string
-  if (options.tokenOverride) {
-    access_token = options.tokenOverride.access_token
-  } else {
-    const token = getLatestTokenForInstance(instanceId)
-    if (!token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
-    access_token = token.access_token
-  }
+  const access_token = accessTokenFor(instanceId, options)
+  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
 
   const { instance_url } = instance
   const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
-  const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
-  const sfsRegion = getSfsRegion(instance_url)
 
   try {
-    const [instanceInfo, accountLookup] = await Promise.all([
-      mastodonFetch(instance_url, access_token, '/api/v1/instance')
-        .then((r) => r.data as InstanceInfo)
-        .catch((err) => { if (err instanceof RateLimitError) throw err; return null }),
+    const [{ instanceLanguage, approvalRequired }, accountLookup] = await Promise.all([
+      fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${encodeURIComponent(accountId)}`)
         .then((r) => ({ ok: true as const, account: r.data as AdminAccount }))
         .catch((err) => ({ ok: false as const, error: err })),
@@ -517,19 +524,10 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       return { ...empty, service_errors: [`Account lookup failed: ${accountLookup.error instanceof Error ? accountLookup.error.message : 'unknown error'}`] }
     }
     const account = accountLookup.account
-    const instanceLanguage = instanceInfo?.languages?.[0] ?? null
-    const approvalRequired = instanceInfo ? isApprovalRequired(instanceInfo) : false
 
-    const scoringOptions = buildScoringOptions(
-      getEntitledScoringConfig(instanceId, config), ipqsApiKey, ipVendor, sfsRegion
-    )
+    const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
     const inviteBatch = buildInviteRequestBatch([account], approvalRequired)
-
-    if (scoringOptions.inviteChain?.enabled && account.invited_by_account?.id) {
-      scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(
-        instanceId, [account.invited_by_account.id], instance_url, access_token
-      )
-    }
+    await resolveInviteChain(scoringOptions, instanceId, [account], instance_url, access_token)
 
     // Admin-tool preview: surface cross-instance reasons. scoreBatch is read-only,
     // and we never call recordActioned here, so nothing is persisted.
@@ -613,14 +611,8 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
   const instance = getInstanceById(instanceId)
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
-  let access_token: string
-  if (options.tokenOverride) {
-    access_token = options.tokenOverride.access_token
-  } else {
-    const token = getLatestTokenForInstance(instanceId)
-    if (!token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
-    access_token = token.access_token
-  }
+  const access_token = accessTokenFor(instanceId, options)
+  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
 
   const { instance_url } = instance
 
@@ -633,17 +625,9 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
   if (cleaned.length === 0) return { ...empty, service_errors: ['No valid handles supplied'] }
 
   const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
-  const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
-  const sfsRegion = getSfsRegion(instance_url)
 
   try {
-    let instanceLanguage: string | null = null
-    let approvalRequired = false
-    try {
-      const info = await mastodonFetch(instance_url, access_token, '/api/v1/instance').then((r) => r.data as InstanceInfo)
-      instanceLanguage = info.languages?.[0] ?? null
-      approvalRequired = isApprovalRequired(info)
-    } catch { /* fall through with null language */ }
+    const { instanceLanguage, approvalRequired } = await fetchInstanceSignals(instance_url, access_token)
 
     const lookups = await mapWithConcurrency(cleaned, SCAN_CONCURRENCY, async (username) => {
       try {
@@ -658,27 +642,11 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     const found = lookups.filter((l): l is { username: string; error: null; account: NonNullable<typeof l.account> } => l.account !== null)
     const errors = lookups.filter((l) => l.account === null).map((l) => `@${l.username}: ${l.error}`)
 
-    const seenIps = new Map<string, number>()
-    const seenDisplayNames = new Map<string, number>()
-    for (const f of found) {
-      const ips = f.account.ips?.length ? f.account.ips.map((e) => e.ip) : (f.account.ip ? [f.account.ip] : [])
-      const buckets = new Set(ips.map(ipBucket))
-      for (const bucket of buckets) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
-      const dn = f.account.account.display_name.trim().toLowerCase()
-      if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
-    }
-    const inviteBatch = buildInviteRequestBatch(found.map((f) => f.account), approvalRequired)
-
-    const scoringOptions = buildScoringOptions(
-      getEntitledScoringConfig(instanceId, config), ipqsApiKey, ipVendor, sfsRegion
-    )
-
-    if (scoringOptions.inviteChain?.enabled) {
-      const inviterIds = [...new Set(
-        found.map(f => f.account.invited_by_account?.id).filter((id): id is string => id != null)
-      )]
-      scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(instanceId, inviterIds, instance_url, access_token)
-    }
+    const foundAccounts = found.map((f) => f.account)
+    const { seenIps, seenDisplayNames } = batchFrequencies(foundAccounts)
+    const inviteBatch = buildInviteRequestBatch(foundAccounts, approvalRequired)
+    const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
+    await resolveInviteChain(scoringOptions, instanceId, foundAccounts, instance_url, access_token)
 
     // scoreBatch is read-only; recordActioned (which persists actioned accounts
     // into the cross-instance fingerprint pool) is only called below for a real run.
@@ -715,6 +683,9 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     // handle scan never owns the full instance snapshot (see upsertAccountScanResult
     // call below, which upserts without pruning other accounts' rows).
     const scanRunId = dryRun ? 0 : Date.now()
+    const prevActionsByAccountId = dryRun
+      ? new Map<string, Exclude<Action, 'none'>>()
+      : await getLatestScannerActionsByAccount(instanceId, foundAccounts.map((a) => a.id))
 
     for (let i = 0; i < scored.length; i++) {
       const r = scored[i]
@@ -732,7 +703,13 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       // Real run: decide against the account's actual current state (not the
       // forced suspended:false scoreAccountForPreview uses for its prediction)
       // so an already-actioned account isn't re-actioned.
-      const action = decideAction(r.score, config, account)
+      let action = decideAction(r.score, config, account)
+      // As in runScan: never re-apply an action an admin has since reversed.
+      const prevAction = prevActionsByAccountId.get(account.id)
+      if (action !== 'none' && prevAction && wasReversed(prevAction, account)) {
+        r.reasons.push('Action skipped — account was manually reinstated by an admin')
+        action = 'none'
+      }
       let didAction = false
       if (action !== 'none') {
         const result = await applyAccountAction(
@@ -804,6 +781,10 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       warnings: warnings.length > 0 ? warnings : undefined,
     }
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      console.warn(`[scanner:${instanceId}] Handle scan rate limited until ${err.resetAt.toISOString()}`)
+      return { ...empty, error: 'Mastodon returned 429 (rate limited). Try again after the window resets.' }
+    }
     const errorMsg = err instanceof Error ? err.message : 'Unknown error'
     console.error(`[scanner:${instanceId}] Handle scan error:`, err)
     Sentry.withScope(scope => {
