@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, FormEvent } from 'react'
-import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { apiSend, alertApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
@@ -49,8 +49,7 @@ export default function DomainBlocksTab() {
     try {
       const params = new URLSearchParams({ limit: '20' })
       if (maxId) params.set('max_id', maxId)
-      const res = await apiFetch(`/api/admin/domain_blocks?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/domain_blocks?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setBlocks(data)
       setNextMaxId(next ?? null)
@@ -70,10 +69,9 @@ export default function DomainBlocksTab() {
     if (!form.domain.trim()) return
     setSubmitting(true)
     try {
-      const res = await apiFetch('/api/admin/domain_blocks', {
+      await apiSend('/api/admin/domain_blocks', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        json: {
           domain: form.domain.trim(),
           severity: form.severity,
           reject_media: form.reject_media,
@@ -81,9 +79,8 @@ export default function DomainBlocksTab() {
           private_comment: form.private_comment || undefined,
           public_comment: form.public_comment || undefined,
           obfuscate: form.obfuscate,
-        }),
+        },
       })
-      if (!res.ok) throw new Error(await parseApiError(res))
       setForm({
         domain: '',
         severity: 'silence',
@@ -97,7 +94,7 @@ export default function DomainBlocksTab() {
       pages.reset()
       await fetchBlocks()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to add domain block'))
+      alertApiError(err, 'Failed to add domain block')
     } finally {
       setSubmitting(false)
     }
@@ -107,11 +104,10 @@ export default function DomainBlocksTab() {
     if (!confirm(`Remove block for ${domain}?`)) return
     setDeleteLoading(id)
     try {
-      const res = await apiFetch(`/api/admin/domain_blocks/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/domain_blocks/${id}`, { method: 'DELETE' })
       await fetchBlocks(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to delete block'))
+      alertApiError(err, 'Failed to delete block')
     } finally {
       setDeleteLoading(null)
     }

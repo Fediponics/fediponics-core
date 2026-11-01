@@ -3,7 +3,7 @@ import type { ScanRunResult, ScanEntry, AccountStatus } from './types.ts'
 import { ScoreBadge, ActionBadge, AccountStatusBadges, ReasonsPanel } from './Badges.tsx'
 import { DnsDetailsPanel } from './DnsDetailsPanel.tsx'
 import { IpReputationPanel, EmailReputationPanel } from './VendorReputationPanel.tsx'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../../lib/api.ts'
+import { apiFetch, alertApiError, parseApiError, wasElevationHandled } from '../../lib/api.ts'
 import { CopyResultsButton } from '../CopyResultsButton.tsx'
 import { formatScanResultMarkdown } from '../../lib/scanResultMarkdown.ts'
 
@@ -50,7 +50,7 @@ function TakeActionPanel({
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       onStatusChange(entry.account_id, nextStatus(status, type))
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setBusy(false)
     }
@@ -69,7 +69,7 @@ function TakeActionPanel({
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       onStatusChange(entry.account_id, nextStatus(status, action))
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : `${label} failed`))
+      alertApiError(err, `${label} failed`)
     } finally {
       setBusy(false)
     }
@@ -86,7 +86,7 @@ function TakeActionPanel({
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       onStatusChange(entry.account_id, nextStatus(status, 'approve'))
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Approve failed'))
+      alertApiError(err, 'Approve failed')
     } finally {
       setBusy(false)
     }
@@ -104,7 +104,7 @@ function TakeActionPanel({
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       onRejected(entry.account_id)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Reject failed'))
+      alertApiError(err, 'Reject failed')
     } finally {
       setBusy(false)
     }

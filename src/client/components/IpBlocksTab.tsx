@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, FormEvent } from 'react'
-import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError, parseApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
@@ -56,8 +56,7 @@ export default function IpBlocksTab() {
     try {
       const params = new URLSearchParams({ limit: '20' })
       if (maxId) params.set('max_id', maxId)
-      const res = await apiFetch(`/api/admin/ip_blocks?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/ip_blocks?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setBlocks(data)
       setNextMaxId(next ?? null)
@@ -93,18 +92,13 @@ export default function IpBlocksTab() {
       }
       if (form.comment) body.comment = form.comment
       if (form.expires_in) body.expires_in = form.expires_in
-      const res = await apiFetch('/api/admin/ip_blocks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend('/api/admin/ip_blocks', { method: 'POST', json: body })
       setForm({ ip: '', severity: 'sign_up_block', comment: '', expires_in: '' })
       setShowForm(false)
       pages.reset()
       await fetchBlocks()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to add IP block'))
+      alertApiError(err, 'Failed to add IP block')
     } finally {
       setSubmitting(false)
     }
@@ -162,11 +156,10 @@ export default function IpBlocksTab() {
     if (!confirm(`Remove block for ${ip}?`)) return
     setDeleteLoading(id)
     try {
-      const res = await apiFetch(`/api/admin/ip_blocks/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/ip_blocks/${id}`, { method: 'DELETE' })
       await fetchBlocks(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to delete IP block'))
+      alertApiError(err, 'Failed to delete IP block')
     } finally {
       setDeleteLoading(null)
     }

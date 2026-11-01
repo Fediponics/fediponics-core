@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError } from '../lib/api.ts'
 import { countryFlag } from '../../shared/countryFlag.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
 import type { AccountScanResult } from './scanner/types.ts'
@@ -155,16 +155,11 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
     if (!confirm(`Perform action "${type}" on @${username ?? accountId}?`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, username }),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username } })
       removeFromList(accountId)
       navigate(`/${hostname}/accounts/${accountId}`)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setActionLoading(null)
     }
@@ -175,16 +170,11 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
     if (!confirm(`${label} @${username ?? accountId}?`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username } })
       removeFromList(accountId)
       navigate(`/${hostname}/accounts/${accountId}`)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : `${label} failed`))
+      alertApiError(err, `${label} failed`)
     } finally {
       setActionLoading(null)
     }
@@ -193,16 +183,11 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
   const approve = async (accountId: string, username: string | null) => {
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/approve`, { method: 'POST', json: { username } })
       removeFromList(accountId)
       navigate(`/${hostname}/accounts/${accountId}`)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Approve failed'))
+      alertApiError(err, 'Approve failed')
     } finally {
       setActionLoading(null)
     }
@@ -212,15 +197,10 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
     if (!confirm(`Reject signup for @${username ?? accountId}? This will delete the pending account.`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/reject`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username } })
       removeFromList(accountId)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Reject failed'))
+      alertApiError(err, 'Reject failed')
     } finally {
       setActionLoading(null)
     }

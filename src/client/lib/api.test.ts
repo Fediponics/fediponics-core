@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
-  apiFetch, onRateLimitUpdate, registerForbiddenHandler, wasElevationHandled, parseApiError, friendlyApiError,
+  apiFetch, apiSend, onRateLimitUpdate, registerForbiddenHandler, wasElevationHandled, parseApiError, friendlyApiError,
   ELEVATION_REQUIRED, MASTODON_403,
 } from './api.js'
 
@@ -116,6 +116,27 @@ describe('apiFetch', () => {
     const result = await apiFetch('/api/test')
 
     expect(result).toBe(fakeResponse)
+  })
+})
+
+describe('apiSend', () => {
+  it('sends `json` as a JSON body', async () => {
+    let captured: RequestInit | undefined
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+      captured = init
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    }))
+
+    await apiSend('/api/test', { method: 'POST', json: { a: 1 } })
+
+    expect(captured?.body).toBe('{"a":1}')
+    expect((captured?.headers as Headers).get('Content-Type')).toBe('application/json')
+  })
+
+  it('throws the parsed API error on a non-ok response', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'Domain already blocked' }), { status: 422 })))
+
+    await expect(apiSend('/api/test', { method: 'DELETE' })).rejects.toThrow('Domain already blocked')
   })
 })
 

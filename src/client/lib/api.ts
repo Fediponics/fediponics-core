@@ -112,3 +112,21 @@ export function apiFetch(input: string, init?: ApiFetchInit): Promise<Response> 
     return res
   })
 }
+
+// apiFetch that throws the parsed API error on a non-ok response. `json` is
+// sent as the JSON request body.
+export async function apiSend(input: string, init: ApiFetchInit & { json?: unknown } = {}): Promise<Response> {
+  const { json, ...rest } = init
+  const res = await apiFetch(input, json === undefined ? rest : {
+    ...rest,
+    headers: { 'Content-Type': 'application/json', ...(rest.headers as Record<string, string> | undefined) },
+    body: JSON.stringify(json),
+  })
+  if (!res.ok) throw new Error(await parseApiError(res))
+  return res
+}
+
+// Alerts a failed request's error; `fallback` covers a non-Error throw.
+export function alertApiError(err: unknown, fallback: string): void {
+  alert(friendlyApiError(err instanceof Error ? err.message : fallback))
+}

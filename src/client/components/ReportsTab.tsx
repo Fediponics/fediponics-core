@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError, parseApiError, wasElevationHandled } from '../lib/api.ts'
 import { refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
@@ -54,8 +54,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       if (showResolved) params.set('resolved', 'true')
       if (maxId) params.set('max_id', maxId)
       if (targetAccountId) params.set('target_account_id', targetAccountId)
-      const res = await apiFetch(`/api/admin/reports?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/reports?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setReports(data)
       setNextMaxId(next ?? null)
@@ -85,8 +84,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       const params = new URLSearchParams({ limit: '1' })
       if (username) params.set('username', username)
       if (domain) params.set('by_domain', domain)
-      const res = await apiFetch(`/api/admin/accounts?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/accounts?${params}`)
       const { data } = await res.json()
       if (!data || data.length === 0) {
         setSearchError('No account found')
@@ -401,7 +399,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       await loadPage(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setActionLoading(null)
       refreshTabBadges()

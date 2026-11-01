@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, FormEvent } from 'react'
-import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError, parseApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
@@ -39,8 +39,7 @@ export default function EmailDomainBlocksTab() {
     try {
       const params = new URLSearchParams({ limit: '20' })
       if (maxId) params.set('max_id', maxId)
-      const res = await apiFetch(`/api/admin/email_domain_blocks?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/email_domain_blocks?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setBlocks(data)
       setNextMaxId(next ?? null)
@@ -61,17 +60,12 @@ export default function EmailDomainBlocksTab() {
     if (!trimmed) return
     setSubmitting(true)
     try {
-      const res = await apiFetch('/api/admin/email_domain_blocks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain: trimmed }),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend('/api/admin/email_domain_blocks', { method: 'POST', json: { domain: trimmed } })
       setDomain('')
       pages.reset()
       await fetchBlocks()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to block email domain'))
+      alertApiError(err, 'Failed to block email domain')
     } finally {
       setSubmitting(false)
     }
@@ -127,11 +121,10 @@ export default function EmailDomainBlocksTab() {
     if (!confirm(`Remove email domain block for ${domain}?`)) return
     setDeleteLoading(id)
     try {
-      const res = await apiFetch(`/api/admin/email_domain_blocks/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/email_domain_blocks/${id}`, { method: 'DELETE' })
       await fetchBlocks(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to delete block'))
+      alertApiError(err, 'Failed to delete block')
     } finally {
       setDeleteLoading(null)
     }

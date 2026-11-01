@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError, parseApiError, wasElevationHandled } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
@@ -101,8 +101,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       if (search) params.set('username', search)
       if (maxId) params.set('max_id', maxId)
 
-      const res = await apiFetch(`/api/admin/accounts?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/accounts?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setAccounts(data)
       setNextMaxId(next ?? null)
@@ -137,7 +136,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setActionLoading(null)
     }
@@ -156,7 +155,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : `${label} failed`))
+      alertApiError(err, `${label} failed`)
     } finally {
       setActionLoading(null)
     }
@@ -173,7 +172,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Approve failed'))
+      alertApiError(err, 'Approve failed')
     } finally {
       setActionLoading(null)
     }
@@ -191,7 +190,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
       await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Reject failed'))
+      alertApiError(err, 'Reject failed')
     } finally {
       setActionLoading(null)
     }
@@ -209,7 +208,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       })
       if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to block email domain'))
+      alertApiError(err, 'Failed to block email domain')
     }
   }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, FormEvent } from 'react'
-import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { apiSend, alertApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
@@ -58,8 +58,7 @@ function DomainBlocksSection() {
     try {
       const params = new URLSearchParams({ limit: '200' })
       if (maxId) params.set('max_id', maxId)
-      const res = await apiFetch(`/api/admin/domain_blocks?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/domain_blocks?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setBlocks(data)
       setNextMaxId(next ?? null)
@@ -77,10 +76,9 @@ function DomainBlocksSection() {
     if (!form.domain.trim()) return
     setSubmitting(true)
     try {
-      const res = await apiFetch('/api/admin/domain_blocks', {
+      await apiSend('/api/admin/domain_blocks', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        json: {
           domain: form.domain.trim(),
           severity: form.severity,
           reject_media: form.reject_media,
@@ -88,15 +86,14 @@ function DomainBlocksSection() {
           private_comment: form.private_comment || undefined,
           public_comment: form.public_comment || undefined,
           obfuscate: form.obfuscate,
-        }),
+        },
       })
-      if (!res.ok) throw new Error(await parseApiError(res))
       setForm({ domain: '', severity: 'silence', reject_media: false, reject_reports: false, private_comment: '', public_comment: '', obfuscate: false })
       setShowForm(false)
       pages.reset()
       await fetchBlocks()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to add domain block'))
+      alertApiError(err, 'Failed to add domain block')
     } finally {
       setSubmitting(false)
     }
@@ -106,11 +103,10 @@ function DomainBlocksSection() {
     if (!confirm(`Remove block for ${domain}?`)) return
     setDeleteLoading(id)
     try {
-      const res = await apiFetch(`/api/admin/domain_blocks/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/domain_blocks/${id}`, { method: 'DELETE' })
       await fetchBlocks(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to delete block'))
+      alertApiError(err, 'Failed to delete block')
     } finally {
       setDeleteLoading(null)
     }
@@ -267,8 +263,7 @@ function DomainAllowsSection() {
     setLoading(true)
     setError('')
     try {
-      const res = await apiFetch('/api/admin/domain_allows')
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend('/api/admin/domain_allows')
       const data = await res.json()
       setAllows(Array.isArray(data) ? data : data.data ?? [])
     } catch (err) {
@@ -285,17 +280,12 @@ function DomainAllowsSection() {
     if (!newDomain.trim()) return
     setSubmitting(true)
     try {
-      const res = await apiFetch('/api/admin/domain_allows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain: newDomain.trim() }),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend('/api/admin/domain_allows', { method: 'POST', json: { domain: newDomain.trim() } })
       setNewDomain('')
       setShowForm(false)
       await fetchAllows()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to allow domain'))
+      alertApiError(err, 'Failed to allow domain')
     } finally {
       setSubmitting(false)
     }
@@ -305,11 +295,10 @@ function DomainAllowsSection() {
     if (!confirm(`Remove allow for ${domain}?`)) return
     setDeleteLoading(id)
     try {
-      const res = await apiFetch(`/api/admin/domain_allows/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/domain_allows/${id}`, { method: 'DELETE' })
       await fetchAllows()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to remove allow'))
+      alertApiError(err, 'Failed to remove allow')
     } finally {
       setDeleteLoading(null)
     }
