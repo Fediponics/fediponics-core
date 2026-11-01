@@ -77,6 +77,17 @@ describe('onboarding posts CRUD', () => {
     expect(res.status).toBe(400)
   })
 
+  it('rejects a non-boolean enabled on create, as update does', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/onboarding/posts')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ template: 'Hi', visibility: 'unlisted', delay_minutes: 0, enabled: 'yes' })
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('enabled must be a boolean')
+  })
+
   it('rejects a negative delay', async () => {
     const { cookie } = await env.seedSession()
     const res = await request(env.app)

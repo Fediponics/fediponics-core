@@ -1346,6 +1346,15 @@ describe('onboardAccountNow', () => {
     expect(dbMocks.deleteOnboardingSendsForAccount).toHaveBeenCalledWith('1', 'acct-1')
   })
 
+  it('reports a rate limit hit while resolving a quote, rather than skipping the quote post', async () => {
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ post_type: 'quote', quote_status_url: 'https://x.test/@a/1' })])
+    mastodonMocks.resolveStatusIdFromUrl.mockRejectedValue(new RateLimitError(null))
+    const result = await onboardAccountNow('1','acct-1', { force: true })
+    expect(result).toEqual({ ok: false, sent: 0, skipReason: null, error: 'Rate limited; try again shortly.' })
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+    expect(dbMocks.deleteOnboardingSendsForAccount).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['the operator turned automated posting off', () => scannerStateMocks.isScannerGloballyDisabled.mockReturnValue(true), 'Automated posting is disabled by the operator.'],
     ['no sending account is set', () => dbMocks.getOnboardingToken.mockReturnValue(null), 'No sending account is configured.'],

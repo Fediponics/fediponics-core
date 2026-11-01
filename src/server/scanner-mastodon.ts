@@ -4,6 +4,9 @@ import { assertAllowedMastodonMutation } from './mastodon-guards.js'
 import { instanceFetch } from './ssrf.js'
 import type { AdminAccount } from './scanner-types.js'
 import { safeHref } from '../shared/safe-href.js'
+import { parseLinkNext } from './mastodon-instance.js'
+
+export { parseLinkNext }
 
 interface RateLimitInfo { limit: number; remaining: number; reset: string }
 const SCANNER_RATE_LIMITS_MAX = 1000
@@ -334,14 +337,4 @@ export async function resolveStatusIdFromUrl(
   const { data } = await mastodonFetch(instanceUrl, accessToken, `/api/v2/search?${params}`)
   const statuses = (data as { statuses?: Array<{ id: string }> } | undefined)?.statuses
   return statuses?.[0]?.id ?? null
-}
-
-// Parses the "next" URL from a Link header.
-export function parseLinkNext(link: string | null): string | null {
-  if (!link) return null
-  for (const part of link.split(',')) {
-    const m = part.match(/<([^>]+)>;\s*rel="next"/)
-    if (m) return m[1]
-  }
-  return null
 }

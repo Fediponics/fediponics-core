@@ -3,6 +3,16 @@ import { instanceFetch } from './ssrf.js'
 // Timeout for interactive Mastodon calls. Scanner runs allow longer; see scanner-constants.
 export const MASTODON_TIMEOUT_MS = 10_000
 
+// The rel="next" URL from a Mastodon Link header, or null.
+export function parseLinkNext(link: string | null): string | null {
+  if (!link) return null
+  for (const part of link.split(',')) {
+    const url = part.match(/<([^>]+)>/)
+    if (url && /;\s*rel="next"/.test(part)) return url[1]
+  }
+  return null
+}
+
 type InstanceFetch = (url: string, init: { signal: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
 
 // Monthly active users from an instance's /api/v2/instance. Throws when the

@@ -6,7 +6,7 @@ import { getScannerScoringHook } from '../scanner-hooks.js'
 import { assertAllowedMastodonMutation, ForbiddenMastodonActionError } from '../mastodon-guards.js'
 import { tokenHasScope } from '../../shared/scope.js'
 import { instanceFetch } from '../ssrf.js'
-import { MASTODON_TIMEOUT_MS } from '../mastodon-instance.js'
+import { MASTODON_TIMEOUT_MS, parseLinkNext } from '../mastodon-instance.js'
 
 interface MastodonAccountResult { username?: string }
 
@@ -158,24 +158,12 @@ async function mastodonGet(session: ActiveSession, path: string, query: Record<s
   return res.json()
 }
 
-function parseLinkNextMaxId(linkHeader: string | null): string | null {
-  if (!linkHeader) return null
-  for (const part of linkHeader.split(',')) {
-    const urlMatch = part.match(/<([^>]+)>/)
-    const relMatch = part.match(/rel="([^"]+)"/)
-    if (urlMatch && relMatch && relMatch[1] === 'next') {
-      try {
-        return new URL(urlMatch[1]).searchParams.get('max_id')
-      } catch { return null }
-    }
-  }
-  return null
-}
-
 async function mastodonGetPaginated(session: ActiveSession, path: string, query: Record<string, string> = {}) {
   const res = await mastodonRequest(session, 'GET', path, { query })
   const data = await res.json()
-  const nextMaxId = parseLinkNextMaxId(res.headers.get('link'))
+  const next = parseLinkNext(res.headers.get('link'))
+  let nextMaxId: string | null = null
+  try { nextMaxId = next ? new URL(next).searchParams.get('max_id') : null } catch { /* malformed URL: no next page */ }
   return { data, nextMaxId }
 }
 

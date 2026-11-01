@@ -217,6 +217,31 @@ export function imagePostsHeldBackWarning(token: Pick<Token, 'scope'> | null, po
   return 'Onboarding posts with an image are not sending: the selected account granted write access before image uploads needed their own permission. That account needs to sign out and sign in again to renew it.'
 }
 
+// The quoted status is the same for every account, so each quote-type post's
+// URL is resolved once per send. A null entry means "couldn't resolve now";
+// those posts are skipped until it does. A rate limit is rethrown so the
+// caller can pause.
+async function resolveQuoteTargets(
+  instanceId: string, instance: Instance, token: Token, posts: OnboardingPost[],
+): Promise<Map<number, string | null>> {
+  const targets = new Map<number, string | null>()
+  for (const post of posts) {
+    if (post.post_type !== 'quote') continue
+    try {
+      const statusId = await resolveStatusIdFromUrl(instance.instance_url, token.access_token, post.quote_status_url!)
+      targets.set(post.id, statusId)
+      if (statusId === null) {
+        console.warn(`[onboarding:${instanceId}] Post ${post.id}: could not resolve quote_status_url "${post.quote_status_url}"`)
+      }
+    } catch (err) {
+      if (err instanceof RateLimitError) throw err
+      console.error(`[onboarding:${instanceId}] Post ${post.id}: failed to resolve quote target:`, err)
+      targets.set(post.id, null)
+    }
+  }
+  return targets
+}
+
 interface DeliverResult {
   // How many posts actually went out this call (for pacing bookkeeping).
   sent: number
@@ -381,28 +406,14 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
     return
   }
 
-  // The quoted status is the same for every account this tick, so resolve
-  // each quote-type post's URL once up front. A null entry means
-  // "couldn't resolve this tick" — those posts are skipped below until
-  // the URL resolves (or the admin fixes it).
-  const quoteTargets = new Map<number, string | null>()
-  for (const post of posts) {
-    if (post.post_type !== 'quote') continue
-    try {
-      const statusId = await resolveStatusIdFromUrl(instance.instance_url, token.access_token, post.quote_status_url!)
-      quoteTargets.set(post.id, statusId)
-      if (statusId === null) {
-        console.warn(`[onboarding:${instanceId}] Post ${post.id}: could not resolve quote_status_url "${post.quote_status_url}" this tick`)
-      }
-    } catch (err) {
-      if (err instanceof RateLimitError) {
-        console.warn(`[onboarding:${instanceId}] Rate limited resolving quote targets, will retry next tick`)
-        await setOnboardingBudgetWarning(instanceId, 'Onboarding hit the sending token\'s API rate limit and paused for this cycle. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.')
-        return
-      }
-      console.error(`[onboarding:${instanceId}] Post ${post.id}: failed to resolve quote target:`, err)
-      quoteTargets.set(post.id, null)
-    }
+  let quoteTargets: Map<number, string | null>
+  try {
+    quoteTargets = await resolveQuoteTargets(instanceId, instance, token, posts)
+  } catch (err) {
+    if (!(err instanceof RateLimitError)) throw err
+    console.warn(`[onboarding:${instanceId}] Rate limited resolving quote targets, will retry next tick`)
+    await setOnboardingBudgetWarning(instanceId, 'Onboarding hit the sending token\'s API rate limit and paused for this cycle. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.')
+    return
   }
 
 
@@ -570,19 +581,17 @@ export async function onboardAccountNow(
     return { ok: false, sent: 0, skipReason: null, error: 'The account is not yet approved and confirmed.' }
   }
 
+  let quoteTargets: Map<number, string | null>
+  try {
+    quoteTargets = await resolveQuoteTargets(instanceId, instance, token, posts)
+  } catch (err) {
+    if (err instanceof RateLimitError) return { ok: false, sent: 0, skipReason: null, error: 'Rate limited; try again shortly.' }
+    throw err
+  }
+
   // Re-send: clear prior send records so UNIQUE(post, account) doesn't
   // skip posts that already went out.
   if (opts.force) deleteOnboardingSendsForAccount(instanceId, account.id)
-
-  const quoteTargets = new Map<number, string | null>()
-  for (const post of posts) {
-    if (post.post_type !== 'quote') continue
-    try {
-      quoteTargets.set(post.id, await resolveStatusIdFromUrl(instance.instance_url, token.access_token, post.quote_status_url!))
-    } catch {
-      quoteTargets.set(post.id, null)
-    }
-  }
 
   const nowSeconds = nowUnix()
   const result = await deliverOnboardingPosts(
