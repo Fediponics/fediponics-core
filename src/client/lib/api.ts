@@ -113,6 +113,9 @@ export function apiFetch(input: string, init?: ApiFetchInit): Promise<Response> 
   })
 }
 
+// Thrown by apiSend when apiFetch already prompted the user about the error.
+export class HandledApiError extends Error {}
+
 // apiFetch that throws the parsed API error on a non-ok response. `json` is
 // sent as the JSON request body.
 export async function apiSend(input: string, init: ApiFetchInit & { json?: unknown } = {}): Promise<Response> {
@@ -122,11 +125,15 @@ export async function apiSend(input: string, init: ApiFetchInit & { json?: unkno
     headers: { 'Content-Type': 'application/json', ...(rest.headers as Record<string, string> | undefined) },
     body: JSON.stringify(json),
   })
-  if (!res.ok) throw new Error(await parseApiError(res))
+  if (!res.ok) {
+    const msg = await parseApiError(res)
+    throw wasElevationHandled(res) ? new HandledApiError(msg) : new Error(msg)
+  }
   return res
 }
 
 // Alerts a failed request's error; `fallback` covers a non-Error throw.
 export function alertApiError(err: unknown, fallback: string): void {
+  if (err instanceof HandledApiError) return
   alert(friendlyApiError(err instanceof Error ? err.message : fallback))
 }

@@ -21,7 +21,7 @@ function stats(overrides: Record<string, unknown> = {}) {
 }
 
 function jsonResponse(body: unknown, ok = true) {
-  return { ok, json: async () => body }
+  return { ok, json: async () => body, text: async () => JSON.stringify(body) }
 }
 
 describe('DomainRdapCacheTab — loading & error', () => {

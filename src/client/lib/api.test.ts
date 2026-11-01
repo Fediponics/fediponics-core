@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   apiFetch, apiSend, onRateLimitUpdate, registerForbiddenHandler, wasElevationHandled, parseApiError, friendlyApiError,
-  ELEVATION_REQUIRED, MASTODON_403,
+  alertApiError, HandledApiError, ELEVATION_REQUIRED, MASTODON_403,
 } from './api.js'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -189,6 +189,19 @@ describe('apiFetch — refused requests (403)', () => {
 
     expect(handler).toHaveBeenCalledWith('Confirm your authority first.')
     expect(wasElevationHandled(res)).toBe(true)
+  })
+
+  it('apiSend marks an already-prompted refusal so alertApiError stays quiet', async () => {
+    stubWindow(false)
+    const alert = vi.fn()
+    vi.stubGlobal('alert', alert)
+    refuse({ error: ELEVATION_REQUIRED })
+
+    const err = await apiSend('/api/x', { method: 'POST' }).catch((e: unknown) => e)
+
+    expect(err).toBeInstanceOf(HandledApiError)
+    alertApiError(err, 'Failed')
+    expect(alert).not.toHaveBeenCalled()
   })
 
   it('leaves an unrecognised or unreadable 403 to the caller', async () => {

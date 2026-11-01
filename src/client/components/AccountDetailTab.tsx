@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiFetch, apiSend, alertApiError, parseApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiSend, alertApiError } from '../lib/api.ts'
 import { sanitizeHtml, hasRenderableContent } from '../lib/sanitize.ts'
 import { countryFlag } from '../../shared/countryFlag.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
@@ -112,12 +112,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     if (!confirm(`Perform action "${type}" on this account?`)) return
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, username: account?.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username: account?.username } })
       await fetchAccount()
     } catch (err) {
       alertApiError(err, 'Action failed')
@@ -131,12 +126,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     if (!confirm(`${label} this account?`)) return
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: account?.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username: account?.username } })
       await fetchAccount()
     } catch (err) {
       alertApiError(err, `${label} failed`)
@@ -148,12 +138,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
   const approve = async () => {
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: account?.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/approve`, { method: 'POST', json: { username: account?.username } })
       await fetchAccount()
     } catch (err) {
       alertApiError(err, 'Approve failed')
@@ -167,12 +152,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     if (!confirm(`Reject signup for @${account.username}? This will delete the pending account.`)) return
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/reject`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: account.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username: account.username } })
       navigate(`/${new URL(instanceUrl).hostname}/accounts`)
     } catch (err) {
       alertApiError(err, 'Reject failed')

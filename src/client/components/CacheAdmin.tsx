@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { apiFetch } from '../lib/api.ts'
+import { apiSend, alertApiError, friendlyApiError, HandledApiError } from '../lib/api.ts'
 
 // Building blocks shared by the app-admin cache pages.
 
@@ -53,21 +53,24 @@ export function CacheSettingsForm({ endpoint, ttlDays, maxRows, rowsKey, rowsLab
   const [rows, setRows] = useState(String(maxRows))
   const [saving, setSaving] = useState(false)
   const [saveMsg, setSaveMsg] = useState('')
+  // Follow new server values after a reload, so a save can't revert them,
+  // except in a field the admin has edited.
+  const [shown, setShown] = useState({ ttlDays, maxRows })
+  if (shown.ttlDays !== ttlDays || shown.maxRows !== maxRows) {
+    if (ttl === String(shown.ttlDays)) setTtl(String(ttlDays))
+    if (rows === String(shown.maxRows)) setRows(String(maxRows))
+    setShown({ ttlDays, maxRows })
+  }
 
   const save = async () => {
     setSaving(true)
     setSaveMsg('')
     try {
-      const res = await apiFetch(`${endpoint}/settings`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttl_days: Number(ttl), [rowsKey]: Number(rows) }),
-      })
-      if (!res.ok) throw new Error((await res.json() as { error: string }).error)
+      await apiSend(`${endpoint}/settings`, { method: 'PUT', json: { ttl_days: Number(ttl), [rowsKey]: Number(rows) } })
       setSaveMsg('Saved')
       await onSaved()
     } catch (e) {
-      setSaveMsg(e instanceof Error ? e.message : 'Error saving')
+      if (!(e instanceof HandledApiError)) setSaveMsg(friendlyApiError(e instanceof Error ? e.message : 'Error saving'))
     } finally {
       setSaving(false)
     }
@@ -126,11 +129,14 @@ export function PurgeButton({ path, count, label, confirmText, title, tone = 'da
     if (confirmText && !confirm(confirmText)) return
     setPurging(true)
     try {
-      await apiFetch(path, { method: 'POST' })
-      await onDone()
+      await apiSend(path, { method: 'POST' })
+    } catch (err) {
+      alertApiError(err, 'Purge failed')
+      return
     } finally {
       setPurging(false)
     }
+    await onDone()
   }
   return (
     <button

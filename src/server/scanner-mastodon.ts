@@ -6,8 +6,6 @@ import type { AdminAccount } from './scanner-types.js'
 import { safeHref } from '../shared/safe-href.js'
 import { parseLinkNext } from './mastodon-instance.js'
 
-export { parseLinkNext }
-
 interface RateLimitInfo { limit: number; remaining: number; reset: string }
 const SCANNER_RATE_LIMITS_MAX = 1000
 const scannerRateLimits = new Map<string, RateLimitInfo>()

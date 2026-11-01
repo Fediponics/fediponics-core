@@ -176,7 +176,7 @@ describe('runScan — when not to scan', () => {
     const state = getState(instanceId)
 
     state.rateLimitedUntil = new Date(Date.now() + 60_000)
-    expect(await runScan(instanceId)).toMatchObject({ checked: 0 })
+    expect(await runScan(instanceId)).toMatchObject({ checked: 0, error: expect.stringMatching(/429/) })
     expect(mastodon.urls).toEqual([])
 
     state.rateLimitedUntil = new Date(Date.now() - 1)

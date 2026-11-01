@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { parseLinkNext, getScannerState, computeInitialDelay, applyStartupJitter, hashUnitInterval } from './scanner.js'
+import { getScannerState, computeInitialDelay, applyStartupJitter, hashUnitInterval } from './scanner.js'
+import { parseLinkNext } from './mastodon-instance.js'
 
 describe('parseLinkNext', () => {
   it('returns null for null input', () => {

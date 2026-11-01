@@ -9,16 +9,15 @@ import { getScannerScoringHook } from './scanner-hooks.js'
 import { buildScoringOptions, getActiveIpReputationConfig, getSfsRegion } from './scanner-scoring-options.js'
 import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
 import type { ScannerConfig } from './db/scanner-config.js'
-import type { ScanRunResult } from './scanner-types.js'
+import type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
 import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { fetchActiveMonth } from './mastodon-instance.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
-import type { ScannerActionTrigger } from '../shared/scanner-action-types.js'
+import type { ScannerAction, ScannerActionTrigger } from '../shared/scanner-action-types.js'
 
-export { parseLinkNext } from './scanner-mastodon.js'
 export type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 export { getScannerState, clearScannerError, buildScannerStatePayload, isScannerGloballyDisabled, willDeleteTokenOnLogout, withTokenFate, broadcastState } from './scanner-state.js'
 
@@ -161,6 +160,37 @@ export interface RunScanOptions {
   trigger?: ScannerActionTrigger
 }
 
+const REINSTATED_REASON = 'Action skipped — account was manually reinstated by an admin'
+
+const RATE_LIMITED_ERROR = 'Mastodon returned 429 (rate limited). Try again after the window resets.'
+
+// Pauses the scheduled scanner; every scan of an instance shares its token.
+function noteRateLimited(instanceId: string, err: RateLimitError): void {
+  getState(instanceId).rateLimitedUntil = err.resetAt
+  broadcastState(instanceId)
+  console.warn(`[scanner:${instanceId}] Rate limited until ${err.resetAt.toISOString()}`)
+}
+
+// The scanner won't act again on an account an admin reinstated.
+function reinstatedPreview(entry: DryRunEntry): DryRunEntry {
+  return entry.predicted_action === 'none'
+    ? entry
+    : { ...entry, predicted_action: 'none', reasons: [...entry.reasons, REINSTATED_REASON] }
+}
+
+// Logs an admin's reinstatement once: the record written here is what stops a repeat.
+async function recordReinstatement(
+  instanceId: string, account: AdminAccount, prevAction: Exclude<Action, 'none'>, latestLogged: ScannerAction | undefined,
+): Promise<void> {
+  const reversalAction = reversalActionToRecord(prevAction, latestLogged)
+  if (!reversalAction) return
+  await recordScannerAction({
+    instanceId, accountId: account.id, action: reversalAction,
+    source: 'admin', username: account.username, score: null,
+    notify: false,
+  })
+}
+
 export async function runScan(instanceId: string, dryRun = false, options: RunScanOptions = {}): Promise<ScanRunResult> {
   const state = getState(instanceId)
   const empty: ScanRunResult = { checked: 0, actioned: 0, dry_run: dryRun, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0 }
@@ -188,7 +218,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
   try {
     if (state.rateLimitedUntil) {
-      if (Date.now() < state.rateLimitedUntil.getTime()) return empty
+      // A targeted scan may have hit the limit, so say why nothing ran.
+      if (Date.now() < state.rateLimitedUntil.getTime()) return { ...empty, error: RATE_LIMITED_ERROR }
       // Window has reset — clear it so the state payload stops broadcasting a
       // stale timestamp.
       state.rateLimitedUntil = null
@@ -296,23 +327,13 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       if (prevAction) {
         if (wasReversed(prevAction, account)) {
           if (action !== 'none') {
-            reasons.push('Action skipped — account was manually reinstated by an admin')
+            reasons.push(REINSTATED_REASON)
             action = 'none'
           }
           // Record the reinstatement so it appears in the action log — even
           // when the score has since dropped below the action thresholds.
           if (!dryRun) {
-            const reversalAction = reversalActionToRecord(
-              prevAction, allLatestActionsByAccount.get(account.id)?.action
-            )
-            // Once per reversal: the record written here is what stops a repeat.
-            if (reversalAction) {
-              await recordScannerAction({
-                instanceId, accountId: account.id, action: reversalAction,
-                source: 'admin', username: account.username, score: null,
-                notify: false,
-              })
-            }
+            await recordReinstatement(instanceId, account, prevAction, allLatestActionsByAccount.get(account.id)?.action)
           }
         }
       }
@@ -467,9 +488,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
   } catch (err) {
     let errorMsg: string
     if (err instanceof RateLimitError) {
-      state.rateLimitedUntil = err.resetAt
+      noteRateLimited(instanceId, err)
       errorMsg = `Mastodon returned 429 (rate limited). Scanner paused — resumes after window reset.`
-      console.warn(`[scanner:${instanceId}] Rate limited until ${err.resetAt.toISOString()}`)
     } else if (err instanceof Error && err.name === 'TimeoutError') {
       errorMsg = `${err.message}. Will retry on next run.`
       console.warn(`[scanner:${instanceId}] ${err.message}`)
@@ -517,7 +537,10 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${encodeURIComponent(accountId)}`)
         .then((r) => ({ ok: true as const, account: r.data as AdminAccount }))
-        .catch((err) => ({ ok: false as const, error: err })),
+        .catch((err) => {
+          if (err instanceof RateLimitError) throw err
+          return { ok: false as const, error: err }
+        }),
     ])
 
     if (!accountLookup.ok) {
@@ -535,7 +558,8 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       instanceId, instanceUrl: instance_url, accounts: [account],
     })) ?? null
 
-    const { previewEntry, ipqs_api_calls, ipqs_cache_hits, service_errors } = await scoreAccountForPreview({
+    const prevAction = (await getLatestScannerActionsByAccount(instanceId, [account.id])).get(account.id)
+    const scored = await scoreAccountForPreview({
       account,
       instanceLanguage,
       instanceUrl: instance_url,
@@ -550,6 +574,8 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       inviteBatch,
       crossInstanceContrib,
     })
+    const { ipqs_api_calls, ipqs_cache_hits, service_errors } = scored
+    const previewEntry = prevAction && wasReversed(prevAction, account) ? reinstatedPreview(scored.previewEntry) : scored.previewEntry
 
     return {
       checked: 1,
@@ -564,6 +590,10 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       ],
     }
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      noteRateLimited(instanceId, err)
+      return { ...empty, error: RATE_LIMITED_ERROR }
+    }
     const errorMsg = err instanceof Error ? err.message : 'Unknown error'
     console.error(`[scanner:${instanceId}] Account scan error:`, err)
     Sentry.withScope(scope => {
@@ -635,6 +665,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         if (!match) return { username, error: 'Not found' as const, account: null }
         return { username, error: null, account: match }
       } catch (err) {
+        if (err instanceof RateLimitError) throw err
         return { username, error: err instanceof Error ? err.message : 'Lookup failed', account: null }
       }
     })
@@ -683,9 +714,11 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     // handle scan never owns the full instance snapshot (see upsertAccountScanResult
     // call below, which upserts without pruning other accounts' rows).
     const scanRunId = dryRun ? 0 : Date.now()
-    const prevActionsByAccountId = dryRun
-      ? new Map<string, Exclude<Action, 'none'>>()
-      : await getLatestScannerActionsByAccount(instanceId, foundAccounts.map((a) => a.id))
+    const foundIds = foundAccounts.map((a) => a.id)
+    const [prevActionsByAccountId, allLatestActionsByAccount] = await Promise.all([
+      getLatestScannerActionsByAccount(instanceId, foundIds),
+      dryRun ? null : getLatestActionsByAccount(instanceId, foundIds),
+    ])
 
     for (let i = 0; i < scored.length; i++) {
       const r = scored[i]
@@ -693,10 +726,14 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       ipqsApiCalls += r.ipqs_api_calls
       ipqsCacheHits += r.ipqs_cache_hits
       r.service_errors?.forEach((e) => allServiceErrors.add(e))
+      // As in runScan: never re-apply an action an admin has since reversed.
+      const prevAction = prevActionsByAccountId.get(account.id)
+      const reinstated = prevAction && wasReversed(prevAction, account) ? prevAction : null
 
       if (dryRun) {
-        if (r.previewEntry.predicted_action !== 'none') actioned++
-        preview.push(r.previewEntry)
+        const entry = reinstated ? reinstatedPreview(r.previewEntry) : r.previewEntry
+        if (entry.predicted_action !== 'none') actioned++
+        preview.push(entry)
         continue
       }
 
@@ -704,11 +741,12 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       // forced suspended:false scoreAccountForPreview uses for its prediction)
       // so an already-actioned account isn't re-actioned.
       let action = decideAction(r.score, config, account)
-      // As in runScan: never re-apply an action an admin has since reversed.
-      const prevAction = prevActionsByAccountId.get(account.id)
-      if (action !== 'none' && prevAction && wasReversed(prevAction, account)) {
-        r.reasons.push('Action skipped — account was manually reinstated by an admin')
-        action = 'none'
+      if (reinstated) {
+        if (action !== 'none') {
+          r.reasons.push(REINSTATED_REASON)
+          action = 'none'
+        }
+        await recordReinstatement(instanceId, account, reinstated, allLatestActionsByAccount?.get(account.id)?.action)
       }
       let didAction = false
       if (action !== 'none') {
@@ -782,8 +820,8 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     }
   } catch (err) {
     if (err instanceof RateLimitError) {
-      console.warn(`[scanner:${instanceId}] Handle scan rate limited until ${err.resetAt.toISOString()}`)
-      return { ...empty, error: 'Mastodon returned 429 (rate limited). Try again after the window resets.' }
+      noteRateLimited(instanceId, err)
+      return { ...empty, error: RATE_LIMITED_ERROR }
     }
     const errorMsg = err instanceof Error ? err.message : 'Unknown error'
     console.error(`[scanner:${instanceId}] Handle scan error:`, err)

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { apiFetch, apiSend, alertApiError, parseApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError } from '../lib/api.ts'
 import { refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
@@ -395,8 +395,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     setActionLoading(report.id)
     try {
       const action = report.action_taken ? 'reopen' : 'resolve'
-      const res = await apiFetch(`/api/admin/reports/${report.id}/${action}`, { method: 'POST' })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/reports/${report.id}/${action}`, { method: 'POST' })
       await loadPage(pages.current)
     } catch (err) {
       alertApiError(err, 'Action failed')

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { apiFetch, apiSend, alertApiError, parseApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
@@ -128,12 +128,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!confirm(`Perform action "${type}" on this account?`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username } })
       await fetchAccounts(pages.current)
     } catch (err) {
       alertApiError(err, 'Action failed')
@@ -147,12 +142,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!confirm(`${label} this account?`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username } })
       await fetchAccounts(pages.current)
     } catch (err) {
       alertApiError(err, `${label} failed`)
@@ -164,12 +154,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
   const approve = async (accountId: string, username: string) => {
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/approve`, { method: 'POST', json: { username } })
       await fetchAccounts(pages.current)
     } catch (err) {
       alertApiError(err, 'Approve failed')
@@ -182,12 +167,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!confirm(`Reject signup for @${username}? This will delete the pending account.`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/reject`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username } })
       await fetchAccounts(pages.current)
     } catch (err) {
       alertApiError(err, 'Reject failed')
@@ -201,12 +181,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!domain) return
     if (!confirm(`Block all signups from email domain "${domain}"?`)) return
     try {
-      const res = await apiFetch('/api/admin/email_domain_blocks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend('/api/admin/email_domain_blocks', { method: 'POST', json: { domain } })
     } catch (err) {
       alertApiError(err, 'Failed to block email domain')
     }
