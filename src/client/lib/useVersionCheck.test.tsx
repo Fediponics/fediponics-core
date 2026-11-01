@@ -14,8 +14,8 @@ vi.mock('virtual:pwa-register/react', () => ({
   useRegisterSW: (options: SWOptions) => { swOptions = options; return { updateServiceWorker } },
 }))
 
-const HOUR = 60 * 60 * 1000
 const MINUTE = 60 * 1000
+const POLL = 30 * MINUTE
 
 function worker() {
   return { postMessage: vi.fn() } as unknown as ServiceWorker & { postMessage: ReturnType<typeof vi.fn> }
@@ -38,7 +38,7 @@ async function renderVersionCheck() {
 }
 
 describe('useVersionCheck', () => {
-  let location: { reload: ReturnType<typeof vi.fn> }
+  let location: { reload: ReturnType<typeof vi.fn>; assign: ReturnType<typeof vi.fn>; origin: string; pathname: string }
 
   beforeEach(() => {
     registration.waiting = null
@@ -49,8 +49,9 @@ describe('useVersionCheck', () => {
       value: { getRegistration: vi.fn(async () => registration) },
     })
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
-    location = { reload: vi.fn() }
+    location = { reload: vi.fn(), assign: vi.fn(), origin: new URL(document.baseURI).origin, pathname: '/current' }
     vi.stubGlobal('location', location)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
   })
 
   afterEach(() => {
@@ -111,6 +112,148 @@ describe('useVersionCheck', () => {
     })
   })
 
+  describe('automatic update', () => {
+    // Only timers: waitFor and the hook's promises still need real microtasks.
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] }) })
+
+    async function withUpdate() {
+      const hook = await renderVersionCheck()
+      registration.waiting = worker()
+      act(() => { swOptions.onNeedRefresh!() })
+      await vi.waitFor(() => expect(hook.result.current.updateAvailable).toBe(true))
+      return hook
+    }
+
+    async function settle() {
+      await act(async () => { await Promise.resolve() })
+    }
+
+    describe('in a hidden tab', () => {
+      it('applies the update once the tab has been hidden for five minutes', async () => {
+        await withUpdate()
+        act(() => { setVisibility('hidden') })
+        act(() => { vi.advanceTimersByTime(5 * MINUTE - 1) })
+        await settle()
+        expect(updateServiceWorker).not.toHaveBeenCalled()
+        act(() => { vi.advanceTimersByTime(1) })
+        await vi.waitFor(() => expect(updateServiceWorker).toHaveBeenCalledWith(true))
+        swOptions.onNeedReload!()
+        expect(location.reload).toHaveBeenCalledTimes(1)
+      })
+
+      it('starts the wait over when the tab comes back in between', async () => {
+        await withUpdate()
+        act(() => { setVisibility('hidden') })
+        act(() => { vi.advanceTimersByTime(4 * MINUTE) })
+        act(() => { setVisibility('visible') })
+        act(() => { setVisibility('hidden') })
+        act(() => { vi.advanceTimersByTime(4 * MINUTE) })
+        await settle()
+        expect(updateServiceWorker).not.toHaveBeenCalled()
+      })
+
+      it('counts a tab already hidden when the update arrives', async () => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        await withUpdate()
+        act(() => { vi.advanceTimersByTime(5 * MINUTE) })
+        await vi.waitFor(() => expect(updateServiceWorker).toHaveBeenCalledWith(true))
+      })
+
+      it('leaves a tab alone while a field has focus', async () => {
+        const input = document.body.appendChild(document.createElement('input'))
+        input.focus()
+        try {
+          await withUpdate()
+          act(() => { setVisibility('hidden') })
+          act(() => { vi.advanceTimersByTime(5 * MINUTE) })
+          await settle()
+          expect(updateServiceWorker).not.toHaveBeenCalled()
+        } finally {
+          input.remove()
+        }
+      })
+
+      it('holds off while work is in progress, and resumes once released', async () => {
+        await withUpdate()
+        // After withUpdate's module reset, so it's the instance the hook uses.
+        const { holdAutoUpdate } = await import('./autoUpdateHold.ts')
+        const release = holdAutoUpdate()
+        act(() => { setVisibility('hidden') })
+        act(() => { vi.advanceTimersByTime(5 * MINUTE) })
+        await settle()
+        expect(updateServiceWorker).not.toHaveBeenCalled()
+        act(() => { release() })
+        act(() => { vi.advanceTimersByTime(5 * MINUTE) })
+        await vi.waitFor(() => expect(updateServiceWorker).toHaveBeenCalledWith(true))
+      })
+
+      it('does nothing while no update is waiting', async () => {
+        await renderVersionCheck()
+        act(() => { setVisibility('hidden') })
+        act(() => { vi.advanceTimersByTime(5 * MINUTE) })
+        await settle()
+        expect(updateServiceWorker).not.toHaveBeenCalled()
+        expect(location.reload).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('on an in-app link click', () => {
+      let link: HTMLAnchorElement
+      beforeEach(() => {
+        link = document.body.appendChild(document.createElement('a'))
+        link.href = '/other'
+      })
+      afterEach(() => { link.remove() })
+
+      function click(init: MouseEventInit = {}) {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ...init })
+        link.dispatchEvent(event)
+        return event
+      }
+
+      it('loads the link target on the new build instead of routing in place', async () => {
+        await withUpdate()
+        expect(click().defaultPrevented).toBe(true)
+        await vi.waitFor(() => expect(updateServiceWorker).toHaveBeenCalledWith(true))
+        swOptions.onNeedReload!()
+        expect(location.assign).toHaveBeenCalledWith(new URL('/other', document.baseURI).href)
+        expect(location.reload).not.toHaveBeenCalled()
+      })
+
+      it('goes straight to the target when another tab already activated the worker', async () => {
+        await withUpdate()
+        registration.waiting = null
+        click()
+        await vi.waitFor(() => expect(location.assign).toHaveBeenCalledTimes(1))
+      })
+
+      it('leaves new-tab, external, and same-page links alone', async () => {
+        await withUpdate()
+        expect(click({ metaKey: true }).defaultPrevented).toBe(false)
+        link.target = '_blank'
+        expect(click().defaultPrevented).toBe(false)
+        link.removeAttribute('target')
+        link.href = 'https://example.com/other'
+        expect(click().defaultPrevented).toBe(false)
+        link.href = location.pathname
+        expect(click().defaultPrevented).toBe(false)
+      })
+
+      it('leaves links alone while work is in progress', async () => {
+        await withUpdate()
+        const { holdAutoUpdate } = await import('./autoUpdateHold.ts')
+        const release = holdAutoUpdate()
+        expect(click().defaultPrevented).toBe(false)
+        release()
+      })
+
+      it('leaves links alone while no update is waiting', async () => {
+        await renderVersionCheck()
+        expect(click().defaultPrevented).toBe(false)
+      })
+    })
+  })
+
   describe('polling for updates', () => {
     beforeEach(() => { vi.useFakeTimers() })
 
@@ -119,13 +262,13 @@ describe('useVersionCheck', () => {
       swOptions.onRegisteredSW!('/sw.js', registration as unknown as ServiceWorkerRegistration)
     }
 
-    it('checks for a new worker every hour', async () => {
+    it('checks for a new worker every 30 minutes', async () => {
       await registered()
-      vi.advanceTimersByTime(HOUR - 1)
+      vi.advanceTimersByTime(POLL - 1)
       expect(registration.update).not.toHaveBeenCalled()
       vi.advanceTimersByTime(1)
       expect(registration.update).toHaveBeenCalledTimes(1)
-      vi.advanceTimersByTime(HOUR)
+      vi.advanceTimersByTime(POLL)
       expect(registration.update).toHaveBeenCalledTimes(2)
     })
 
@@ -146,23 +289,23 @@ describe('useVersionCheck', () => {
     it('skips the check while offline', async () => {
       await registered()
       Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
-      vi.advanceTimersByTime(HOUR)
+      vi.advanceTimersByTime(POLL)
       expect(registration.update).not.toHaveBeenCalled()
     })
 
     it('swallows a failed check and tries again next time', async () => {
       await registered()
       registration.update.mockRejectedValueOnce(new Error('offline'))
-      vi.advanceTimersByTime(HOUR)
+      vi.advanceTimersByTime(POLL)
       await Promise.resolve()
-      vi.advanceTimersByTime(HOUR)
+      vi.advanceTimersByTime(POLL)
       expect(registration.update).toHaveBeenCalledTimes(2)
     })
 
     it('does nothing without a registration', async () => {
       await renderVersionCheck()
       swOptions.onRegisteredSW!('/sw.js', undefined)
-      vi.advanceTimersByTime(HOUR)
+      vi.advanceTimersByTime(POLL)
       expect(registration.update).not.toHaveBeenCalled()
     })
   })

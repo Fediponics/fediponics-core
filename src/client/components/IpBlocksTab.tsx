@@ -4,6 +4,7 @@ import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
 import { useCursorPages } from '../lib/useCursorPages.ts'
+import { holdAutoUpdate } from '../lib/autoUpdateHold.ts'
 
 interface IpBlock {
   id: string
@@ -78,7 +79,11 @@ export default function IpBlocksTab() {
       e.returnValue = ''
     }
     window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
+    const releaseUpdateHold = holdAutoUpdate()
+    return () => {
+      window.removeEventListener('beforeunload', handler)
+      releaseUpdateHold()
+    }
   }, [bulkSubmitting])
 
   const handleSubmit = async (e: FormEvent) => {

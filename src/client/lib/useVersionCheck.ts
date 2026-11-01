@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRegisterSW } from 'virtual:pwa-register/react'
+import { autoUpdateHeld, onAutoUpdateRelease } from './autoUpdateHold.ts'
 
 // A new service worker that finished installing during an earlier page load
 // sits in "waiting" until every tab on the old one is gone - and a plain
@@ -17,8 +18,19 @@ async function currentWaiting(): Promise<ServiceWorker | null> {
   return registration?.waiting ?? null
 }
 
-const UPDATE_POLL_MS = 60 * 60 * 1000
+const UPDATE_POLL_MS = 30 * 60 * 1000
 const MIN_VISIBLE_CHECK_GAP_MS = 5 * 60 * 1000
+const HIDDEN_RELOAD_DELAY_MS = 5 * 60 * 1000
+
+function loadNewBuild(href: string | null): void {
+  if (href) window.location.assign(href)
+  else window.location.reload()
+}
+
+function isEditing(): boolean {
+  const el = document.activeElement
+  return el instanceof HTMLElement && (el.isContentEditable || el.matches('input, textarea, select'))
+}
 
 // Browsers only re-check sw.js on real navigations (or ~daily), and in-app
 // route changes don't count, so a long-lived tab would never see a new build.
@@ -40,11 +52,13 @@ function pollForUpdates(registration: ServiceWorkerRegistration): void {
 // is only detected when a frontend-affecting file actually changed - unlike
 // polling a server-restart signal, which fires on every deploy including
 // backend-only ones.
-export function useVersionCheck(): { updateAvailable: boolean; applyUpdate: () => void } {
+export function useVersionCheck(): { updateAvailable: boolean; applyUpdate: () => void; autoApplyUpdate: () => void } {
   const [updateAvailable, setUpdateAvailable] = useState(false)
-  // Set once the user clicks Refresh, so the reload below only ever follows
-  // an explicit click.
+  // Set once this tab decides to update, so the reload below never follows
+  // another tab's activation.
   const accepted = useRef(false)
+  // Where to land once the new build takes over; unset means reload in place.
+  const target = useRef<string | null>(null)
 
   const { updateServiceWorker } = useRegisterSW({
     onRegisteredSW(_swUrl, registration) {
@@ -52,7 +66,7 @@ export function useVersionCheck(): { updateAvailable: boolean; applyUpdate: () =
     },
     onNeedRefresh() {
       void Promise.all([waitingAtLoad, currentWaiting()]).then(([atLoad, waiting]) => {
-        // Navigations are NetworkFirst (see vite.config.ts), so a page that
+        // Navigations go to the network (see vite.config.ts), so a page that
         // loaded with this worker already waiting is already running the new
         // build - there's nothing to prompt for. Just let the worker take
         // over, or the prompt would come back on every refresh until clicked.
@@ -64,20 +78,69 @@ export function useVersionCheck(): { updateAvailable: boolean; applyUpdate: () =
     // unconditionally, which would also reload after the silent takeover
     // above, and reload other tabs mid-session when one tab accepts.
     onNeedReload() {
-      if (accepted.current) window.location.reload()
+      if (accepted.current) loadNewBuild(target.current)
     },
   })
 
-  return {
-    updateAvailable,
-    applyUpdate: () => {
-      void currentWaiting().then(waiting => {
-        // No waiting worker means another tab already activated it; this tab
-        // just needs to load the new build.
-        if (!waiting) return window.location.reload()
-        accepted.current = true
-        void updateServiceWorker(true)
-      })
-    },
-  }
+  const updateTo = useCallback((href?: string) => {
+    if (href) target.current = href
+    void currentWaiting().then(waiting => {
+      // No waiting worker means another tab already activated it; this tab
+      // just needs to load the new build.
+      if (!waiting) return loadNewBuild(target.current)
+      accepted.current = true
+      void updateServiceWorker(true)
+    })
+  }, [updateServiceWorker])
+
+  const applyUpdate = useCallback(() => updateTo(), [updateTo])
+
+  const autoApplyUpdate = useCallback(() => {
+    if (!autoUpdateHeld()) updateTo()
+  }, [updateTo])
+
+  // A tab hidden for a while can reload without interrupting anyone, unless
+  // a field still has focus (its input would be lost).
+  useEffect(() => {
+    if (!updateAvailable) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const applyIfAway = () => {
+      if (document.visibilityState === 'hidden' && !isEditing()) autoApplyUpdate()
+    }
+    const restartTimer = () => {
+      clearTimeout(timer)
+      if (document.visibilityState === 'hidden') timer = setTimeout(applyIfAway, HIDDEN_RELOAD_DELAY_MS)
+    }
+    restartTimer()
+    document.addEventListener('visibilitychange', restartTimer)
+    const stopListening = onAutoUpdateRelease(restartTimer)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', restartTimer)
+      stopListening()
+    }
+  }, [updateAvailable, autoApplyUpdate])
+
+  // An in-app link loads its target on the new build directly, before the
+  // old build renders it.
+  useEffect(() => {
+    if (!updateAvailable) return
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+      if (autoUpdateHeld()) return
+      const link = e.target instanceof Element ? e.target.closest('a[href]') : null
+      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download')) return
+      if (link.target && link.target !== '_self') return
+      const url = new URL(link.href)
+      if (url.origin !== window.location.origin || url.pathname === window.location.pathname) return
+      e.preventDefault()
+      updateTo(url.href)
+    }
+    // Capture phase, so this runs before React Router's <Link> handler,
+    // which then sees defaultPrevented and stays out.
+    document.addEventListener('click', onClick, true)
+    return () => document.removeEventListener('click', onClick, true)
+  }, [updateAvailable, updateTo])
+
+  return { updateAvailable, applyUpdate, autoApplyUpdate }
 }
