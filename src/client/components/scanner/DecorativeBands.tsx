@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { MAX_DECORATIVE_BANDS, type DecorativeBand } from '../../../shared/scanner-defaults.ts'
 import { ScoreInput, RemoveRowButton } from './ScoringPrimitives.tsx'
 import { DecorativeDetails } from './DecorativeTester.tsx'
-import { TierListRow, TierNumberInput, DuplicateTier, clampTierScore } from './TierList.tsx'
+import { TierListRow, TierNumberInput, DuplicateTier, clampTierScore, patchTier } from './TierList.tsx'
 
 // Module-level id source (not a ref) so rows keep a stable React key across
 // add/remove even though bands themselves carry no id — same rationale as
@@ -50,11 +50,7 @@ export function DecorativeScriptRow({
   const effectiveRowIds = rowIds.length === bands.length ? rowIds : bands.map(() => nextRowId++)
   if (effectiveRowIds !== rowIds) setRowIds(effectiveRowIds)
 
-  const updateBand = (i: number, patch: Partial<DecorativeBand>) => {
-    const next = [...bands]
-    next[i] = { ...next[i], ...patch }
-    onChange(next)
-  }
+  const updateBand = (i: number, patch: Partial<DecorativeBand>) => onChange(patchTier(bands, i, patch))
   const addBand = () => {
     // Pick a starting % that no existing tier uses, so a fresh row never
     // collides. Prefer round tiers, then fall back to any free 5-step value.

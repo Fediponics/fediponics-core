@@ -227,3 +227,64 @@ describe('isPrivateIp — reserved IPv4 ranges', () => {
     'allows %s', (ip) => { expect(isPrivateIp(ip)).toBe(false) },
   )
 })
+
+describe('isPrivateIp — private and shared IPv4 ranges at their edges', () => {
+  it.each(['172.16.0.1', '172.31.255.255', '100.64.0.1', '100.127.255.255', '0.0.0.0', '127.0.0.1', '10.255.255.255', '192.168.1.1', '169.254.169.254', '224.0.0.1'])(
+    'blocks %s', (ip) => { expect(isPrivateIp(ip)).toBe(true) },
+  )
+
+  it.each(['172.15.255.255', '172.32.0.1', '100.63.255.255', '100.128.0.1', '169.253.0.1', '223.255.255.255'])(
+    'allows %s', (ip) => { expect(isPrivateIp(ip)).toBe(false) },
+  )
+})
+
+describe('isPrivateIp — reserved IPv6 ranges and spellings', () => {
+  it.each([
+    '2001:db8::1',        // documentation
+    '100::1',             // discard-only
+    'fe80::1%eth0',       // link-local with a zone id
+    '::ffff:7f00:1',      // mapped loopback in hex
+    'FE80::1',            // upper case
+  ])('blocks %s', (ip) => { expect(isPrivateIp(ip)).toBe(true) })
+
+  it.each([
+    '2001:db9::1',        // just past documentation
+    '100:0:0:1::1',       // just past discard-only
+    '2606:4700::1111',
+  ])('allows %s', (ip) => { expect(isPrivateIp(ip)).toBe(false) })
+
+  it('is not fooled by a hostname that only looks like an address', () => {
+    expect(isPrivateIp('example.com')).toBe(false)
+  })
+})
+
+describe('assertPublicHostname — IP literals', () => {
+  it('accepts a public IP literal without a DNS lookup', async () => {
+    const lookup = vi.spyOn(dnsPromises, 'lookup')
+    await expect(assertPublicHostname('93.184.216.34')).resolves.toBeUndefined()
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it.each(['172.20.0.1', '100.100.100.100', '[2001:db8::1]'])('refuses private literal %s', async (host) => {
+    await expect(assertPublicHostname(host)).rejects.toBeInstanceOf(SsrfBlockedError)
+  })
+})
+
+describe('ALLOW_TEST_INSTANCE', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.resetModules() })
+
+  it('refuses to load in production, since it turns off SSRF protection', async () => {
+    vi.resetModules()
+    vi.stubEnv('ALLOW_TEST_INSTANCE', 'http://localhost:3001')
+    vi.stubEnv('NODE_ENV', 'production')
+    await expect(import('./ssrf.js')).rejects.toThrow(/must not be set in production/)
+  })
+
+  it('loads outside production', async () => {
+    vi.resetModules()
+    vi.stubEnv('ALLOW_TEST_INSTANCE', 'http://localhost:3001')
+    vi.stubEnv('NODE_ENV', 'test')
+    const mod = await import('./ssrf.js')
+    expect(mod.ALLOW_TEST_INSTANCES).toEqual(['http://localhost:3001'])
+  })
+})

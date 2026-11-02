@@ -49,8 +49,8 @@ export function EmailDomainSection(p: Props) {
             {p.emailSignals.stopForumSpam.enabled && (
               <div className="pl-[46px] pr-3 py-2 border-t border-gray-100 space-y-2">
                 <p className="text-xs text-gray-500">
-                  By turning this on you direct Fediponics to make these lookups on your behalf,
-                  and you are responsible for confirming this is lawful for your instance.
+                  Fediponics makes these lookups on your instructions. Mention them in your
+                  privacy notice, alongside any other spam checks you use.
                 </p>
                 <div className="flex items-start gap-2.5">
                   <Toggle
@@ -84,7 +84,7 @@ export function EmailDomainSection(p: Props) {
                 </div>
                 {!p.emailSignals.stopForumSpam.hashEmail && <div className="flex items-center gap-2.5">
                   <Toggle size="sm" on={p.emailSignals.stopForumSpam.useBlacklist} onToggle={() => p.setEmailSignals({ ...p.emailSignals, stopForumSpam: { ...p.emailSignals.stopForumSpam, useBlacklist: !p.emailSignals.stopForumSpam.useBlacklist } })} />
-                  <span className="text-xs text-gray-500">Use <a href="https://www.stopforumspam.com/usage" target="_blank" rel="noopener noreferrer" className="underline hover:text-gray-700">auto-blacklist</a> results (frequency=255). Can be overly aggresssive</span>
+                  <span className="text-xs text-gray-500">Use <a href="https://www.stopforumspam.com/usage" target="_blank" rel="noopener noreferrer" className="underline hover:text-gray-700">auto-blacklist</a> results (frequency=255). Can be overly aggressive</span>
                 </div>}
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-gray-500 font-medium">Query region:</span>

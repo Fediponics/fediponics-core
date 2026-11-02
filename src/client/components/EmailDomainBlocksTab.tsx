@@ -1,7 +1,9 @@
-import { useEffect, useState, FormEvent } from 'react'
-import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { useCallback, useEffect, useState, FormEvent } from 'react'
+import { apiFetch, apiSend, alertApiError, parseApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
+import { CursorPager } from './CursorPager.tsx'
+import { useCursorPages } from '../lib/useCursorPages.ts'
 
 interface EmailDomainBlock {
   id: string
@@ -23,22 +25,21 @@ export default function EmailDomainBlocksTab() {
   const [domain, setDomain] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [deleteLoading, setDeleteLoading] = useState<string | null>(null)
-  const [cursorHistory, setCursorHistory] = useState<string[]>([])
-  const [nextMaxId, setNextMaxId] = useState<string | null>(null)
+  const pages = useCursorPages()
   const [showBulk, setShowBulk] = useState(false)
   const [bulkText, setBulkText] = useState('')
   const [bulkSubmitting, setBulkSubmitting] = useState(false)
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number; rateLimitedUntil?: Date } | null>(null)
   const [bulkResults, setBulkResults] = useState<BulkResult[] | null>(null)
 
-  const fetchBlocks = async (maxId?: string) => {
+  const { setNextMaxId } = pages
+  const fetchBlocks = useCallback(async (maxId?: string) => {
     setLoading(true)
     setError('')
     try {
       const params = new URLSearchParams({ limit: '20' })
       if (maxId) params.set('max_id', maxId)
-      const res = await apiFetch(`/api/admin/email_domain_blocks?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/email_domain_blocks?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setBlocks(data)
       setNextMaxId(next ?? null)
@@ -47,28 +48,11 @@ export default function EmailDomainBlocksTab() {
     } finally {
       setLoading(false)
     }
-  }
-
-  const goNext = () => {
-    if (!nextMaxId) return
-    setCursorHistory((h) => [...h, nextMaxId])
-    fetchBlocks(nextMaxId)
-  }
-
-  const goPrev = () => {
-    const newHistory = cursorHistory.slice(0, -1)
-    setCursorHistory(newHistory)
-    fetchBlocks(newHistory[newHistory.length - 1])
-  }
-
-  const goFirst = () => {
-    setCursorHistory([])
-    fetchBlocks()
-  }
+  }, [setNextMaxId])
 
   useEffect(() => {
     fetchBlocks()
-  }, [])
+  }, [fetchBlocks])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -76,17 +60,12 @@ export default function EmailDomainBlocksTab() {
     if (!trimmed) return
     setSubmitting(true)
     try {
-      const res = await apiFetch('/api/admin/email_domain_blocks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain: trimmed }),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend('/api/admin/email_domain_blocks', { method: 'POST', json: { domain: trimmed } })
       setDomain('')
-      setCursorHistory([])
+      pages.reset()
       await fetchBlocks()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to block email domain'))
+      alertApiError(err, 'Failed to block email domain')
     } finally {
       setSubmitting(false)
     }
@@ -134,7 +113,7 @@ export default function EmailDomainBlocksTab() {
     setBulkResults(results)
     setBulkSubmitting(false)
     setBulkText('')
-    setCursorHistory([])
+    pages.reset()
     await fetchBlocks()
   }
 
@@ -142,44 +121,18 @@ export default function EmailDomainBlocksTab() {
     if (!confirm(`Remove email domain block for ${domain}?`)) return
     setDeleteLoading(id)
     try {
-      const res = await apiFetch(`/api/admin/email_domain_blocks/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(await parseApiError(res))
-      await fetchBlocks(cursorHistory[cursorHistory.length - 1])
+      await apiSend(`/api/admin/email_domain_blocks/${id}`, { method: 'DELETE' })
+      await fetchBlocks(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to delete block'))
+      alertApiError(err, 'Failed to delete block')
     } finally {
       setDeleteLoading(null)
     }
   }
 
-  const pageStart = cursorHistory.length * 20 + 1
-  const pageEnd = cursorHistory.length * 20 + blocks.length
-  const paginationBar = !loading && (cursorHistory.length > 0 || nextMaxId) ? (
-    <div className="flex items-center justify-between">
-      <div className="flex gap-2">
-        {cursorHistory.length > 0 && (
-          <button onClick={goFirst} className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50">« First</button>
-        )}
-        <button
-          onClick={goPrev}
-          disabled={cursorHistory.length === 0}
-          className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          ← Previous
-        </button>
-      </div>
-      <span className="text-xs text-gray-400">
-        {blocks.length > 0 ? `${pageStart}–${pageEnd}` : `Page ${cursorHistory.length + 1}`}
-      </span>
-      <button
-        onClick={goNext}
-        disabled={!nextMaxId}
-        className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        Next →
-      </button>
-    </div>
-  ) : null
+  const pager = (className: string) => (
+    <CursorPager pages={pages} load={fetchBlocks} pageSize={20} count={blocks.length} loading={loading} className={className} />
+  )
 
   return (
     <div>
@@ -276,7 +229,7 @@ export default function EmailDomainBlocksTab() {
         )}
       </div>
 
-      {paginationBar && <div className="mb-4">{paginationBar}</div>}
+      {pager('mb-4')}
 
       {loading && (
         <div className="text-center py-12 text-gray-400">Loading email domain blocks...</div>
@@ -325,7 +278,7 @@ export default function EmailDomainBlocksTab() {
         </div>
       )}
 
-      {paginationBar && <div className="mt-4">{paginationBar}</div>}
+      {pager('mt-4')}
     </div>
   )
 }

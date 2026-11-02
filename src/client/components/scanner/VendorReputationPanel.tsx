@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { countryFlag } from '../../lib/countryFlag.ts'
+import { countryFlag } from '../../../shared/countryFlag.ts'
 import { CollapsiblePanel } from './CollapsiblePanel.tsx'
 import type { IpReputationResult, EmailReputationResult } from './types.ts'
 

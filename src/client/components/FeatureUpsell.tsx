@@ -5,7 +5,7 @@
 // what ships here so it stays harmless if that ever changes. The SaaS layer
 // overrides this via saas_else_core/components/FeatureUpsell with the real,
 // feature-specific pitch.
-export type UpsellFeature = 'onboarding' | 'reports' | 'scanner_stats'
+export type UpsellFeature = 'onboarding' | 'reports' | 'scanner_stats' | 'notifications'
 
 export default function FeatureUpsell({ feature: _feature }: { feature: UpsellFeature }) {
   return (

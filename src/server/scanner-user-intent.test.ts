@@ -637,3 +637,173 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     expect(await env.db.getSessionById(existingSessionId)).not.toBeNull()
   })
 })
+
+// Signing in on a second device gets READ_SCOPES; it must not replace a
+// stored token that grants more and still works.
+describe('GET /auth/callback — keeps a stronger stored token', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })
+
+  const STORED_SCOPE = 'read:accounts read:statuses admin:read admin:write'
+  const NEW_SCOPE = 'read:accounts read:statuses admin:read'
+
+  // storedTokenUser: who Mastodon says the stored token belongs to, null for a
+  // revoked token, or { down: true } when it can't answer for it.
+  // newToken: what the code exchange returns.
+  function scriptMastodon(storedTokenUser: string | null | { down: true }, newToken = 'new-token') {
+    const revoked: string[] = []
+    instanceFetchSpy.mockImplementation(async (...args: unknown[]) => {
+      const url = String(args[0])
+      const init = (args[1] ?? {}) as RequestInit
+      if (url.endsWith('/oauth/token')) {
+        return new Response(JSON.stringify({ access_token: newToken, token_type: 'Bearer', scope: NEW_SCOPE }), { status: 200 })
+      }
+      if (url.endsWith('/oauth/revoke')) {
+        revoked.push(new URLSearchParams(init.body as string).get('token') ?? '')
+        return new Response('{}', { status: 200 })
+      }
+      if (url.endsWith('/verify_credentials')) {
+        const auth = new Headers(init.headers).get('authorization')
+        const user = auth === 'Bearer new-token' ? 'scanner-bot' : storedTokenUser
+        if (user == null) return new Response('', { status: 401 })
+        if (typeof user === 'object') return new Response('', { status: 503 })
+        return new Response(JSON.stringify({ username: user, display_name: user, role: { name: 'Admin', permissions: '1' } }), { status: 200 })
+      }
+      return new Response('{}', { status: 200 })
+    })
+    return revoked
+  }
+
+  async function seed() {
+    const seeded = await env.seedSession({ scope: STORED_SCOPE })
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', seeded.tokenId)
+    env.db.setScannerPreferredToken(seeded.instanceId, seeded.tokenId)
+    return { ...seeded, rawDb }
+  }
+
+  function storedToken(rawDb: typeof import('./db/index.js').default, tokenId: string) {
+    const row = rawDb.prepare('SELECT access_token, scope FROM tokens WHERE id = ?').get(tokenId) as { access_token: string; scope: string }
+    return { token: env.db.readCredential(row.access_token), scope: row.scope }
+  }
+
+  it('keeps the stored write token, revokes the new read-only one, and skips re-consent', async () => {
+    const { instanceId, tokenId, sessionId, rawDb } = await seed()
+    const revoked = scriptMastodon('scanner-bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(res.status).toBe(302)
+    expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'access-token-value', scope: STORED_SCOPE })
+    expect(revoked).toEqual(['new-token'])
+    // The other device stays signed in.
+    expect(await env.db.getSessionById(sessionId)).not.toBeNull()
+  })
+
+  it('replaces a stored token Mastodon no longer accepts', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon(null)
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'new-token', scope: NEW_SCOPE })
+    expect(revoked).toEqual([])
+    // Falls back to re-consent for the write access it lost.
+    expect(res.headers.location).toMatch(/\/oauth\/authorize/)
+  })
+
+  it('uses the new token, revoking nothing, when Mastodon cannot answer for the stored one', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon({ down: true })
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    // The stored token may be dead; the new one just worked.
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'new-token', scope: NEW_SCOPE })
+    expect(revoked).toEqual([])
+    // Re-consent recovers the write access.
+    expect(res.headers.location).toMatch(/\/oauth\/authorize/)
+  })
+
+  it('matches the stored token\'s account regardless of username case', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon('Scanner-Bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'access-token-value', scope: STORED_SCOPE })
+    expect(revoked).toEqual(['new-token'])
+  })
+
+  it('revokes nothing when Mastodon hands back the stored token itself', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon('scanner-bot', 'access-token-value')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'access-token-value', scope: STORED_SCOPE })
+    expect(revoked).toEqual([])
+  })
+
+  it('replaces a stored token with no recorded scope, since it can\'t be shown to grant more', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    rawDb.prepare('UPDATE tokens SET scope = NULL WHERE id = ?').run(tokenId)
+    const revoked = scriptMastodon('scanner-bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId)).toEqual({ token: 'new-token', scope: NEW_SCOPE })
+    expect(revoked).toEqual([])
+  })
+
+  it('replaces a stored token that belongs to a different account', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    scriptMastodon('someone-else')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId).token).toBe('new-token')
+  })
+
+  it('does not keep the stored token when the sign-in is an elevation', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    const revoked = scriptMastodon('scanner-bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, '/settings')
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    // An elevation's own token is what the user just consented to.
+    expect(storedToken(rawDb, tokenId).token).toBe('new-token')
+    expect(revoked).toEqual([])
+  })
+
+  it('does not keep the stored token in ephemeral mode', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
+    scriptMastodon('scanner-bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId).token).toBe('new-token')
+  })
+
+  it('does not keep the stored token when it lacks a scope the new one has', async () => {
+    const { instanceId, tokenId, rawDb } = await seed()
+    rawDb.prepare("UPDATE tokens SET scope = 'admin:read admin:write' WHERE id = ?").run(tokenId)
+    scriptMastodon('scanner-bot')
+    const state = env.db.createPendingOauthState(instanceId, NEW_SCOPE, null)
+
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(storedToken(rawDb, tokenId).token).toBe('new-token')
+  })
+})

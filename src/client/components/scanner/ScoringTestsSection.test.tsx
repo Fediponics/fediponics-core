@@ -396,7 +396,7 @@ describe('ScoringTestsSection — Email domain signals', () => {
     expect(screen.queryByText(/Send a hash, not the email address/)).not.toBeInTheDocument()
     await userEvent.click(toggleFor('Stop Forum Spam'))
     expect(screen.getByText(/address itself never leaves Fediponics/)).toBeInTheDocument()
-    expect(screen.getByText(/you are responsible for confirming this is lawful/)).toBeInTheDocument()
+    expect(screen.getByText(/Mention them in your\s+privacy notice/)).toBeInTheDocument()
     // Hashed lookups skip Stop Forum Spam's blacklists, so that option is hidden.
     expect(screen.queryByText(/auto-blacklist/)).not.toBeInTheDocument()
   })

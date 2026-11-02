@@ -41,7 +41,8 @@ function formatHoursPeriod(hours: number): string {
 }
 
 // Hostname-anchored: matches "paypal.com" and "https://paypal.com/x" but not "thepaypal.com".
-function buildDomainRegex(domains: readonly string[]): RegExp | null {
+// Null for an empty list. /g because makeDualMatcher.match() requires it.
+export function buildDomainRegex(domains: readonly string[]): RegExp | null {
   if (!domains.length) return null
   const escaped = domains.map((d) => d.replace(/\./g, '\\.'))
   return new RegExp(`(?:^|[^\\w.-])(?:${escaped.join('|')})(?:$|[^\\w])`, 'gi')

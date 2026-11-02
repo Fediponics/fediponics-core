@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatDate, formatDateTime } from './formatDate.ts'
+import { formatDate, formatDateTime, formatUnixDate } from './formatDate.ts'
 
 describe('formatDate', () => {
   it('formats a date with the default month/day/year style', () => {
@@ -10,6 +10,16 @@ describe('formatDate', () => {
   it('accepts custom Intl options', () => {
     const d = new Date('2026-01-15T00:00:00')
     expect(formatDate(d, { month: 'long', year: 'numeric' })).toBe('January 2026')
+  })
+})
+
+describe('formatUnixDate', () => {
+  it('formats unix seconds with the default date style', () => {
+    expect(formatUnixDate(new Date('2026-01-15T00:00:00').getTime() / 1000)).toBe('Jan 15, 2026')
+  })
+
+  it('shows a dash when there is no timestamp', () => {
+    expect(formatUnixDate(null)).toBe('—')
   })
 })
 

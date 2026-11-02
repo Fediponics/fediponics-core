@@ -56,17 +56,12 @@ export function ImageMediaItem({ m, pageBlurLevel, imageSettings, toggleImageSet
   )
 }
 
-export function VideoMediaItem({ m, pageBlurLevel, imageSettings, toggleImageSetting }: {
-  m: MediaAttachment
-  pageBlurLevel: number
-  imageSettings: Record<string, ImageSettings>
-  toggleImageSetting: (imageId: string, setting: 'grayscale') => void
-}) {
+// Muted-by-default playback state, shared by the report list and detail views.
+function useVideoPlayer() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const [volume, setVolume] = useState(0)
   const [isMuted, setIsMuted] = useState(true)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [blurToggled, setBlurToggled] = useState(false)
 
   useEffect(() => {
     const video = videoRef.current
@@ -117,6 +112,58 @@ export function VideoMediaItem({ m, pageBlurLevel, imageSettings, toggleImageSet
     }
   }
 
+  const controls = (
+    <>
+      <button
+        onClick={togglePlay}
+        className="px-3 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
+      >
+        {isPlaying ? '⏸ Pause' : '▶ Play'}
+      </button>
+      <button
+        onClick={toggleMute}
+        className="px-2 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
+      >
+        {isMuted ? '🔇' : '🔊'}
+      </button>
+      <input
+        type="range"
+        min="0"
+        max="1"
+        step="0.1"
+        value={volume}
+        onChange={handleVolumeChange}
+        className="flex-1 max-w-xs"
+      />
+    </>
+  )
+
+  return { videoRef, controls }
+}
+
+// The report list's small, unfiltered preview.
+export function CompactVideoMediaItem({ m }: { m: MediaAttachment }) {
+  const { videoRef, controls } = useVideoPlayer()
+  return (
+    <div className="mt-2">
+      <video
+        ref={videoRef}
+        src={m.url}
+        className="max-w-96 max-h-40 rounded-lg border border-gray-200 bg-black"
+      />
+      <div className="flex items-center gap-3 mt-2 bg-gray-100 p-2 rounded-lg">{controls}</div>
+    </div>
+  )
+}
+
+export function VideoMediaItem({ m, pageBlurLevel, imageSettings, toggleImageSetting }: {
+  m: MediaAttachment
+  pageBlurLevel: number
+  imageSettings: Record<string, ImageSettings>
+  toggleImageSetting: (imageId: string, setting: 'grayscale') => void
+}) {
+  const { videoRef, controls } = useVideoPlayer()
+  const [blurToggled, setBlurToggled] = useState(false)
   const settings = imageSettings[m.id] ?? { grayscale: true }
 
   return (
@@ -137,27 +184,7 @@ export function VideoMediaItem({ m, pageBlurLevel, imageSettings, toggleImageSet
         </video>
       </div>
       <div className="flex items-center gap-2 mt-2 bg-gray-100 p-2 rounded-lg flex-wrap">
-        <button
-          onClick={togglePlay}
-          className="px-3 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
-        >
-          {isPlaying ? '⏸ Pause' : '▶ Play'}
-        </button>
-        <button
-          onClick={toggleMute}
-          className="px-2 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
-        >
-          {isMuted ? '🔇' : '🔊'}
-        </button>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.1"
-          value={volume}
-          onChange={handleVolumeChange}
-          className="flex-1 max-w-xs"
-        />
+        {controls}
         <button
           onClick={(e) => {
             e.preventDefault()

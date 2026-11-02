@@ -20,6 +20,7 @@ import {
 import type { AnyPatch, ConfigPatch } from './scanner-config-patch.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
+import { nowUnix } from './db/time.js'
 import { reportSettingDiff } from './setting-change-hooks.js'
 import { isDryRunScanRequest } from './scanner-dry-run.js'
 import statsRouter from './scanner-stats-routes.js'
@@ -480,7 +481,7 @@ router.get('/actions', async (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const retentionDays = getScannerEntitlements(instanceId).actionLogRetentionDays
   const sinceTimestamp = retentionDays != null
-    ? Math.floor(Date.now() / 1000) - retentionDays * 86400
+    ? nowUnix() - retentionDays * 86400
     : undefined
 
   const accountId = req.query.account_id as string | undefined

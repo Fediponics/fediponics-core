@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/node'
 import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
-import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken } from './scanner-mastodon.js'
+import { nowUnix } from './db/time.js'
+import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
 import { buildInviteRequestBatch } from './scanner-scoring-account.js'
@@ -8,16 +9,15 @@ import { getScannerScoringHook } from './scanner-hooks.js'
 import { buildScoringOptions, getActiveIpReputationConfig, getSfsRegion } from './scanner-scoring-options.js'
 import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
 import type { ScannerConfig } from './db/scanner-config.js'
-import type { ScanRunResult } from './scanner-types.js'
+import type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
 import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
-import { instanceFetch } from './ssrf.js'
+import { fetchActiveMonth } from './mastodon-instance.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
-import type { ScannerActionTrigger } from '../shared/scanner-action-types.js'
+import type { ScannerAction, ScannerActionTrigger } from '../shared/scanner-action-types.js'
 
-export { parseLinkNext } from './scanner-mastodon.js'
 export type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 export { getScannerState, clearScannerError, buildScannerStatePayload, isScannerGloballyDisabled, willDeleteTokenOnLogout, withTokenFate, broadcastState } from './scanner-state.js'
 
@@ -33,6 +33,53 @@ interface InstanceInfo {
 
 function isApprovalRequired(info: InstanceInfo): boolean {
   return info.registrations?.approval_required ?? info.approval_required ?? false
+}
+
+// ── Setup shared by every scan entry point ──────────────────────────────────
+
+function accessTokenFor(instanceId: string, options: RunScanOptions): string | null {
+  return options.tokenOverride?.access_token ?? getLatestTokenForInstance(instanceId)?.access_token ?? null
+}
+
+// Language and approval-required signals from /api/v1/instance. Best-effort,
+// since they only feed two signals, but a 429 is rethrown so the run stops.
+async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; approvalRequired: boolean }> {
+  try {
+    const { data } = await mastodonFetch(instanceUrl, accessToken, '/api/v1/instance')
+    const info = data as InstanceInfo
+    return { instanceLanguage: info.languages?.[0] ?? null, approvalRequired: isApprovalRequired(info) }
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err
+    return { instanceLanguage: null, approvalRequired: false }
+  }
+}
+
+function scoringOptionsFor(instanceId: string, instanceUrl: string, config: ScannerConfig) {
+  const { apiKey, vendor } = getActiveIpReputationConfig(instanceUrl)
+  return buildScoringOptions(getEntitledScoringConfig(instanceId, config), apiKey, vendor, getSfsRegion(instanceUrl))
+}
+
+// How many accounts in this batch share each IP bucket and display name.
+function batchFrequencies(accounts: AdminAccount[]) {
+  const seenIps = new Map<string, number>()
+  const seenDisplayNames = new Map<string, number>()
+  for (const a of accounts) {
+    const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
+    for (const bucket of new Set(ips.map(ipBucket))) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
+    const dn = a.account.display_name.trim().toLowerCase()
+    if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
+  }
+  return { seenIps, seenDisplayNames }
+}
+
+// Fills in which of the batch's inviters the scanner has already actioned.
+async function resolveInviteChain(
+  scoringOptions: ReturnType<typeof scoringOptionsFor>, instanceId: string,
+  accounts: AdminAccount[], instanceUrl: string, accessToken: string,
+): Promise<void> {
+  if (!scoringOptions.inviteChain?.enabled) return
+  const inviterIds = [...new Set(accounts.map((a) => a.invited_by_account?.id).filter((id): id is string => id != null))]
+  scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(instanceId, inviterIds, instanceUrl, accessToken)
 }
 
 // Consecutive real runs a scope error must repeat on before disabling —
@@ -93,14 +140,9 @@ export const ACTIVE_USERS_MAX_AGE_SECONDS = 24 * 60 * 60
 // Awaitable so tests can assert on the outcome; call sites fire it and forget.
 export async function maybeRefreshActiveUsers(instanceId: string, instanceUrl: string): Promise<void> {
   const updatedAt = getInstanceActiveUsersUpdatedAt(instanceId)
-  const nowSeconds = Math.floor(Date.now() / 1000)
-  if (updatedAt != null && nowSeconds - updatedAt < ACTIVE_USERS_MAX_AGE_SECONDS) return
+  if (updatedAt != null && nowUnix() - updatedAt < ACTIVE_USERS_MAX_AGE_SECONDS) return
   try {
-    const r = await instanceFetch(`${instanceUrl}/api/v2/instance`, { signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS) })
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    const data = await r.json() as { usage?: { users?: { active_month?: number } } }
-    const count = data?.usage?.users?.active_month
-    if (typeof count === 'number') setInstanceActiveUsers(instanceId, count)
+    setInstanceActiveUsers(instanceId, await fetchActiveMonth(instanceUrl, { timeoutMs: MASTODON_TIMEOUT_MS }))
   } catch (err) {
     console.error(`[scanner:${instanceId}] active_users refresh failed:`, err)
   }
@@ -118,11 +160,49 @@ export interface RunScanOptions {
   trigger?: ScannerActionTrigger
 }
 
+const REINSTATED_REASON = 'Action skipped — account was manually reinstated by an admin'
+
+const RATE_LIMITED_ERROR = 'Mastodon returned 429 (rate limited). Try again after the window resets.'
+
+// Pauses the scheduled scanner; every scan of an instance shares its token.
+function noteRateLimited(instanceId: string, err: RateLimitError): void {
+  getState(instanceId).rateLimitedUntil = err.resetAt
+  broadcastState(instanceId)
+  console.warn(`[scanner:${instanceId}] Rate limited until ${err.resetAt.toISOString()}`)
+}
+
+// The scanner won't act again on an account an admin reinstated.
+function reinstatedPreview(entry: DryRunEntry): DryRunEntry {
+  return entry.predicted_action === 'none'
+    ? entry
+    : { ...entry, predicted_action: 'none', reasons: [...entry.reasons, REINSTATED_REASON] }
+}
+
+// Logs an admin's reinstatement once: the record written here is what stops a repeat.
+async function recordReinstatement(
+  instanceId: string, account: AdminAccount, prevAction: Exclude<Action, 'none'>, latestLogged: ScannerAction | undefined,
+): Promise<void> {
+  const reversalAction = reversalActionToRecord(prevAction, latestLogged)
+  if (!reversalAction) return
+  await recordScannerAction({
+    instanceId, accountId: account.id, action: reversalAction,
+    source: 'admin', username: account.username, score: null,
+    notify: false,
+  })
+}
+
 export async function runScan(instanceId: string, dryRun = false, options: RunScanOptions = {}): Promise<ScanRunResult> {
   const state = getState(instanceId)
   const empty: ScanRunResult = { checked: 0, actioned: 0, dry_run: dryRun, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0 }
 
   if (isScannerGloballyDisabled()) return empty
+
+  // Before the lock: broadcastState creates a config row, which a deleted instance can't have.
+  const instance = getInstanceById(instanceId)
+  if (!instance) {
+    state.lastRunError = 'Instance not found'
+    return { ...empty, error: state.lastRunError }
+  }
 
   // Claim the lock synchronously (before any await) so concurrent callers can't both pass the check.
   if (dryRun) {
@@ -138,28 +218,17 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
   try {
     if (state.rateLimitedUntil) {
-      if (Date.now() < state.rateLimitedUntil.getTime()) return empty
+      // A targeted scan may have hit the limit, so say why nothing ran.
+      if (Date.now() < state.rateLimitedUntil.getTime()) return { ...empty, error: RATE_LIMITED_ERROR }
       // Window has reset — clear it so the state payload stops broadcasting a
       // stale timestamp.
       state.rateLimitedUntil = null
     }
 
-    const instance = getInstanceById(instanceId)
-    if (!instance) {
-      state.lastRunError = 'Instance not found'
+    const access_token = accessTokenFor(instanceId, options)
+    if (!access_token) {
+      state.lastRunError = 'No authenticated token for this instance'
       return { ...empty, error: state.lastRunError }
-    }
-
-    let access_token: string
-    if (options.tokenOverride) {
-      access_token = options.tokenOverride.access_token
-    } else {
-      const token = getLatestTokenForInstance(instanceId)
-      if (!token) {
-        state.lastRunError = 'No authenticated token for this instance'
-        return { ...empty, error: state.lastRunError }
-      }
-      access_token = token.access_token
     }
 
     const { instance_url } = instance
@@ -170,21 +239,13 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     state.lastRunError = null
 
     const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
-    const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
-  const sfsRegion = getSfsRegion(instance_url)
 
     // Taken before the listing: anything actioned after it, the listing can't show.
     const listedAfterId = await getLatestScannerActionId(instanceId)
-    const [instanceInfo, { data: accountsData }] = await Promise.all([
-      // Best-effort: only feeds the language and approval-required signals, so a
-      // failure shouldn't kill the scan. A 429 still aborts the run (RateLimitError).
-      mastodonFetch(instance_url, access_token, '/api/v1/instance')
-        .then((r) => r.data as InstanceInfo)
-        .catch((err) => { if (err instanceof RateLimitError) throw err; return null }),
+    const [{ instanceLanguage, approvalRequired }, { data: accountsData }] = await Promise.all([
+      fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, '/api/v1/admin/accounts?local=true&order=new&limit=80'),
     ])
-    const instanceLanguage: string | null = instanceInfo?.languages?.[0] ?? null
-    const approvalRequired = instanceInfo ? isApprovalRequired(instanceInfo) : false
 
     const accounts = accountsData as AdminAccount[]
 
@@ -201,9 +262,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // All sources — used to detect manually-applied states we haven't recorded yet.
     const allLatestActionsByAccount = await getLatestActionsByAccount(instanceId, toScanIds)
 
-    const scoringOptions = buildScoringOptions(
-      getEntitledScoringConfig(instanceId, config), ipqsApiKey, ipVendor, sfsRegion
-    )
+    const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
 
     // Reserve 100 requests for the interactive session. The scoring pass makes
     // up to 2 Mastodon requests per account (statuses + first-following) —
@@ -234,23 +293,9 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       return { ...empty, error: state.lastRunError }
     }
 
-    const seenIps = new Map<string, number>()
-    const seenDisplayNames = new Map<string, number>()
-    for (const a of toScan) {
-      const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
-      const buckets = new Set(ips.map(ipBucket))
-      for (const bucket of buckets) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
-      const dn = a.account.display_name.trim().toLowerCase()
-      if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
-    }
+    const { seenIps, seenDisplayNames } = batchFrequencies(toScan)
     const inviteBatch = buildInviteRequestBatch(toScan, approvalRequired)
-
-    if (scoringOptions.inviteChain?.enabled) {
-      const inviterIds = [...new Set(
-        toScan.map(a => a.invited_by_account?.id).filter((id): id is string => id != null)
-      )]
-      scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(instanceId, inviterIds, instance_url, access_token)
-    }
+    await resolveInviteChain(scoringOptions, instanceId, toScan, instance_url, access_token)
 
     // Unique id per non-dry run so per-account upserts tag rows with this
     // run, then `pruneAccountScanResults` drops every row at a different id —
@@ -282,23 +327,13 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       if (prevAction) {
         if (wasReversed(prevAction, account)) {
           if (action !== 'none') {
-            reasons.push('Action skipped — account was manually reinstated by an admin')
+            reasons.push(REINSTATED_REASON)
             action = 'none'
           }
           // Record the reinstatement so it appears in the action log — even
           // when the score has since dropped below the action thresholds.
           if (!dryRun) {
-            const reversalAction = reversalActionToRecord(
-              prevAction, allLatestActionsByAccount.get(account.id)?.action
-            )
-            // Once per reversal: the record written here is what stops a repeat.
-            if (reversalAction) {
-              await recordScannerAction({
-                instanceId, accountId: account.id, action: reversalAction,
-                source: 'admin', username: account.username, score: null,
-                notify: false,
-              })
-            }
+            await recordReinstatement(instanceId, account, prevAction, allLatestActionsByAccount.get(account.id)?.action)
           }
         }
       }
@@ -453,12 +488,14 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
   } catch (err) {
     let errorMsg: string
     if (err instanceof RateLimitError) {
-      state.rateLimitedUntil = err.resetAt
+      noteRateLimited(instanceId, err)
       errorMsg = `Mastodon returned 429 (rate limited). Scanner paused — resumes after window reset.`
-      console.warn(`[scanner:${instanceId}] Rate limited until ${err.resetAt.toISOString()}`)
     } else if (err instanceof Error && err.name === 'TimeoutError') {
       errorMsg = `${err.message}. Will retry on next run.`
       console.warn(`[scanner:${instanceId}] ${err.message}`)
+    } else if (isInstanceUnavailableError(err)) {
+      errorMsg = `${(err as Error).message} (instance unavailable). Will retry on next run.`
+      console.warn(`[scanner:${instanceId}] ${(err as Error).message}`)
     } else {
       errorMsg = err instanceof Error ? err.message : 'Unknown error'
       console.error(`[scanner:${instanceId}] Scan error:`, err)
@@ -489,47 +526,31 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
   const instance = getInstanceById(instanceId)
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
-  let access_token: string
-  if (options.tokenOverride) {
-    access_token = options.tokenOverride.access_token
-  } else {
-    const token = getLatestTokenForInstance(instanceId)
-    if (!token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
-    access_token = token.access_token
-  }
+  const access_token = accessTokenFor(instanceId, options)
+  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
 
   const { instance_url } = instance
   const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
-  const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
-  const sfsRegion = getSfsRegion(instance_url)
 
   try {
-    const [instanceInfo, accountLookup] = await Promise.all([
-      mastodonFetch(instance_url, access_token, '/api/v1/instance')
-        .then((r) => r.data as InstanceInfo)
-        .catch((err) => { if (err instanceof RateLimitError) throw err; return null }),
+    const [{ instanceLanguage, approvalRequired }, accountLookup] = await Promise.all([
+      fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${encodeURIComponent(accountId)}`)
         .then((r) => ({ ok: true as const, account: r.data as AdminAccount }))
-        .catch((err) => ({ ok: false as const, error: err })),
+        .catch((err) => {
+          if (err instanceof RateLimitError) throw err
+          return { ok: false as const, error: err }
+        }),
     ])
 
     if (!accountLookup.ok) {
       return { ...empty, service_errors: [`Account lookup failed: ${accountLookup.error instanceof Error ? accountLookup.error.message : 'unknown error'}`] }
     }
     const account = accountLookup.account
-    const instanceLanguage = instanceInfo?.languages?.[0] ?? null
-    const approvalRequired = instanceInfo ? isApprovalRequired(instanceInfo) : false
 
-    const scoringOptions = buildScoringOptions(
-      getEntitledScoringConfig(instanceId, config), ipqsApiKey, ipVendor, sfsRegion
-    )
+    const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
     const inviteBatch = buildInviteRequestBatch([account], approvalRequired)
-
-    if (scoringOptions.inviteChain?.enabled && account.invited_by_account?.id) {
-      scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(
-        instanceId, [account.invited_by_account.id], instance_url, access_token
-      )
-    }
+    await resolveInviteChain(scoringOptions, instanceId, [account], instance_url, access_token)
 
     // Admin-tool preview: surface cross-instance reasons. scoreBatch is read-only,
     // and we never call recordActioned here, so nothing is persisted.
@@ -537,7 +558,8 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       instanceId, instanceUrl: instance_url, accounts: [account],
     })) ?? null
 
-    const { previewEntry, ipqs_api_calls, ipqs_cache_hits, service_errors } = await scoreAccountForPreview({
+    const prevAction = (await getLatestScannerActionsByAccount(instanceId, [account.id])).get(account.id)
+    const scored = await scoreAccountForPreview({
       account,
       instanceLanguage,
       instanceUrl: instance_url,
@@ -552,6 +574,8 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       inviteBatch,
       crossInstanceContrib,
     })
+    const { ipqs_api_calls, ipqs_cache_hits, service_errors } = scored
+    const previewEntry = prevAction && wasReversed(prevAction, account) ? reinstatedPreview(scored.previewEntry) : scored.previewEntry
 
     return {
       checked: 1,
@@ -566,6 +590,10 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       ],
     }
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      noteRateLimited(instanceId, err)
+      return { ...empty, error: RATE_LIMITED_ERROR }
+    }
     const errorMsg = err instanceof Error ? err.message : 'Unknown error'
     console.error(`[scanner:${instanceId}] Account scan error:`, err)
     Sentry.withScope(scope => {
@@ -613,14 +641,8 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
   const instance = getInstanceById(instanceId)
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
-  let access_token: string
-  if (options.tokenOverride) {
-    access_token = options.tokenOverride.access_token
-  } else {
-    const token = getLatestTokenForInstance(instanceId)
-    if (!token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
-    access_token = token.access_token
-  }
+  const access_token = accessTokenFor(instanceId, options)
+  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
 
   const { instance_url } = instance
 
@@ -633,17 +655,9 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
   if (cleaned.length === 0) return { ...empty, service_errors: ['No valid handles supplied'] }
 
   const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
-  const { apiKey: ipqsApiKey, vendor: ipVendor } = getActiveIpReputationConfig(instance_url)
-  const sfsRegion = getSfsRegion(instance_url)
 
   try {
-    let instanceLanguage: string | null = null
-    let approvalRequired = false
-    try {
-      const info = await mastodonFetch(instance_url, access_token, '/api/v1/instance').then((r) => r.data as InstanceInfo)
-      instanceLanguage = info.languages?.[0] ?? null
-      approvalRequired = isApprovalRequired(info)
-    } catch { /* fall through with null language */ }
+    const { instanceLanguage, approvalRequired } = await fetchInstanceSignals(instance_url, access_token)
 
     const lookups = await mapWithConcurrency(cleaned, SCAN_CONCURRENCY, async (username) => {
       try {
@@ -651,6 +665,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         if (!match) return { username, error: 'Not found' as const, account: null }
         return { username, error: null, account: match }
       } catch (err) {
+        if (err instanceof RateLimitError) throw err
         return { username, error: err instanceof Error ? err.message : 'Lookup failed', account: null }
       }
     })
@@ -658,27 +673,11 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     const found = lookups.filter((l): l is { username: string; error: null; account: NonNullable<typeof l.account> } => l.account !== null)
     const errors = lookups.filter((l) => l.account === null).map((l) => `@${l.username}: ${l.error}`)
 
-    const seenIps = new Map<string, number>()
-    const seenDisplayNames = new Map<string, number>()
-    for (const f of found) {
-      const ips = f.account.ips?.length ? f.account.ips.map((e) => e.ip) : (f.account.ip ? [f.account.ip] : [])
-      const buckets = new Set(ips.map(ipBucket))
-      for (const bucket of buckets) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
-      const dn = f.account.account.display_name.trim().toLowerCase()
-      if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
-    }
-    const inviteBatch = buildInviteRequestBatch(found.map((f) => f.account), approvalRequired)
-
-    const scoringOptions = buildScoringOptions(
-      getEntitledScoringConfig(instanceId, config), ipqsApiKey, ipVendor, sfsRegion
-    )
-
-    if (scoringOptions.inviteChain?.enabled) {
-      const inviterIds = [...new Set(
-        found.map(f => f.account.invited_by_account?.id).filter((id): id is string => id != null)
-      )]
-      scoringOptions.inviteChain.actionedInviterIds = await resolveActionedInviterIds(instanceId, inviterIds, instance_url, access_token)
-    }
+    const foundAccounts = found.map((f) => f.account)
+    const { seenIps, seenDisplayNames } = batchFrequencies(foundAccounts)
+    const inviteBatch = buildInviteRequestBatch(foundAccounts, approvalRequired)
+    const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
+    await resolveInviteChain(scoringOptions, instanceId, foundAccounts, instance_url, access_token)
 
     // scoreBatch is read-only; recordActioned (which persists actioned accounts
     // into the cross-instance fingerprint pool) is only called below for a real run.
@@ -715,6 +714,11 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     // handle scan never owns the full instance snapshot (see upsertAccountScanResult
     // call below, which upserts without pruning other accounts' rows).
     const scanRunId = dryRun ? 0 : Date.now()
+    const foundIds = foundAccounts.map((a) => a.id)
+    const [prevActionsByAccountId, allLatestActionsByAccount] = await Promise.all([
+      getLatestScannerActionsByAccount(instanceId, foundIds),
+      dryRun ? null : getLatestActionsByAccount(instanceId, foundIds),
+    ])
 
     for (let i = 0; i < scored.length; i++) {
       const r = scored[i]
@@ -722,17 +726,28 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       ipqsApiCalls += r.ipqs_api_calls
       ipqsCacheHits += r.ipqs_cache_hits
       r.service_errors?.forEach((e) => allServiceErrors.add(e))
+      // As in runScan: never re-apply an action an admin has since reversed.
+      const prevAction = prevActionsByAccountId.get(account.id)
+      const reinstated = prevAction && wasReversed(prevAction, account) ? prevAction : null
 
       if (dryRun) {
-        if (r.previewEntry.predicted_action !== 'none') actioned++
-        preview.push(r.previewEntry)
+        const entry = reinstated ? reinstatedPreview(r.previewEntry) : r.previewEntry
+        if (entry.predicted_action !== 'none') actioned++
+        preview.push(entry)
         continue
       }
 
       // Real run: decide against the account's actual current state (not the
       // forced suspended:false scoreAccountForPreview uses for its prediction)
       // so an already-actioned account isn't re-actioned.
-      const action = decideAction(r.score, config, account)
+      let action = decideAction(r.score, config, account)
+      if (reinstated) {
+        if (action !== 'none') {
+          r.reasons.push(REINSTATED_REASON)
+          action = 'none'
+        }
+        await recordReinstatement(instanceId, account, reinstated, allLatestActionsByAccount?.get(account.id)?.action)
+      }
       let didAction = false
       if (action !== 'none') {
         const result = await applyAccountAction(
@@ -804,6 +819,10 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       warnings: warnings.length > 0 ? warnings : undefined,
     }
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      noteRateLimited(instanceId, err)
+      return { ...empty, error: RATE_LIMITED_ERROR }
+    }
     const errorMsg = err instanceof Error ? err.message : 'Unknown error'
     console.error(`[scanner:${instanceId}] Handle scan error:`, err)
     Sentry.withScope(scope => {

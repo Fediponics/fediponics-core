@@ -224,13 +224,20 @@ router.post('/run', async (req: Request, res: Response) => {
     // unexpected. Don't echo the message (may be sensitive); capture to
     // Sentry explicitly since the global handler never sees it. Scrub the
     // bearer token from the log too, in case it got echoed.
+    const scrub = (text: string) => text.split(accessToken).join('[Filtered]')
     const rawMsg = err instanceof Error ? err.message : String(err)
-    const safeMsg = rawMsg.split(accessToken).join('[Filtered]')
+    const safeMsg = scrub(rawMsg)
     console.error(`[bot-scanner] runScan threw unexpectedly: ${safeMsg}`)
+    // Sentry's own scrubber can't spot a bare token, so it gets a scrubbed copy.
+    const safeErr = new Error(safeMsg)
+    if (err instanceof Error) {
+      safeErr.name = err.name
+      if (err.stack) safeErr.stack = scrub(err.stack)
+    }
     Sentry.withScope(scope => {
       scope.setTag('instanceId', String(instance.id))
       scope.setTag('source', 'bot-scanner')
-      Sentry.captureException(err)
+      Sentry.captureException(safeErr)
     })
     res.status(500).json({ error: 'Internal error during scan' })
   }

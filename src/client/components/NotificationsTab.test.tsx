@@ -53,6 +53,27 @@ describe('NotificationsTab — loading & empty state', () => {
     render(<NotificationsTab />)
     expect(await screen.findByText(/No channels configured yet/)).toBeInTheDocument()
   })
+
+  it('reports a failed load instead of an empty list', async () => {
+    vi.stubGlobal('fetch', defaultFetch({ '/api/notifications/channels': () => jsonResponse({}, false) }))
+    render(<NotificationsTab />)
+    expect(await screen.findByText(/Couldn’t load your channels/)).toBeInTheDocument()
+    expect(screen.queryByText(/No channels configured yet/)).not.toBeInTheDocument()
+  })
+
+  it('renders nothing when locked with no channels', async () => {
+    const fetchMock = defaultFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const { container } = render(<NotificationsTab locked />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await waitFor(() => expect(container).toBeEmptyDOMElement())
+  })
+
+  it('still reports a failed load when locked, since channels may need switching off', async () => {
+    vi.stubGlobal('fetch', defaultFetch({ '/api/notifications/channels': () => jsonResponse({}, false) }))
+    render(<NotificationsTab locked />)
+    expect(await screen.findByText(/Couldn’t load your channels/)).toBeInTheDocument()
+  })
 })
 
 describe('NotificationsTab — listing channels', () => {
@@ -230,6 +251,18 @@ describe('NotificationsTab — webhook-required warning for New accounts', () =>
     render(<MemoryRouter><NotificationsTab instanceHost="mastodon.example" /></MemoryRouter>)
     await screen.findByText('Mod log')
     await waitFor(() => expect(screen.queryByText(/won't fire/)).not.toBeInTheDocument())
+  })
+
+  it('does not flag a channel when locked, since the plan stops it sending anyway', async () => {
+    const fetchMock = defaultFetch({
+      'GET /api/notifications/channels': () => jsonResponse({ channels: [channel({ events: ['account_registered'] })] }),
+      '/api/webhook/status': () => jsonResponse({ webhook_active: false }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><NotificationsTab instanceHost="mastodon.example" locked /></MemoryRouter>)
+    await screen.findByText('Mod log')
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u === '/api/webhook/status')).toBe(true))
+    expect(screen.queryByText(/won't fire/)).not.toBeInTheDocument()
   })
 })
 

@@ -145,7 +145,7 @@ describe('runOnboardingTick', () => {
     const { setEntitlementsHook, clearEntitlementsCache } = await import('./entitlements-hooks.js')
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false,
-      customListsEnabled: false, onboardingEnabled: false, externalScanApiEnabled: false, scheduledScanningEnabled: false,
+      customListsEnabled: false, onboardingEnabled: false, externalScanApiEnabled: false, scheduledScanningEnabled: false, notificationsEnabled: false,
     }))
     clearEntitlementsCache()
     try {
@@ -1258,5 +1258,150 @@ describe('reconciliation (signup discovery)', () => {
     await expect(runOnboardingTick()).resolves.toBeUndefined()
 
     expect(dbMocks.setOnboardingLastReconciledAt).not.toHaveBeenCalled()
+  })
+})
+
+describe('runOnboardingTick — pacing and rate limits', () => {
+  function tickSetup() {
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getOnboardingToken.mockReturnValue(TOKEN)
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.claimOnboardingSend.mockReturnValue(42)
+  }
+
+  it('holds an account\'s second post back once the hourly cap is reached', async () => {
+    tickSetup()
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ id: 1 }), makePost({ id: 2 })])
+    dbMocks.getOnboardingConfig.mockReturnValue({ enabled: true, preferred_token_id: null, last_reconciled_at: nowSeconds(), max_posts_per_hour: 1 })
+
+    await runOnboardingTick()
+
+    expect(mastodonMocks.postStatus).toHaveBeenCalledTimes(1)
+    expect(dbMocks.claimOnboardingSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts sends from the trailing hour against the cap', async () => {
+    tickSetup()
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost()])
+    dbMocks.getOnboardingConfig.mockReturnValue({ enabled: true, preferred_token_id: null, last_reconciled_at: nowSeconds(), max_posts_per_hour: 5 })
+    dbMocks.countOnboardingSendsSince.mockReturnValue(5)
+
+    await runOnboardingTick()
+
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['fetching an account', () => mastodonMocks.mastodonFetch.mockRejectedValueOnce(new RateLimitError(null)), /mid-cycle/],
+    ['sending a post', () => mastodonMocks.postStatus.mockRejectedValueOnce(new RateLimitError(null)), /mid-send/],
+  ])('pauses the cycle and says why when rate-limited while %s', async (_label, arrange, warning) => {
+    tickSetup()
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost()])
+    dbMocks.getSignupQueueForInstance.mockReturnValue([
+      makeQueueEntry({ id: 1, account_id: 'a0' }), makeQueueEntry({ id: 2, account_id: 'a1' }),
+    ])
+    arrange()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await runOnboardingTick()
+
+    expect(dbMocks.setOnboardingBudgetWarning).toHaveBeenCalledWith(1, expect.stringMatching(warning))
+    // The second account waits for the next cycle.
+    expect(mastodonMocks.mastodonFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('pauses before sending anything when rate-limited resolving a quoted post', async () => {
+    tickSetup()
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ post_type: 'quote', quote_status_url: 'https://example.social/@a/1' })])
+    mastodonMocks.resolveStatusIdFromUrl.mockRejectedValueOnce(new RateLimitError(null))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await runOnboardingTick()
+
+    expect(dbMocks.setOnboardingBudgetWarning).toHaveBeenCalledWith(1, expect.stringMatching(/paused for this cycle/))
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+  })
+})
+
+describe('onboardAccountNow', () => {
+  let onboardAccountNow: typeof import('./onboarding-scanner.js').onboardAccountNow
+  beforeEach(async () => {
+    ({ onboardAccountNow } = await import('./onboarding-scanner.js'))
+    dbMocks.getOnboardingToken.mockReturnValue(TOKEN)
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ delay_minutes: 600 })])
+    dbMocks.claimOnboardingSend.mockReturnValue(42)
+  })
+
+  it('sends every eligible post at once, ignoring delays', async () => {
+    const result = await onboardAccountNow('1','acct-1')
+    expect(result).toEqual({ ok: true, sent: 1, skipReason: null })
+    expect(mastodonMocks.postStatus).toHaveBeenCalledWith(INSTANCE.instance_url, 'tok', 'Welcome, @alice!', 'unlisted', expect.any(String), [], undefined)
+    expect(dbMocks.deleteOnboardingSendsForAccount).not.toHaveBeenCalled()
+  })
+
+  it('clears earlier sends only when forced, so posts go out again', async () => {
+    await onboardAccountNow('1','acct-1', { force: true })
+    expect(dbMocks.deleteOnboardingSendsForAccount).toHaveBeenCalledWith('1', 'acct-1')
+  })
+
+  it('reports a rate limit hit while resolving a quote, rather than skipping the quote post', async () => {
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ post_type: 'quote', quote_status_url: 'https://x.test/@a/1' })])
+    mastodonMocks.resolveStatusIdFromUrl.mockRejectedValue(new RateLimitError(null))
+    const result = await onboardAccountNow('1','acct-1', { force: true })
+    expect(result).toEqual({ ok: false, sent: 0, skipReason: null, error: 'Rate limited; try again shortly.' })
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+    expect(dbMocks.deleteOnboardingSendsForAccount).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the operator turned automated posting off', () => scannerStateMocks.isScannerGloballyDisabled.mockReturnValue(true), 'Automated posting is disabled by the operator.'],
+    ['no sending account is set', () => dbMocks.getOnboardingToken.mockReturnValue(null), 'No sending account is configured.'],
+    ['the instance is gone', () => dbMocks.getInstanceById.mockReturnValue(undefined), 'Instance not found.'],
+    ['no post is enabled', () => dbMocks.getEnabledOnboardingPosts.mockReturnValue([]), 'No enabled onboarding posts to send.'],
+  ])('refuses when %s', async (_label, arrange, error) => {
+    arrange()
+    expect(await onboardAccountNow('1','acct-1')).toEqual({ ok: false, sent: 0, skipReason: null, error })
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['remote', { domain: 'elsewhere.social' }, 'suspended, silenced, frozen, or remote'],
+    ['suspended', { suspended: true }, 'suspended, silenced, frozen, or remote'],
+    ['silenced', { silenced: true }, 'suspended, silenced, frozen, or remote'],
+    ['frozen', { disabled: true }, 'suspended, silenced, frozen, or remote'],
+    ['unapproved', { approved: false }, 'not yet approved and confirmed'],
+    ['unconfirmed', { confirmed: false }, 'not yet approved and confirmed'],
+  ])('never posts to a %s account', async (_label, state, error) => {
+    mastodonMocks.mastodonFetch.mockResolvedValue({ data: makeAccount(state), next: null })
+    const result = await onboardAccountNow('1','acct-1', { force: true })
+    expect(result).toMatchObject({ ok: false, sent: 0, error: expect.stringContaining(error) })
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+    expect(dbMocks.deleteOnboardingSendsForAccount).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [new MastodonHttpError('GET', '/x', 404), 'The account no longer exists.'],
+    [new RateLimitError(null), 'Rate limited; try again shortly.'],
+    [new Error('boom'), 'Could not fetch the account from Mastodon.'],
+  ])('explains a failed account lookup (%s)', async (err, error) => {
+    mastodonMocks.mastodonFetch.mockRejectedValue(err)
+    expect(await onboardAccountNow('1','acct-1')).toEqual({ ok: false, sent: 0, skipReason: null, error })
+  })
+
+  it('reports a rate limit mid-send with how many went out', async () => {
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ id: 1 }), makePost({ id: 2 })])
+    mastodonMocks.postStatus.mockResolvedValueOnce({ id: 's1', createdAt: 1, quoteAttached: null, url: 'u' })
+      .mockRejectedValueOnce(new RateLimitError(null))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await onboardAccountNow('1','acct-1')).toMatchObject({ ok: false, sent: 1, error: expect.stringContaining('Rate limited mid-send') })
+  })
+
+  it('reports image posts held back when the account cannot upload images', async () => {
+    dbMocks.getOnboardingToken.mockReturnValue({ ...TOKEN, scope: 'read write:statuses' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ id: 1 }), makePost({ id: 2, has_media: true })])
+    const result = await onboardAccountNow('1','acct-1')
+    expect(result).toMatchObject({ ok: true, sent: 1, skipReason: expect.stringContaining('upload images') })
   })
 })

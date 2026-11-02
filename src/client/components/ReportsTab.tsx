@@ -1,155 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError } from '../lib/api.ts'
 import { refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
-
-interface MediaAttachment {
-  id: string
-  type: 'image' | 'video' | 'gifv' | 'audio' | 'unknown'
-  url: string
-  preview_url: string
-  description: string | null
-}
-
-function VideoMediaItem({ m }: { m: MediaAttachment }) {
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const [volume, setVolume] = useState(0)
-  const [isMuted, setIsMuted] = useState(true)
-  const [isPlaying, setIsPlaying] = useState(false)
-
-  useEffect(() => {
-    const video = videoRef.current
-    if (!video) return
-
-    video.muted = true
-    video.volume = 0
-
-    const handlePlay = () => setIsPlaying(true)
-    const handlePause = () => setIsPlaying(false)
-
-    video.addEventListener('play', handlePlay)
-    video.addEventListener('pause', handlePause)
-
-    return () => {
-      video.removeEventListener('play', handlePlay)
-      video.removeEventListener('pause', handlePause)
-    }
-  }, [])
-
-  const togglePlay = () => {
-    if (videoRef.current) {
-      if (videoRef.current.paused) {
-        videoRef.current.play()
-      } else {
-        videoRef.current.pause()
-      }
-    }
-  }
-
-  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const vol = parseFloat(e.target.value)
-    setVolume(vol)
-    if (videoRef.current) {
-      videoRef.current.volume = vol
-      if (vol > 0 && isMuted) {
-        videoRef.current.muted = false
-        setIsMuted(false)
-      }
-    }
-  }
-
-  const toggleMute = () => {
-    if (videoRef.current) {
-      const newMuted = !isMuted
-      videoRef.current.muted = newMuted
-      setIsMuted(newMuted)
-    }
-  }
-
-  return (
-    <div key={m.id} className="mt-2">
-      <video
-        ref={videoRef}
-        src={m.url}
-        className="max-w-96 max-h-40 rounded-lg border border-gray-200 bg-black"
-      />
-      <div className="flex items-center gap-3 mt-2 bg-gray-100 p-2 rounded-lg">
-        <button
-          onClick={togglePlay}
-          className="px-3 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
-        >
-          {isPlaying ? '⏸ Pause' : '▶ Play'}
-        </button>
-        <button
-          onClick={toggleMute}
-          className="px-2 py-1.5 text-xs rounded font-medium bg-gray-600 text-white hover:bg-gray-700 transition-colors"
-        >
-          {isMuted ? '🔇' : '🔊'}
-        </button>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.1"
-          value={volume}
-          onChange={handleVolumeChange}
-          className="flex-1 max-w-xs"
-        />
-      </div>
-    </div>
-  )
-}
-
-interface MediaAttachment {
-  id: string
-  type: 'image' | 'video' | 'gifv' | 'audio' | 'unknown'
-  url: string
-  preview_url: string
-  description: string | null
-}
-
-interface Status {
-  id: string
-  content: string
-  created_at: string
-  url: string
-  sensitive: boolean
-  spoiler_text: string
-  media_attachments: MediaAttachment[]
-}
-
-interface AdminReport {
-  id: string
-  action_taken: boolean
-  action_taken_at: string | null
-  category: string
-  comment: string
-  forwarded: boolean
-  created_at: string
-  status_ids?: string[] | null
-  statuses?: Status[] | null
-  rule_ids?: string[] | null
-  rules?: { id: string; text: string }[] | null
-  target_account: {
-    id: string
-    username: string
-    domain: string | null
-    strikes_count?: number
-    account: {
-      display_name: string
-      avatar: string
-    }
-  }
-  assigned_account: null | { username: string }
-  account: {
-    id: string
-    username: string
-    domain: string | null
-  }
-}
+import { CompactVideoMediaItem } from './reportDetail/MediaItems.tsx'
+import { CursorPager } from './CursorPager.tsx'
+import { useCursorPages } from '../lib/useCursorPages.ts'
+import type { AdminReport, Status } from './reportDetail/types.ts'
 
 interface SearchTarget {
   id: string
@@ -177,8 +36,8 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
   const [reporterFilter, setReporterFilter] = useState<'all' | 'local' | 'remote'>('all')
   const [targetFilter, setTargetFilter] = useState<'all' | 'local' | 'remote'>('all')
   const [actionLoading, setActionLoading] = useState<string | null>(null)
-  const [cursorHistory, setCursorHistory] = useState<string[]>([])
-  const [nextMaxId, setNextMaxId] = useState<string | null>(null)
+  const pages = useCursorPages()
+  const { setNextMaxId, reset: resetPages } = pages
   const [searchInput, setSearchInput] = useState('')
   const [searchTarget, setSearchTarget] = useState<SearchTarget | null>(null)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -195,8 +54,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       if (showResolved) params.set('resolved', 'true')
       if (maxId) params.set('max_id', maxId)
       if (targetAccountId) params.set('target_account_id', targetAccountId)
-      const res = await apiFetch(`/api/admin/reports?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/reports?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setReports(data)
       setNextMaxId(next ?? null)
@@ -205,29 +63,14 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     } finally {
       setLoading(false)
     }
-  }, [showResolved])
+  }, [showResolved, setNextMaxId])
 
-  const goNext = () => {
-    if (!nextMaxId) return
-    setCursorHistory((h) => [...h, nextMaxId])
-    fetchReports(nextMaxId, searchTarget?.id)
-  }
-
-  const goPrev = () => {
-    const newHistory = cursorHistory.slice(0, -1)
-    setCursorHistory(newHistory)
-    fetchReports(newHistory[newHistory.length - 1], searchTarget?.id)
-  }
-
-  const goFirst = () => {
-    setCursorHistory([])
-    fetchReports(undefined, searchTarget?.id)
-  }
+  const loadPage = (maxId?: string) => fetchReports(maxId, searchTarget?.id)
 
   useEffect(() => {
-    setCursorHistory([])
+    resetPages()
     fetchReports(undefined, searchTarget?.id)
-  }, [fetchReports, searchTarget])
+  }, [fetchReports, searchTarget, resetPages])
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -241,8 +84,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       const params = new URLSearchParams({ limit: '1' })
       if (username) params.set('username', username)
       if (domain) params.set('by_domain', domain)
-      const res = await apiFetch(`/api/admin/accounts?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/accounts?${params}`)
       const { data } = await res.json()
       if (!data || data.length === 0) {
         setSearchError('No account found')
@@ -250,7 +92,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       }
       const acct = data[0]
       setSearchTarget({ id: acct.id, username: acct.username, domain: acct.domain })
-      setCursorHistory([])
+      resetPages()
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'Search failed')
     } finally {
@@ -262,7 +104,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     setSearchTarget(null)
     setSearchInput('')
     setSearchError('')
-    setCursorHistory([])
+    resetPages()
     searchRef.current?.focus()
   }
 
@@ -284,34 +126,9 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     return result
   }, [expandedPosts])
 
-  const pageStart = cursorHistory.length * 20 + 1
-  const pageEnd = cursorHistory.length * 20 + reports.length
-  const paginationBar = !loading && (cursorHistory.length > 0 || nextMaxId) ? (
-    <div className="flex items-center justify-between">
-      <div className="flex gap-2">
-        {cursorHistory.length > 0 && (
-          <button onClick={goFirst} className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50">« First</button>
-        )}
-        <button
-          onClick={goPrev}
-          disabled={cursorHistory.length === 0}
-          className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          ← Previous
-        </button>
-      </div>
-      <span className="text-xs text-gray-400">
-        {reports.length > 0 ? `${pageStart}–${pageEnd}` : `Page ${cursorHistory.length + 1}`}
-      </span>
-      <button
-        onClick={goNext}
-        disabled={!nextMaxId}
-        className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        Next →
-      </button>
-    </div>
-  ) : null
+  const pager = (className: string) => (
+    <CursorPager pages={pages} load={loadPage} pageSize={20} count={reports.length} loading={loading} className={className} />
+  )
 
   return (
     <div>
@@ -383,7 +200,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
         </div>
       )}
 
-      {paginationBar && <div className="mb-4">{paginationBar}</div>}
+      {pager('mb-4')}
 
       {loading && <div className="text-center py-12 text-gray-400">Loading reports...</div>}
       {error && <ApiErrorMessage error={error} />}
@@ -517,7 +334,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
                                 />
                               </a>
                             ) : m.type === 'video' ? (
-                              <VideoMediaItem key={m.id} m={m} />
+                              <CompactVideoMediaItem key={m.id} m={m} />
                             ) : m.type === 'audio' ? (
                               <div key={m.id} className="mt-2">
                                 <audio
@@ -549,7 +366,7 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
         </div>
       )}
 
-      {paginationBar && <div className="mt-4">{paginationBar}</div>}
+      {pager('mt-4')}
     </div>
   )
 
@@ -578,11 +395,10 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     setActionLoading(report.id)
     try {
       const action = report.action_taken ? 'reopen' : 'resolve'
-      const res = await apiFetch(`/api/admin/reports/${report.id}/${action}`, { method: 'POST' })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
-      await fetchReports(cursorHistory[cursorHistory.length - 1], searchTarget?.id)
+      await apiSend(`/api/admin/reports/${report.id}/${action}`, { method: 'POST' })
+      await loadPage(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setActionLoading(null)
       refreshTabBadges()

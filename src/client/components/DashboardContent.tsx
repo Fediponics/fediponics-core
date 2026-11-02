@@ -13,7 +13,7 @@ import OnboardingActivityTab from './OnboardingActivityTab.tsx'
 import FeatureUpsell, { type UpsellFeature } from 'saas_else_core/components/FeatureUpsell'
 import SettingsTab from 'saas_else_core/components/SettingsTab'
 import ScannerActionsTab from './ScannerActionsTab.tsx'
-import NotificationsTab from './NotificationsTab.tsx'
+import NotificationsTab, { ActionLogBackLink } from './NotificationsTab.tsx'
 import ScannerStatsTab from './ScannerStatsTab.tsx'
 import AccountDetailTab from './AccountDetailTab.tsx'
 import ReportDetailTab from './ReportDetailTab.tsx'
@@ -66,8 +66,9 @@ export default function DashboardContent({
   detailSegment, thirdSegment, onSetActiveTab, onLogout, onRefresh,
 }: DashboardContentProps) {
   return (
-    <main className="flex-1 overflow-y-auto sm:p-6">
-      {isCurrentAuthedHost && <DashboardNotices key={auth.instance_url} />}
+    // Keyed so every page and banner remounts, reloading its data, when the user switches instance.
+    <main key={auth.instance_url ?? ''} className="flex-1 overflow-y-auto sm:p-6">
+      {isCurrentAuthedHost && <DashboardNotices />}
       {isCurrentAuthedHost && <TermsNoticeBanner />}
       {isCurrentAuthedHost && <BillingBanner activeTab={activeTab} />}
       {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard />}
@@ -79,41 +80,49 @@ export default function DashboardContent({
             <button onClick={() => onSetActiveTab('overview')} className="text-sm text-indigo-600 hover:underline">Go home</button>
           </div>
         )}
-        {isCurrentAuthedHost && activeTab === 'overview' && <OverviewTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
-        {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} /> : <AccountsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />)}
+        {isCurrentAuthedHost && activeTab === 'overview' && <OverviewTab instanceUrl={auth.instance_url ?? ''} />}
+        {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} /> : <AccountsTab instanceUrl={auth.instance_url ?? ''} />)}
         {isCurrentAuthedHost && activeTab === 'reports' && (
           <GatedTab locked={auth.entitlements?.reports === false} feature="reports">
-            {reportDetailId ? <ReportDetailTab reportId={reportDetailId} instanceUrl={auth.instance_url ?? ''} /> : <ReportsTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
+            {reportDetailId ? <ReportDetailTab reportId={reportDetailId} instanceUrl={auth.instance_url ?? ''} /> : <ReportsTab instanceUrl={auth.instance_url ?? ''} />}
           </GatedTab>
         )}
-        {isCurrentAuthedHost && activeTab === 'federation' && <FederationTab key={auth.instance_url} />}
-        {isCurrentAuthedHost && activeTab === 'email_domain_blocks' && <EmailDomainBlocksTab key={auth.instance_url} />}
-        {isCurrentAuthedHost && activeTab === 'ip_blocks' && <IpBlocksTab key={auth.instance_url} />}
+        {isCurrentAuthedHost && activeTab === 'federation' && <FederationTab />}
+        {isCurrentAuthedHost && activeTab === 'email_domain_blocks' && <EmailDomainBlocksTab />}
+        {isCurrentAuthedHost && activeTab === 'ip_blocks' && <IpBlocksTab />}
         {isCurrentAuthedHost && activeTab === 'bot_scanner' && (
           botScannerApiAccess
-            ? <BotScannerApiAccessTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />
-            : <BotScannerTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} currentUsername={auth.username ?? null} entitlements={auth.entitlements} />
+            ? <BotScannerApiAccessTab instanceUrl={auth.instance_url ?? ''} />
+            : <BotScannerTab instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} currentUsername={auth.username ?? null} entitlements={auth.entitlements} />
         )}
         {isCurrentAuthedHost && activeTab === 'onboarding' && (
           <GatedTab locked={auth.entitlements?.onboarding === false} feature="onboarding">
-            <OnboardingTab key={auth.instance_url} />
+            <OnboardingTab />
           </GatedTab>
         )}
         {isCurrentAuthedHost && activeTab === 'onboarding_activity' && (
           <GatedTab locked={auth.entitlements?.onboarding === false} feature="onboarding">
-            <OnboardingActivityTab key={auth.instance_url} />
+            <OnboardingActivityTab />
           </GatedTab>
         )}
-        {isCurrentAuthedHost && activeTab === 'settings' && <SettingsTab key={auth.instance_url} auth={auth} onLogout={onLogout} onRefresh={onRefresh} />}
-        {isCurrentAuthedHost && activeTab === 'review_log' && <ReviewLogTab key={auth.instance_url} instanceUrl={auth.instance_url ?? ''} />}
+        {isCurrentAuthedHost && activeTab === 'settings' && <SettingsTab auth={auth} onLogout={onLogout} onRefresh={onRefresh} />}
+        {isCurrentAuthedHost && activeTab === 'review_log' && <ReviewLogTab instanceUrl={auth.instance_url ?? ''} />}
         {isCurrentAuthedHost && activeTab === 'scanner_actions' && (
           scannerActionsNotifications
-            ? <NotificationsTab key={auth.instance_url} instanceHost={instanceHost} />
-            : <ScannerActionsTab key={auth.instance_url} instanceHost={instanceHost} />
+            ? auth.entitlements?.notifications === false
+              ? (
+                <>
+                  {instanceHost && <ActionLogBackLink instanceHost={instanceHost} />}
+                  <FeatureUpsell feature="notifications" />
+                  <NotificationsTab instanceHost={instanceHost} locked />
+                </>
+              )
+              : <NotificationsTab instanceHost={instanceHost} />
+            : <ScannerActionsTab instanceHost={instanceHost} />
         )}
         {isCurrentAuthedHost && activeTab === 'scanner_stats' && (
           <GatedTab locked={auth.entitlements?.scannerStats === false} feature="scanner_stats">
-            <ScannerStatsTab key={auth.instance_url} instanceHost={instanceHost} />
+            <ScannerStatsTab instanceHost={instanceHost} />
           </GatedTab>
         )}
         {isCurrentAuthedHost && activeTab === 'app_settings' && <AppSettingsTab myAppRole={auth.app_role ?? 'user'} />}

@@ -207,6 +207,50 @@ describe('runScanForAccountId', () => {
     expect(result.preview[0].account_id).toBe(localAccount.id)
   })
 
+  it('reports a 429 as rate limited and pauses the scheduled scanner', async () => {
+    const { instanceId, runScanForAccountId } = await setup()
+    const { getState } = await import('./scanner-state.js')
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/api/v1/instance', status: 429, body: {} },
+      { match: `/api/v1/admin/accounts/${localAccount.id}`, status: 200, body: localAccount },
+    ]))
+
+    const result = await runScanForAccountId(instanceId, localAccount.id)
+
+    expect(result.error).toMatch(/429.*window resets/)
+    expect(getState(instanceId).rateLimitedUntil).not.toBeNull()
+  })
+
+  it('treats a 429 from the account lookup the same way', async () => {
+    const { instanceId, runScanForAccountId } = await setup()
+    const { getState } = await import('./scanner-state.js')
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: `/api/v1/admin/accounts/${localAccount.id}`, status: 429, body: {} },
+    ]))
+
+    const result = await runScanForAccountId(instanceId, localAccount.id)
+
+    expect(result.error).toMatch(/429/)
+    expect(getState(instanceId).rateLimitedUntil).not.toBeNull()
+  })
+
+  it('predicts no action for an account an admin reinstated, as runScan would', async () => {
+    const { db, instanceId, runScanForAccountId } = await setup()
+    db.updateScannerConfig(instanceId, { silence_threshold: 0, silence_enabled: true })
+    await db.recordScannerAction({ instanceId, accountId: localAccount.id, action: 'silenced', source: 'scanner', username: localAccount.username, score: 95, notify: false })
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: `/api/v1/admin/accounts/${localAccount.id}`, status: 200, body: localAccount },
+    ]))
+
+    const result = await runScanForAccountId(instanceId, localAccount.id)
+
+    expect(result.actioned).toBe(0)
+    expect(result.preview[0].predicted_action).toBe('none')
+    expect(result.preview[0].reasons).toEqual(expect.arrayContaining([expect.stringContaining('manually reinstated by an admin')]))
+  })
+
   it('returns a service error when the instance has no authenticated token', async () => {
     vi.resetModules()
     const { initEncryption } = await import('./encryption.js')

@@ -1,4 +1,5 @@
 import type { RenderedMessage } from './types.js'
+import { clamp, messageFields } from './render.js'
 
 const COLOR_INT: Record<RenderedMessage['color'], number> = {
   red:    0xdc2626,
@@ -16,24 +17,12 @@ function discordEscape(s: string): string {
   return s.replace(/([\\*_`~|>[\]()])/g, '\\$1')
 }
 
-// Discord rejects embeds with title > 256, field name > 256, field value >
-// 1024, or total embed > 6000 chars. We trim conservatively per field so a
-// pathological reason can never push the request over the wall.
+// Discord rejects embeds with title > 256, field value > 1024, or total
+// embed > 6000 chars.
 const TITLE_MAX = 256
-const FIELD_VALUE_MAX = 1024
-function clamp(s: string, max: number): string {
-  return s.length <= max ? s : s.slice(0, max - 1) + '…'
-}
 
 export function buildDiscordPayload(msg: RenderedMessage): Record<string, unknown> {
-  const fields: Array<{ name: string; value: string; inline?: boolean }> = []
-  if (msg.scoreLine) fields.push({ name: 'Score', value: clamp(discordEscape(msg.scoreLine.replace(/^Score:\s*/, '')), FIELD_VALUE_MAX), inline: true })
-  if (msg.thresholdLine) fields.push({ name: 'Thresholds', value: clamp(discordEscape(msg.thresholdLine.replace(/^Thresholds:\s*/, '')), FIELD_VALUE_MAX), inline: true })
-  if (msg.beforeStateLine) fields.push({ name: 'Previously', value: clamp(discordEscape(msg.beforeStateLine.replace(/^Previously:\s*/, '')), FIELD_VALUE_MAX), inline: false })
-  if (msg.reasons.length > 0) {
-    fields.push({ name: 'Reasons', value: clamp(msg.reasons.map(r => `• ${discordEscape(r)}`).join('\n'), FIELD_VALUE_MAX), inline: false })
-  }
-  fields.push({ name: 'Source', value: clamp(discordEscape(msg.sourceLine.replace(/^Source:\s*/, '')), FIELD_VALUE_MAX), inline: true })
+  const fields = messageFields(msg, discordEscape).map(f => ({ name: f.label, value: f.value, inline: f.short }))
 
   return {
     embeds: [

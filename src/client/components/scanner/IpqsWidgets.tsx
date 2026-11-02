@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { FraudBand, CountryEntry } from '../../../shared/scanner-defaults.ts'
 import { COUNTRY_SCORE_MIN } from '../../../shared/scanner-defaults.ts'
-import { countryFlag } from '../../lib/countryFlag.ts'
+import { countryFlag } from '../../../shared/countryFlag.ts'
 import { useCommittedNumberInput } from '../../lib/useCommittedNumberInput.ts'
 import { RemoveRowButton, Highlight } from './ScoringPrimitives.tsx'
 import { sectionMatchesFilter } from './scoringFilter.ts'

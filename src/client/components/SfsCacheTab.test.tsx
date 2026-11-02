@@ -19,7 +19,7 @@ function stats(overrides: Record<string, unknown> = {}) {
 }
 
 function jsonResponse(body: unknown, ok = true) {
-  return { ok, json: async () => body }
+  return { ok, json: async () => body, text: async () => JSON.stringify(body) }
 }
 
 describe('SfsCacheTab — loading & error', () => {
@@ -49,10 +49,10 @@ describe('SfsCacheTab — stats', () => {
     expect(maxRowsInput).toHaveValue(5000)
   })
 
-  it('shows "-" for a missing oldest date', async () => {
+  it('shows "—" for a missing oldest date', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(stats({ oldest_at: null }))))
     render(<SfsCacheTab />)
-    expect(await screen.findByText('-')).toBeInTheDocument()
+    expect(await screen.findByText('—')).toBeInTheDocument()
   })
 })
 
@@ -88,6 +88,37 @@ describe('SfsCacheTab — save settings', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByText('ttl_days must be positive')).toBeInTheDocument()
+  })
+
+  it('picks up settings changed elsewhere when a purge reloads the stats', async () => {
+    vi.stubGlobal('confirm', () => true)
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse(stats({ ttl_days: 14 })))
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse(stats({ ttl_days: 7, count: 0 }))))
+    render(<SfsCacheTab />)
+    await screen.findByText('StopForumSpam Cache')
+
+    await userEvent.click(screen.getByRole('button', { name: /Purge all/ }))
+
+    await waitFor(() => expect(screen.getAllByRole('spinbutton')[0]).toHaveValue(7))
+  })
+
+  it('keeps a value the admin typed but has not saved when a purge reloads the stats', async () => {
+    vi.stubGlobal('confirm', () => true)
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse(stats({ ttl_days: 14, max_rows: 5000 })))
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse(stats({ ttl_days: 7, max_rows: 8000, count: 0 }))))
+    render(<SfsCacheTab />)
+    await screen.findByText('StopForumSpam Cache')
+    const [ttlInput, maxRowsInput] = screen.getAllByRole('spinbutton')
+    fireEvent.change(ttlInput, { target: { value: '3' } })
+
+    await userEvent.click(screen.getByRole('button', { name: /Purge all/ }))
+
+    await waitFor(() => expect(maxRowsInput).toHaveValue(8000))
+    expect(ttlInput).toHaveValue(3)
   })
 })
 

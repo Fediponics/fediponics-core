@@ -270,6 +270,65 @@ describe('GET /api/admin/accounts — query building', () => {
     const [url] = mockInstanceFetch.mock.calls[0] as [string]
     expect(url).toContain('limit=20')
   })
+
+  it('forwards every recognized filter, and nothing else', async () => {
+    mockSuccessResponse([])
+    const filters = { max_id: '99', remote: 'true', active: 'true', pending: 'true', disabled: 'true', silenced: 'true', suspended: 'true', display_name: 'Al', by_domain: 'spam.example', email: 'a@b.c' }
+    await request(app).get('/api/admin/accounts').query({ ...filters, staff: 'true', ip: '1.2.3.4' }).set('Cookie', cookie)
+    const params = new URL((mockInstanceFetch.mock.calls[0] as [string])[0]).searchParams
+    for (const [key, value] of Object.entries(filters)) expect(params.get(key), key).toBe(value)
+    expect(params.has('staff')).toBe(false)
+    expect(params.has('ip')).toBe(false)
+  })
+
+  it('raises a limit below 1 to 1', async () => {
+    mockSuccessResponse([])
+    await request(app).get('/api/admin/accounts?limit=-5').set('Cookie', cookie)
+    expect((mockInstanceFetch.mock.calls[0] as [string])[0]).toContain('limit=1')
+  })
+})
+
+describe('paginated admin lists', () => {
+  function mockPage(body: unknown, link: string | null) {
+    mockInstanceFetch.mockResolvedValue({
+      status: 200, ok: true, json: async () => body,
+      headers: { get: (name: string) => name === 'link' ? link : null },
+    })
+  }
+
+  it('reads the next page\'s max_id from Mastodon\'s Link header', async () => {
+    mockPage([{ id: '1' }], '<https://test.social/api/v1/admin/accounts?max_id=42&limit=20>; rel="next", <https://test.social/api/v1/admin/accounts?min_id=50>; rel="prev"')
+    const res = await request(app).get('/api/admin/accounts').set('Cookie', cookie)
+    expect(res.body).toEqual({ data: [{ id: '1' }], nextMaxId: '42' })
+  })
+
+  it('finds rel="next" when it isn\'t listed first', async () => {
+    mockPage([], '<https://test.social/x?min_id=50>; rel="prev", <https://test.social/x?max_id=7>; rel="next"')
+    const res = await request(app).get('/api/admin/accounts').set('Cookie', cookie)
+    expect(res.body.nextMaxId).toBe('7')
+  })
+
+  it.each([
+    ['no Link header', null],
+    ['only a previous page', '<https://test.social/x?min_id=50>; rel="prev"'],
+    ['an unparseable next URL', '<not a url>; rel="next"'],
+  ])('reports no next page with %s', async (_label, link) => {
+    mockPage([], link)
+    const res = await request(app).get('/api/admin/accounts').set('Cookie', cookie)
+    expect(res.status).toBe(200)
+    expect(res.body.nextMaxId).toBeNull()
+  })
+
+  it.each(['/api/admin/reports', '/api/admin/domain_blocks', '/api/admin/email_domain_blocks', '/api/admin/ip_blocks'])(
+    '%s pages with max_id and clamps its limit', async (path) => {
+      mockPage([], '<https://test.social/x?max_id=3>; rel="next"')
+      const res = await request(app).get(`${path}?max_id=10&limit=5000`).set('Cookie', cookie)
+      const params = new URL((mockInstanceFetch.mock.calls[0] as [string])[0]).searchParams
+      expect(params.get('max_id')).toBe('10')
+      expect(params.get('limit')).toBe('200')
+      expect(res.body.nextMaxId).toBe('3')
+    },
+  )
 })
 
 describe('GET /api/admin/accounts/:id', () => {

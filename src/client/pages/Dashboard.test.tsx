@@ -90,6 +90,37 @@ describe('Dashboard with an active or absent subscription flag', () => {
   })
 })
 
+describe('Dashboard on an instance switch', () => {
+  const auth = (instance_url: string): AuthStatus =>
+    ({ authenticated: true, instance_url, username: 'alice', scope: 'read', app_role: 'user' })
+  const tree = (a: AuthStatus) => (
+    <MemoryRouter initialEntries={['/']}>
+      <Routes><Route path="/*" element={<Dashboard auth={a} onLogout={vi.fn()} onRefresh={vi.fn()} />} /></Routes>
+    </MemoryRouter>
+  )
+
+  it('reopens the scanner stream, which the server binds to the instance it opened under', () => {
+    const { rerender } = render(tree(auth('https://a.social')))
+    const first = MockEventSource.instances[0]
+    const close = vi.spyOn(first, 'close')
+
+    rerender(tree(auth('https://b.social')))
+
+    expect(close).toHaveBeenCalled()
+    expect(MockEventSource.instances).toHaveLength(2)
+  })
+
+  it('reloads the rate limits for the new instance', () => {
+    const { rerender } = render(tree(auth('https://a.social')))
+    const rateLimitCalls = () => fetchedUrls().filter(u => u === '/api/rate-limits').length
+    expect(rateLimitCalls()).toBe(1)
+
+    rerender(tree(auth('https://b.social')))
+
+    expect(rateLimitCalls()).toBe(2)
+  })
+})
+
 describe('Dashboard tab badges', () => {
   const countCalls = () => fetchedUrls().filter(u => u.startsWith('/api/scanner/scan-results/pending-count')).length
   const emit = (data: object) => act(() => {

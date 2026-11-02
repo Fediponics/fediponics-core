@@ -3,7 +3,7 @@ import type { ScanRunResult, ScanEntry, AccountStatus } from './types.ts'
 import { ScoreBadge, ActionBadge, AccountStatusBadges, ReasonsPanel } from './Badges.tsx'
 import { DnsDetailsPanel } from './DnsDetailsPanel.tsx'
 import { IpReputationPanel, EmailReputationPanel } from './VendorReputationPanel.tsx'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../../lib/api.ts'
+import { apiSend, alertApiError } from '../../lib/api.ts'
 import { CopyResultsButton } from '../CopyResultsButton.tsx'
 import { formatScanResultMarkdown } from '../../lib/scanResultMarkdown.ts'
 
@@ -42,15 +42,10 @@ function TakeActionPanel({
     if (!confirm(`Perform action "${type}" on @${entry.username ?? entry.account_id}?`)) return
     setBusy(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${entry.account_id}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, username: entry.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${entry.account_id}/action`, { method: 'POST', json: { type, username: entry.username } })
       onStatusChange(entry.account_id, nextStatus(status, type))
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setBusy(false)
     }
@@ -61,15 +56,10 @@ function TakeActionPanel({
     if (!confirm(`${label} @${entry.username ?? entry.account_id}?`)) return
     setBusy(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${entry.account_id}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: entry.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${entry.account_id}/${action}`, { method: 'POST', json: { username: entry.username } })
       onStatusChange(entry.account_id, nextStatus(status, action))
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : `${label} failed`))
+      alertApiError(err, `${label} failed`)
     } finally {
       setBusy(false)
     }
@@ -78,15 +68,10 @@ function TakeActionPanel({
   const approve = async () => {
     setBusy(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${entry.account_id}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: entry.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${entry.account_id}/approve`, { method: 'POST', json: { username: entry.username } })
       onStatusChange(entry.account_id, nextStatus(status, 'approve'))
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Approve failed'))
+      alertApiError(err, 'Approve failed')
     } finally {
       setBusy(false)
     }
@@ -96,15 +81,10 @@ function TakeActionPanel({
     if (!confirm(`Reject signup for @${entry.username ?? entry.account_id}? This will delete the pending account.`)) return
     setBusy(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${entry.account_id}/reject`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: entry.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${entry.account_id}/reject`, { method: 'POST', json: { username: entry.username } })
       onRejected(entry.account_id)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Reject failed'))
+      alertApiError(err, 'Reject failed')
     } finally {
       setBusy(false)
     }

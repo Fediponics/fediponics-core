@@ -1,22 +1,18 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../lib/api.ts'
+import { timeAgo } from '../lib/timeAgo.ts'
 import type { ScannerConfig } from './scanner/types.ts'
 import type { ScannerStats } from '../../server/db/scanner-stats.ts'
 import type { AccountScanResult } from '../../server/db/account-scan-results.ts'
 import type { ScannerActionEntry } from '../../shared/scanner-action-types.ts'
 import { ActionBadge, ScoreBadge } from './scanner/Badges.tsx'
 
-function timeAgo(value: string | number | null | undefined): string {
+// Accepts unix seconds or an ISO string.
+function agoOrNever(value: string | number | null | undefined): string {
   if (value == null) return 'Never'
-  const ts = typeof value === 'number' ? value * 1000 : new Date(value).getTime()
-  if (isNaN(ts)) return 'Never'
-  const diff = Math.floor((Date.now() - ts) / 1000)
-  if (diff < 5) return 'just now'
-  if (diff < 60) return `${diff}s ago`
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-  return `${Math.floor(diff / 86400)}d ago`
+  const seconds = typeof value === 'number' ? value : Date.parse(value) / 1000
+  return isNaN(seconds) ? 'Never' : timeAgo(seconds)
 }
 
 function nextRunIn(lastRunAt: string | null, intervalMinutes: number): string {
@@ -113,7 +109,7 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
               )}
             </div>
             <div className="flex items-center gap-4 text-xs text-gray-500">
-              <span>Last run: <span className="text-gray-700">{timeAgo(lastRunAt)}</span></span>
+              <span>Last run: <span className="text-gray-700">{agoOrNever(lastRunAt)}</span></span>
               {scannerEnabled && !isScanning && lastRunAt && (
                 <span>Next run: <span className="text-gray-700">{nextRunIn(lastRunAt, intervalMinutes)}</span></span>
               )}
@@ -205,7 +201,7 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
                     <p className="text-sm font-medium text-gray-800 truncate">
                       @{r.username ?? r.account_id}
                     </p>
-                    <p className="text-xs text-gray-400">{timeAgo(r.scanned_at)}</p>
+                    <p className="text-xs text-gray-400">{agoOrNever(r.scanned_at)}</p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <ScoreBadge score={r.score} />
@@ -248,7 +244,7 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
                     </p>
                     <p className="text-xs text-gray-400">
                       {entry.source === 'admin' ? `by ${entry.actor_username ?? 'admin'}` : 'by scanner'}
-                      {' · '}{timeAgo(entry.actioned_at)}
+                      {' · '}{agoOrNever(entry.actioned_at)}
                     </p>
                   </div>
                   <div className="shrink-0">

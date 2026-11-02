@@ -7,7 +7,8 @@
 // they pass the scanner's max_account_age_days=7 filter.
 
 import { test, expect, type Page } from '@playwright/test'
-import { resetMock, login as doLogin, waitForScannerOrDiagnose } from './helpers'
+import Database from 'better-sqlite3'
+import { DB_PATH, resetMock, login as doLogin, waitForScannerOrDiagnose } from './helpers'
 
 async function login(page: Page) {
   await doLogin(page)
@@ -513,11 +514,17 @@ test.describe('Bot scanner', () => {
       await page.reload()
       await expect(page.getByText('Automatic scanning', { exact: true })).toBeVisible({ timeout: 5_000 })
 
-      // Use "Dry run handles" for spambot rather than "Dry run all". The handles
-      // path (runScanByHandles) does not check prevActionsByAccountId, so it
-      // correctly predicts 'silenced' even when a previous test run already
-      // silenced spambot — avoiding the scanner's reversal-detection suppression
-      // that would otherwise show "would action 0" on repeated runs.
+      // An earlier spec's real scan silences spambot, and the reset mock shows it
+      // unsilenced, so the preview would treat it as reinstated and predict no
+      // action. Forget the scanner's earlier actions on it.
+      const db = new Database(DB_PATH)
+      try {
+        db.pragma('busy_timeout = 5000')
+        db.prepare(`DELETE FROM scanner_actions WHERE account_id = '102'`).run()
+      } finally {
+        db.close()
+      }
+
       await page.locator('textarea[placeholder*="alice"]').fill('spambot')
       await page.locator('button', { hasText: '🧪 Dry run handles' }).click()
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })

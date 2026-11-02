@@ -22,8 +22,9 @@ function mayActOnAppUsers(req: Request, res: Response, targetAppUserIds: (string
   return true
 }
 
-function appUserIdForToken(tokenId: string, instanceId: string): string | null {
-  const row = db.prepare('SELECT app_user_id FROM tokens WHERE id = ? AND instance_id = ?').get(tokenId, instanceId) as { app_user_id: string | null } | undefined
+// Not scoped to the caller's instance: /app/sessions lists every instance's users.
+function appUserIdForToken(tokenId: string): string | null {
+  const row = db.prepare('SELECT app_user_id FROM tokens WHERE id = ?').get(tokenId) as { app_user_id: string | null } | undefined
   return row?.app_user_id ?? null
 }
 
@@ -119,9 +120,9 @@ router.delete('/app/sessions/:tokenId', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Cannot revoke your own session' })
     return
   }
-  const token = db.prepare('SELECT id FROM tokens WHERE id = ? AND instance_id = ?').get(tokenId, self.instance.id)
+  const token = db.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)
   if (!token) { res.status(404).json({ error: 'Token not found' }); return }
-  if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId, self.instance.id)])) return
+  if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId)])) return
   db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
   res.json({ ok: true })
 })
@@ -136,12 +137,10 @@ router.delete('/app/tokens/:tokenId', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Cannot clear your own token' })
     return
   }
-  if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId, self.instance.id)])) return
-  // Ownership is scoped inline via the subquery (not a separate SELECT), and
-  // sessions are still deleted before the token row itself — deleting a token
-  // that still has session rows referencing it violates the FK constraint.
-  db.prepare('DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE id = ? AND instance_id = ?)').run(tokenId, self.instance.id)
-  const result = db.prepare('DELETE FROM tokens WHERE id = ? AND instance_id = ?').run(tokenId, self.instance.id)
+  if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId)])) return
+  // Sessions go before the token row: they reference it by FK.
+  db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+  const result = db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
   if (result.changes === 0) { res.status(404).json({ error: 'Token not found' }); return }
   res.json({ ok: true })
 })
@@ -149,24 +148,32 @@ router.delete('/app/tokens/:tokenId', (req: Request, res: Response) => {
 // --- App user blocks ---
 router.get('/app/blocked', (req: Request, res: Response) => {
   if (!requireAppAdminOrOwner(req, res)) return
-  const instanceUrl = req.session!.instance.instance_url
-  const rows = db.prepare('SELECT * FROM blocked_app_users WHERE instance_url = ? ORDER BY created_at DESC').all(instanceUrl)
+  const rows = db.prepare('SELECT * FROM blocked_app_users ORDER BY created_at DESC').all()
   res.json(rows)
 })
 
+// Takes the token row from /app/sessions, so the block lands on that user's
+// own instance rather than the caller's.
 router.post('/app/blocked', (req: Request, res: Response) => {
   if (!requireAppAdminOrOwner(req, res)) return
-  const { username, display_name } = req.body as { username: string; display_name?: string }
+  const { token_id: tokenId } = (req.body ?? {}) as { token_id?: unknown }
   const self = req.session!
-  const instanceUrl = self.instance.instance_url
-  if (!username) {
-    res.status(400).json({ error: 'username required' })
+  if (typeof tokenId !== 'string' || !tokenId) {
+    res.status(400).json({ error: 'token_id required' })
     return
   }
-  if (self.token.username === username) {
+  const target = db.prepare(`
+    SELECT t.id, t.username, t.display_name, t.app_user_id, i.instance_url FROM tokens t
+    JOIN instances i ON t.instance_id = i.id
+    WHERE t.id = ?
+  `).get(tokenId) as { id: string; username: string | null; display_name: string | null; app_user_id: string | null; instance_url: string } | undefined
+  if (!target) { res.status(404).json({ error: 'Token not found' }); return }
+  if (!target.username) { res.status(400).json({ error: 'This account has no username to block' }); return }
+  if (target.id === self.token.id || (target.app_user_id != null && target.app_user_id === self.token.app_user_id)) {
     res.status(400).json({ error: 'Cannot block yourself' })
     return
   }
+  const { username, instance_url: instanceUrl, display_name } = target
   const targets = db.prepare(`
     SELECT t.app_user_id FROM tokens t
     JOIN instances i ON t.instance_id = i.id
@@ -198,8 +205,7 @@ router.post('/app/blocked', (req: Request, res: Response) => {
 router.delete('/app/blocked/:id', (req: Request, res: Response) => {
   if (!requireAppAdminOrOwner(req, res)) return
   const id = req.params.id
-  const instanceUrl = req.session!.instance.instance_url
-  const result = db.prepare('DELETE FROM blocked_app_users WHERE id = ? AND instance_url = ?').run(id, instanceUrl)
+  const result = db.prepare('DELETE FROM blocked_app_users WHERE id = ?').run(id)
   if (result.changes === 0) { res.status(404).json({ error: 'Not found' }); return }
   res.json({ ok: true })
 })

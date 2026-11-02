@@ -1,7 +1,10 @@
-import { useEffect, useState, FormEvent } from 'react'
-import { apiFetch, parseApiError, friendlyApiError } from '../lib/api.ts'
+import { useCallback, useEffect, useState, FormEvent } from 'react'
+import { apiFetch, apiSend, alertApiError, parseApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
+import { CursorPager } from './CursorPager.tsx'
+import { useCursorPages } from '../lib/useCursorPages.ts'
+import { holdAutoUpdate } from '../lib/autoUpdateHold.ts'
 
 interface IpBlock {
   id: string
@@ -37,8 +40,7 @@ export default function IpBlocksTab() {
   })
   const [submitting, setSubmitting] = useState(false)
   const [deleteLoading, setDeleteLoading] = useState<string | null>(null)
-  const [cursorHistory, setCursorHistory] = useState<string[]>([])
-  const [nextMaxId, setNextMaxId] = useState<string | null>(null)
+  const pages = useCursorPages()
   const [showBulk, setShowBulk] = useState(false)
   const [bulkText, setBulkText] = useState('')
   const [bulkSeverity, setBulkSeverity] = useState<IpBlock['severity']>('sign_up_block')
@@ -48,14 +50,14 @@ export default function IpBlocksTab() {
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number; rateLimitedUntil?: Date } | null>(null)
   const [bulkResults, setBulkResults] = useState<BulkResult[] | null>(null)
 
-  const fetchBlocks = async (maxId?: string) => {
+  const { setNextMaxId } = pages
+  const fetchBlocks = useCallback(async (maxId?: string) => {
     setLoading(true)
     setError('')
     try {
       const params = new URLSearchParams({ limit: '20' })
       if (maxId) params.set('max_id', maxId)
-      const res = await apiFetch(`/api/admin/ip_blocks?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/ip_blocks?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setBlocks(data)
       setNextMaxId(next ?? null)
@@ -64,26 +66,9 @@ export default function IpBlocksTab() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [setNextMaxId])
 
-  const goNext = () => {
-    if (!nextMaxId) return
-    setCursorHistory((h) => [...h, nextMaxId])
-    fetchBlocks(nextMaxId)
-  }
-
-  const goPrev = () => {
-    const newHistory = cursorHistory.slice(0, -1)
-    setCursorHistory(newHistory)
-    fetchBlocks(newHistory[newHistory.length - 1])
-  }
-
-  const goFirst = () => {
-    setCursorHistory([])
-    fetchBlocks()
-  }
-
-  useEffect(() => { fetchBlocks() }, [])
+  useEffect(() => { fetchBlocks() }, [fetchBlocks])
 
   // A bulk add can pause for minutes waiting out a Mastodon rate-limit reset;
   // closing/reloading the tab mid-wait silently drops every IP still queued.
@@ -94,7 +79,11 @@ export default function IpBlocksTab() {
       e.returnValue = ''
     }
     window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
+    const releaseUpdateHold = holdAutoUpdate()
+    return () => {
+      window.removeEventListener('beforeunload', handler)
+      releaseUpdateHold()
+    }
   }, [bulkSubmitting])
 
   const handleSubmit = async (e: FormEvent) => {
@@ -108,18 +97,13 @@ export default function IpBlocksTab() {
       }
       if (form.comment) body.comment = form.comment
       if (form.expires_in) body.expires_in = form.expires_in
-      const res = await apiFetch('/api/admin/ip_blocks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend('/api/admin/ip_blocks', { method: 'POST', json: body })
       setForm({ ip: '', severity: 'sign_up_block', comment: '', expires_in: '' })
       setShowForm(false)
-      setCursorHistory([])
+      pages.reset()
       await fetchBlocks()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to add IP block'))
+      alertApiError(err, 'Failed to add IP block')
     } finally {
       setSubmitting(false)
     }
@@ -169,7 +153,7 @@ export default function IpBlocksTab() {
     setBulkResults(results)
     setBulkSubmitting(false)
     setBulkText('')
-    setCursorHistory([])
+    pages.reset()
     await fetchBlocks()
   }
 
@@ -177,44 +161,18 @@ export default function IpBlocksTab() {
     if (!confirm(`Remove block for ${ip}?`)) return
     setDeleteLoading(id)
     try {
-      const res = await apiFetch(`/api/admin/ip_blocks/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error(await parseApiError(res))
-      await fetchBlocks(cursorHistory[cursorHistory.length - 1])
+      await apiSend(`/api/admin/ip_blocks/${id}`, { method: 'DELETE' })
+      await fetchBlocks(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to delete IP block'))
+      alertApiError(err, 'Failed to delete IP block')
     } finally {
       setDeleteLoading(null)
     }
   }
 
-  const pageStart = cursorHistory.length * 20 + 1
-  const pageEnd = cursorHistory.length * 20 + blocks.length
-  const paginationBar = !loading && (cursorHistory.length > 0 || nextMaxId) ? (
-    <div className="flex items-center justify-between">
-      <div className="flex gap-2">
-        {cursorHistory.length > 0 && (
-          <button onClick={goFirst} className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50">« First</button>
-        )}
-        <button
-          onClick={goPrev}
-          disabled={cursorHistory.length === 0}
-          className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          ← Previous
-        </button>
-      </div>
-      <span className="text-xs text-gray-400">
-        {blocks.length > 0 ? `${pageStart}–${pageEnd}` : `Page ${cursorHistory.length + 1}`}
-      </span>
-      <button
-        onClick={goNext}
-        disabled={!nextMaxId}
-        className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        Next →
-      </button>
-    </div>
-  ) : null
+  const pager = (className: string) => (
+    <CursorPager pages={pages} load={fetchBlocks} pageSize={20} count={blocks.length} loading={loading} className={className} />
+  )
 
   return (
     <div>
@@ -398,7 +356,7 @@ export default function IpBlocksTab() {
         </form>
       )}
 
-      {paginationBar && <div className="mb-4">{paginationBar}</div>}
+      {pager('mb-4')}
 
       {loading && <div className="text-center py-12 text-gray-400">Loading IP blocks...</div>}
       {error && <ApiErrorMessage error={error} />}
@@ -446,7 +404,7 @@ export default function IpBlocksTab() {
         </div>
       )}
 
-      {paginationBar && <div className="mt-4">{paginationBar}</div>}
+      {pager('mt-4')}
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach, type Mock } from 'vitest'
 import {
-  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError, mastodonFetch, mastodonRequest,
+  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError, isInstanceUnavailableError,
+  mastodonFetch, mastodonRequest,
   postStatus, uploadMedia, resolveStatusIdFromUrl, resolveAdminAccountByUsername,
 } from './scanner-mastodon.js'
 
@@ -411,5 +412,15 @@ describe('isServerError', () => {
     expect(isServerError(new MastodonHttpError('POST', '/x', 503))).toBe(true)
     expect(isServerError(new MastodonHttpError('POST', '/x', 422))).toBe(false)
     expect(isServerError(new Error('500'))).toBe(false)
+  })
+})
+
+describe('isInstanceUnavailableError', () => {
+  it('is true for 502/503/504 MastodonHttpErrors only', () => {
+    expect(isInstanceUnavailableError(new MastodonHttpError('GET', '/x', 502))).toBe(true)
+    expect(isInstanceUnavailableError(new MastodonHttpError('GET', '/x', 503))).toBe(true)
+    expect(isInstanceUnavailableError(new MastodonHttpError('GET', '/x', 504))).toBe(true)
+    expect(isInstanceUnavailableError(new MastodonHttpError('GET', '/x', 500))).toBe(false)
+    expect(isInstanceUnavailableError(new Error('503'))).toBe(false)
   })
 })

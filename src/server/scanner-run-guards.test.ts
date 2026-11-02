@@ -1,0 +1,208 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import crypto from 'node:crypto'
+
+process.env.DB_PATH = ':memory:'
+process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+// Lets instanceFetch fall back to the stubbed global fetch for this URL.
+process.env.ALLOW_TEST_INSTANCE = 'https://example.social'
+
+vi.mock('./scanner-dns.js', () => ({
+  checkDomainMx: vi.fn().mockResolvedValue({
+    domain: 'example.social', hasMx: true, delegatesToDisposable: false,
+    records: [], spf: 'none', dmarc: 'none', rdap: null,
+  }),
+  checkDomainRdap: vi.fn().mockResolvedValue(null),
+  checkDomainHttps: vi.fn().mockResolvedValue(true),
+  checkStopForumSpam: vi.fn().mockResolvedValue(0),
+  checkGravatar: vi.fn().mockResolvedValue(false),
+  checkTorExitNode: vi.fn().mockResolvedValue(false),
+  checkIpqsEmail: vi.fn().mockResolvedValue(null),
+  checkIpqsIp: vi.fn().mockResolvedValue(null),
+  checkAbuseIpdbIp: vi.fn().mockResolvedValue(null),
+  registeredDomain: vi.fn((d: string) => d),
+  parseRdapResponse: vi.fn().mockReturnValue(null),
+}))
+
+const account = {
+  id: '12345',
+  username: 'newuser',
+  domain: null,
+  email: 'newuser@example.social',
+  created_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+  ip: '93.184.216.34',
+  ips: [{ ip: '93.184.216.34', used_at: new Date().toISOString() }],
+  confirmed: true, suspended: false, silenced: false, disabled: false, approved: true,
+  invite_request: null, invited_by_account: null,
+  account: {
+    display_name: 'New User', note: '', avatar: 'https://example.social/avatar.jpg', header: 'https://example.social/header.jpg',
+    bot: false, fields: [], followers_count: 0, following_count: 0, statuses_count: 0,
+    created_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(), last_status_at: null,
+  },
+}
+
+// Mastodon listing `listed`; records every URL asked for.
+function stubMastodon(listed: object[]) {
+  const urls: string[] = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString()
+    urls.push(url)
+    const body = url.includes('admin/accounts?limit=1') ? []
+      : url.includes('/api/v1/instance') ? { languages: ['en'] }
+      : url.includes('/api/v1/admin/accounts') && !url.includes('/action') ? listed
+      : {}
+    return {
+      status: 200, ok: true,
+      headers: { get: (h: string) => h === 'x-ratelimit-remaining' ? '300' : h === 'x-ratelimit-limit' ? '300' : null },
+      json: () => Promise.resolve(body), text: () => Promise.resolve(''),
+    } as unknown as Response
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return { urls, fetchMock, actionCalls: () => urls.filter(u => u.includes('/action')) }
+}
+
+async function setup({ withToken = true } = {}) {
+  vi.resetModules()
+  const { initEncryption, encrypt } = await import('./encryption.js')
+  initEncryption()
+  const db = await import('./db/index.js')
+  const rawDb = db.default
+  const instanceId = globalThis.crypto.randomUUID()
+  rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://example.social', 'cid', 'csec')
+  if (withToken) {
+    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
+      .run(globalThis.crypto.randomUUID(), instanceId, encrypt('test-token'), 'Bearer', 'read write admin:read admin:write')
+  }
+  const { runScan } = await import('./scanner.js')
+  const { getState } = await import('./scanner-state.js')
+  return { db, rawDb, instanceId, runScan, getState }
+}
+
+describe('runScan — accounts a moderator has already handled', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+
+  it('does not re-silence an account an admin un-silenced, however high it scores', async () => {
+    const { db, instanceId, runScan } = await setup()
+    // Any score is enough to silence.
+    db.updateScannerConfig(instanceId, { silence_enabled: true, silence_threshold: 0 })
+    await db.recordScannerAction({ instanceId, accountId: account.id, action: 'silenced', source: 'scanner', username: account.username, score: 95, notify: false })
+    const mastodon = stubMastodon([{ ...account, silenced: false }])
+
+    const result = await runScan(instanceId)
+
+    expect(mastodon.actionCalls()).toEqual([])
+    expect(result.actioned).toBe(0)
+    const [scan] = await db.getAccountScanResults(instanceId)
+    expect(scan.reasons).toEqual(expect.arrayContaining([expect.stringContaining('manually reinstated by an admin')]))
+  })
+
+  it('still silences a high-scoring account it has never acted on', async () => {
+    const { db, instanceId, runScan } = await setup()
+    db.updateScannerConfig(instanceId, { silence_enabled: true, silence_threshold: 0 })
+    const mastodon = stubMastodon([account])
+
+    const result = await runScan(instanceId)
+
+    expect(mastodon.actionCalls()).toHaveLength(1)
+    expect(result.actioned).toBe(1)
+  })
+
+  it('logs a silence a moderator applied in Mastodon once, as theirs, across scans', async () => {
+    const { rawDb, instanceId, runScan } = await setup()
+    const mastodon = stubMastodon([{ ...account, silenced: true }])
+
+    await runScan(instanceId)
+    await runScan(instanceId)
+
+    expect(mastodon.actionCalls()).toEqual([])
+    const logged = rawDb.prepare('SELECT action, source FROM scanner_actions WHERE instance_id = ? AND account_id = ?').all(instanceId, account.id)
+    expect(logged).toEqual([{ action: 'silenced', source: 'admin' }])
+  })
+
+  it('logs nothing for a moderator\'s silence on a dry run', async () => {
+    const { rawDb, instanceId, runScan } = await setup()
+    stubMastodon([{ ...account, silenced: true }])
+
+    await runScan(instanceId, true)
+
+    expect(rawDb.prepare('SELECT COUNT(*) AS c FROM scanner_actions WHERE instance_id = ?').get(instanceId)).toEqual({ c: 0 })
+  })
+})
+
+describe('runScan — when not to scan', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+
+  it('does nothing while the app administrator has turned scanning off', async () => {
+    const { db, instanceId, runScan } = await setup()
+    db.setAppSetting('bot_scanner_disabled', 'true')
+    const mastodon = stubMastodon([account])
+
+    const result = await runScan(instanceId)
+
+    expect(result).toMatchObject({ checked: 0, actioned: 0 })
+    expect(mastodon.urls).toEqual([])
+  })
+
+  it('skips a scan that starts while another is still running', async () => {
+    const { instanceId, runScan } = await setup()
+    const mastodon = stubMastodon([account])
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const real = mastodon.fetchMock.getMockImplementation()!
+    mastodon.fetchMock.mockImplementationOnce(async (input) => { await gate; return real(input) })
+
+    const first = runScan(instanceId)
+    const second = await runScan(instanceId)
+    release()
+    await first
+
+    expect(second).toMatchObject({ checked: 0, actioned: 0 })
+    expect((await first).checked).toBe(1)
+  })
+
+  it('lets a dry run proceed alongside a real scan', async () => {
+    const { instanceId, getState, runScan } = await setup()
+    stubMastodon([account])
+    getState(instanceId).isScanning = true
+
+    const dry = await runScan(instanceId, true)
+
+    expect(dry.checked).toBe(1)
+    getState(instanceId).isScanning = false
+  })
+
+  it('waits out a rate-limit window, then clears it and scans', async () => {
+    const { instanceId, getState, runScan } = await setup()
+    const mastodon = stubMastodon([account])
+    const state = getState(instanceId)
+
+    state.rateLimitedUntil = new Date(Date.now() + 60_000)
+    expect(await runScan(instanceId)).toMatchObject({ checked: 0, error: expect.stringMatching(/429/) })
+    expect(mastodon.urls).toEqual([])
+
+    state.rateLimitedUntil = new Date(Date.now() - 1)
+    expect((await runScan(instanceId)).checked).toBe(1)
+    expect(state.rateLimitedUntil).toBeNull()
+  })
+
+  it('reports an instance that no longer exists, without leaving it marked as scanning', async () => {
+    const { runScan, getState } = await setup()
+    const mastodon = stubMastodon([account])
+    const missing = globalThis.crypto.randomUUID()
+
+    const result = await runScan(missing)
+
+    expect(result.error).toBe('Instance not found')
+    expect(getState(missing)).toMatchObject({ lastRunError: 'Instance not found', isScanning: false })
+    expect(mastodon.urls).toEqual([])
+  })
+
+  it('reports an instance with no token to scan with', async () => {
+    const { instanceId, runScan } = await setup({ withToken: false })
+    const mastodon = stubMastodon([account])
+
+    const result = await runScan(instanceId)
+
+    expect(result.error).toBe('No authenticated token for this instance')
+    expect(mastodon.urls).toEqual([])
+  })
+})

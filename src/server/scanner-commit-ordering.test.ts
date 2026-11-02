@@ -99,6 +99,29 @@ async function setup() {
   return { db, instanceId, runScan }
 }
 
+describe('a scan against an unavailable instance', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+
+  it.each([502, 503, 504])('reports a %s as an outage to retry, logged as a warning not a scan error', async (status) => {
+    const { instanceId, runScan } = await setup()
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts', status },
+    ]))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const result = await runScan(instanceId)
+      expect(result).toMatchObject({ error: expect.stringContaining('(instance unavailable). Will retry on next run.') })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`[scanner:${instanceId}]`))
+      expect(error).not.toHaveBeenCalledWith(expect.stringContaining('Scan error'), expect.anything())
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+})
+
 describe('scan results commit', () => {
   beforeEach(() => vi.unstubAllGlobals())
 

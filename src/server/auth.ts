@@ -4,12 +4,14 @@ import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, creat
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
+import { MASTODON_TIMEOUT_MS, fetchActiveMonth } from './mastodon-instance.js'
 import { tokenHasScope } from '../shared/scope.js'
 import { getLockedDomain, getLockedDomainWithPort, normalizeDomain, canonicalInstanceUrl } from './instance-lock.js'
 import { parseRolePermissions, hasStaffPermissions, hasAdministratorPermission } from './mastodon-roles.js'
 import { checkAdministratorPermission, checkStaffRole } from './instance-admin-check.js'
 import { isAppAdminOrOwner } from './auth-roles.js'
 import { revokeMastodonToken } from './mastodon-revoke.js'
+import { verifyCredentials } from './mastodon-verify-credentials.js'
 import { READ_SCOPES, FULL_SCOPES } from './oauth-scopes.js'
 import { createInstanceDeleter } from './instance-deletion.js'
 import { nowUnix } from './db/time.js'
@@ -49,6 +51,25 @@ export interface StaffRoleLost { tokenId: string; appUserId: string | null; inst
 
 export { getSessionIdFromRequest }
 
+function scopeList(scope: string): string[] {
+  return scope.split(/\s+/).filter(Boolean)
+}
+
+// The stored token if it grants more than `newScope` and verifies as `username`.
+// Null when unverifiable: the new token just worked, and re-consent can restore scope.
+async function strongerStoredToken(
+  instanceUrl: string, username: string, stored: { access_token: string; scope: string | null } | undefined, newScope: string,
+): Promise<string | null> {
+  if (!stored?.scope) return null
+  if (!scopeList(newScope).every(s => tokenHasScope(stored.scope, s))) return null
+  if (scopeList(stored.scope).every(s => tokenHasScope(newScope, s))) return null
+  const token = readCredential(stored.access_token)
+  if (!token) return null
+  const check = await verifyCredentials(instanceUrl, token)
+  if (check.result !== 'account' || check.account.username?.toLowerCase() !== username.toLowerCase()) return null
+  return token
+}
+
 export function createAuthRouter(hooks: AuthHooks = {}): Router {
   const router = Router()
   
@@ -59,7 +80,6 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   // The app registers with the union (FULL_SCOPES) so Mastodon allows
   // either subset without re-registration.
   const APP_REGISTER_SCOPES = FULL_SCOPES
-  const MASTODON_TIMEOUT_MS = 10_000
   const APP_NAME = 'Fediponics'
 
   // Single-instance lock (OSS). Disabled in SaaS mode. Otherwise only
@@ -114,12 +134,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   }
   
   function fetchAndCacheActiveUsers(instanceId: string, instanceUrl: string): void {
-    instanceFetch(`${instanceUrl}/api/v2/instance`, { signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS) })
-      .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
-      .then(data => {
-        const count = (data as { usage?: { users?: { active_month?: number } } })?.usage?.users?.active_month
-        if (typeof count === 'number') setInstanceActiveUsers(instanceId, count)
-      })
+    fetchActiveMonth(instanceUrl)
+      .then(count => setInstanceActiveUsers(instanceId, count))
       .catch(err => console.error(`[auth] active_users fetch failed for ${instanceUrl}:`, err))
   }
   
@@ -535,7 +551,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // scope so auto-elevate below can restore write access the stored
     // token already had (downgradeToken clears scope specifically to
     // block this).
-    const existingTokenEarly = db.prepare('SELECT app_user_id, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { app_user_id: string | null; scope: string | null } | undefined
+    const existingTokenEarly = db.prepare('SELECT app_user_id, access_token, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { app_user_id: string | null; access_token: string; scope: string | null } | undefined
 
     // Link only on an explicit POST /auth/link, and only while the app user
     // that asked for it still holds this browser's session. Any other flow
@@ -584,11 +600,24 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
 
     // From the bitmask; role names are free text.
     const isInstanceAdmin = hasAdministratorPermission(perms)
+
+    // A plain sign-in gets READ_SCOPES: keep a stronger stored token so the scanner
+    // keeps write access, and revoke the new one. Not in ephemeral mode.
+    const intent = getScannerUserIntent(instance.id)
+    const keptToken = pending.return_to == null && !intent.ephemeral_token_mode
+      ? await strongerStoredToken(instance.instance_url, username, existingTokenEarly, tokenData.scope)
+      : null
+    const grantedScope = keptToken != null ? existingTokenEarly!.scope! : tokenData.scope
+    // Best-effort and never throws, so the redirect doesn't wait on it.
+    if (keptToken != null && keptToken !== tokenData.access_token) {
+      void revokeMastodonToken(instance, tokenData.access_token)
+    }
+
     const tokenId = await upsertToken(
-      instance.id, username, tokenData.access_token, tokenData.token_type, tokenData.scope,
+      instance.id, username, keptToken ?? tokenData.access_token, tokenData.token_type, grantedScope,
       account.display_name ?? null, account.role?.name ?? null, appUserId, isInstanceAdmin
     )
-  
+
     // Self-heal scanner state for the anointed user: (1) re-pin if the
     // previous token row was deleted (ephemeral logout/downgrade clears
     // preferred_token_id), (2) auto-elevate through /auth/elevate if the
@@ -596,7 +625,6 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // (skipped when the callback was itself an elevation, to avoid
     // looping). Both require a non-empty handle so an empty
     // scanner_user_handle can't match an empty username.
-    const intent = getScannerUserIntent(instance.id)
     const isAnointedUser = intent.scanner_user_handle != null
       && intent.scanner_user_handle.length > 0
       && username.length > 0
@@ -650,15 +678,15 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // long-lived credential by design, so widening the session's scope
     // would contradict why ephemeral mode is on.
     if (pending.return_to == null && isAnointedUser && !intent.ephemeral_token_mode) {
-      const missingAdminWrite = intent.scanner_needs_admin_write && !tokenHasScope(tokenData.scope, 'admin:write')
-      const missingWriteStatuses = intent.scanner_needs_write_statuses && !tokenHasScope(tokenData.scope, 'write:statuses')
+      const missingAdminWrite = intent.scanner_needs_admin_write && !tokenHasScope(grantedScope, 'admin:write')
+      const missingWriteStatuses = intent.scanner_needs_write_statuses && !tokenHasScope(grantedScope, 'write:statuses')
       // Also restore write scopes the user previously held, covering a
       // normal logout where the feature requiring write is no longer
       // flagged but intent was still to hold it. Doesn't apply after
       // /auth/downgrade, which deletes the token.
       const prevScope = existingTokenEarly?.scope ?? null
-      const prevHadAdminWrite = prevScope != null && tokenHasScope(prevScope, 'admin:write') && !tokenHasScope(tokenData.scope, 'admin:write')
-      const prevHadWriteStatuses = prevScope != null && tokenHasScope(prevScope, 'write:statuses') && !tokenHasScope(tokenData.scope, 'write:statuses')
+      const prevHadAdminWrite = prevScope != null && tokenHasScope(prevScope, 'admin:write') && !tokenHasScope(grantedScope, 'admin:write')
+      const prevHadWriteStatuses = prevScope != null && tokenHasScope(prevScope, 'write:statuses') && !tokenHasScope(grantedScope, 'write:statuses')
       if (missingAdminWrite || missingWriteStatuses || prevHadAdminWrite || prevHadWriteStatuses) {
         // Not via /auth/elevate: this navigation is cross-site, which it refuses.
         res.redirect(startElevation(req, res, instance, dest))

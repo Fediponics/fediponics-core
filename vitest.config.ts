@@ -11,10 +11,15 @@ export default defineConfig({
     saasElseCorePlugin({ layers: ['src/client'] }),
     react(),
   ],
+  resolve: {
+    alias: { 'virtual:pwa-register/react': new URL('./src/test-stubs/pwa-register-react.ts', import.meta.url).pathname },
+  },
   test: {
     environment: 'node',
     setupFiles: ['src/test-setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
+    // Node 25+ defines an undefined global localStorage that shadows jsdom's.
+    execArgv: ['--no-experimental-webstorage'],
     coverage: {
       provider: 'v8',
       include: ['src/server/**/*.ts', 'src/shared/**/*.ts', 'src/client/**/*.{ts,tsx}'],

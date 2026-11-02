@@ -9,6 +9,10 @@ export function formatDate(date: Date, opts: Intl.DateTimeFormatOptions = DEFAUL
   return date.toLocaleDateString(undefined, opts)
 }
 
+export function formatUnixDate(unix: number | null): string {
+  return unix ? formatDate(new Date(unix * 1000)) : '—'
+}
+
 export function formatDateTime(date: Date, opts: Intl.DateTimeFormatOptions = DEFAULT_DATETIME_OPTS): string {
   return date.toLocaleString(undefined, opts)
 }

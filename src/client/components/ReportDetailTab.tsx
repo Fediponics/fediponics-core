@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiFetch, apiSend, friendlyApiError, HandledApiError } from '../lib/api.ts'
 import { refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
@@ -62,8 +62,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
     setLoading(true)
     setError('')
     try {
-      const res = await apiFetch(`/api/admin/reports/${reportId}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/reports/${reportId}`)
       const data: AdminReport = await res.json()
       setReport(data)
 
@@ -119,11 +118,10 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
     setActionError('')
     try {
       const action = report.action_taken ? 'reopen' : 'resolve'
-      const res = await apiFetch(`/api/admin/reports/${reportId}/${action}`, { method: 'POST' })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/reports/${reportId}/${action}`, { method: 'POST' })
       await fetchReport()
     } catch (err) {
-      setActionError(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      if (!(err instanceof HandledApiError)) setActionError(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
     } finally {
       setActionLoading(false)
       refreshTabBadges()
@@ -135,19 +133,14 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
     setActionLoading(true)
     setActionError('')
     try {
-      const res = await apiFetch(`/api/admin/accounts/${report.target_account.id}/action`, {
+      await apiSend(`/api/admin/accounts/${report.target_account.id}/action`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, username: report.target_account.username, report_id: reportId, ...extra }),
+        json: { type, username: report.target_account.username, report_id: reportId, ...extra },
       })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
-      if (!report.action_taken) {
-        const resolveRes = await apiFetch(`/api/admin/reports/${reportId}/resolve`, { method: 'POST' })
-        if (!resolveRes.ok && !wasElevationHandled(resolveRes)) throw new Error(await parseApiError(resolveRes))
-      }
+      if (!report.action_taken) await apiSend(`/api/admin/reports/${reportId}/resolve`, { method: 'POST' })
       await fetchReport()
     } catch (err) {
-      setActionError(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      if (!(err instanceof HandledApiError)) setActionError(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
     } finally {
       setActionLoading(false)
       refreshTabBadges()
@@ -174,12 +167,11 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
       if (failures > 0) {
         setActionError(`${ids.length - failures} deleted, ${failures} failed. Report left open.`)
       } else if (!report.action_taken) {
-        const resolveRes = await apiFetch(`/api/admin/reports/${reportId}/resolve`, { method: 'POST' })
-        if (!resolveRes.ok) throw new Error(await parseApiError(resolveRes))
+        await apiSend(`/api/admin/reports/${reportId}/resolve`, { method: 'POST' })
       }
       await fetchReport()
     } catch (err) {
-      setActionError(friendlyApiError(err instanceof Error ? err.message : 'Delete failed'))
+      if (!(err instanceof HandledApiError)) setActionError(friendlyApiError(err instanceof Error ? err.message : 'Delete failed'))
     } finally {
       setActionLoading(false)
       refreshTabBadges()
@@ -221,12 +213,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
       if (newCategory !== 'violation') {
         body.rule_ids = []
       }
-      const res = await apiFetch(`/api/admin/reports/${reportId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/reports/${reportId}`, { method: 'PUT', json: body })
       await fetchReport()
       setEditingCategory(false)
     } catch (err) {

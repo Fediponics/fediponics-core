@@ -35,17 +35,20 @@ export default defineConfig({
       },
       workbox: {
         // Deliberately disabled (vite-plugin-pwa defaults this to
-        // 'index.html'): it would otherwise win over any NetworkFirst
-        // navigation rule and silently serve a stale cached shell.
+        // 'index.html'): it would otherwise win over the network navigation
+        // rule and silently serve a stale cached shell.
         navigateFallback: undefined,
+        // The precache route would otherwise map "/" to the precached
+        // index.html and serve the old build there.
+        directoryIndex: null,
         runtimeCaching: [
           {
             urlPattern: ({ request }) => request.mode === 'navigate',
-            handler: 'NetworkFirst',
+            handler: 'NetworkOnly',
             options: {
-              cacheName: 'pages',
-              networkTimeoutSeconds: 5,
-              cacheableResponse: { statuses: [200] },
+              // Only on a network failure. The precached shell always matches
+              // the precached assets, unlike a separate HTML cache.
+              precacheFallback: { fallbackURL: 'index.html' },
             },
           },
         ],

@@ -27,26 +27,35 @@ describe('POST /api/app/blocked — self-block prevention', () => {
   beforeEach(async () => { env = await loadApp() })
 
   it('returns 400 when an admin tries to block themselves', async () => {
-    await seedAdminSession(env)
-    // Seed session inserts token with username = null by default; use a named token.
-    // We need username set on the token. Re-seed with explicit username.
-    vi.resetModules()
-    env = await loadApp()
-    const session = await env.seedSession()
-    env.rawDb.prepare('INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?)').run(session.appUserId, 'admin')
+    const session = await seedAdminSession(env)
     env.rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('alice', session.tokenId)
 
     const res = await request(env.app)
       .post('/api/app/blocked')
       .set('Cookie', session.cookie)
       .set('x-requested-with', 'test')
-      .send({ username: 'alice' })
+      .send({ token_id: session.tokenId })
 
     expect(res.status).toBe(400)
     expect(res.body.error).toBe('Cannot block yourself')
   })
 
-  it('returns 400 when username is missing', async () => {
+  it('returns 400 when blocking another account linked to the same app user', async () => {
+    const session = await seedAdminSession(env)
+    const other = await env.seedSession({ instanceUrl: 'https://other.social' })
+    env.rawDb.prepare('UPDATE tokens SET username = ?, app_user_id = ? WHERE id = ?').run('alice', session.appUserId, other.tokenId)
+
+    const res = await request(env.app)
+      .post('/api/app/blocked')
+      .set('Cookie', session.cookie)
+      .set('x-requested-with', 'test')
+      .send({ token_id: other.tokenId })
+
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('Cannot block yourself')
+  })
+
+  it('returns 400 when token_id is missing', async () => {
     const session = await seedAdminSession(env)
     const res = await request(env.app)
       .post('/api/app/blocked')
@@ -54,7 +63,17 @@ describe('POST /api/app/blocked — self-block prevention', () => {
       .set('x-requested-with', 'test')
       .send({})
     expect(res.status).toBe(400)
-    expect(res.body.error).toBe('username required')
+    expect(res.body.error).toBe('token_id required')
+  })
+
+  it('returns 404 for an unknown token_id', async () => {
+    const session = await seedAdminSession(env)
+    const res = await request(env.app)
+      .post('/api/app/blocked')
+      .set('Cookie', session.cookie)
+      .set('x-requested-with', 'test')
+      .send({ token_id: 'nope' })
+    expect(res.status).toBe(404)
   })
 
   it('returns 403 when caller is not an admin or owner', async () => {
@@ -63,9 +82,29 @@ describe('POST /api/app/blocked — self-block prevention', () => {
       .post('/api/app/blocked')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ username: 'bob' })
+      .send({ token_id: 'whatever' })
     expect(res.status).toBe(403)
   })
+
+  it("blocks the user on their own instance, not the caller's", async () => {
+    const session = await seedAdminSession(env)
+    // Same username on the caller's instance: must be left alone.
+    const bystander = await env.seedSession({ instanceUrl: 'https://bystander.social' })
+    env.rawDb.prepare('UPDATE tokens SET instance_id = ?, username = ? WHERE id = ?').run(session.instanceId, 'alex', bystander.tokenId)
+    const target = await env.seedSession({ instanceUrl: 'https://bad.example' })
+    env.rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('alex', target.tokenId)
+
+    const res = await request(env.app)
+      .post('/api/app/blocked')
+      .set('Cookie', session.cookie)
+      .set('x-requested-with', 'test')
+      .send({ token_id: target.tokenId })
+
+    expect(res.status).toBe(200)
+    const blocks = env.rawDb.prepare('SELECT username, instance_url FROM blocked_app_users').all()
+    expect(blocks).toEqual([{ username: 'alex', instance_url: 'https://bad.example' }])
+    expect(env.rawDb.prepare('SELECT 1 FROM sessions WHERE token_id = ?').get(target.tokenId)).toBeUndefined()
+    expect(env.rawDb.prepare('SELECT 1 FROM sessions WHERE token_id = ?').get(bystander.tokenId)).toBeDefined()  })
 })
 
 describe('POST /api/app/claim-owner', () => {
@@ -318,13 +357,14 @@ describe('DELETE /api/app/sessions/:tokenId', () => {
     expect(res.status).toBe(404)
   })
 
-  it('returns 404 when the token belongs to a different instance', async () => {
+  it('revokes a session on a different instance', async () => {
     const session = await seedAdminSession(env)
     const other = await env.seedSession({ instanceUrl: 'https://other.social' })
     const res = await request(env.app)
       .delete(`/api/app/sessions/${other.tokenId}`)
       .set('Cookie', session.cookie).set('x-requested-with', 'test')
-    expect(res.status).toBe(404)
+    expect(res.status).toBe(200)
+    expect(env.rawDb.prepare('SELECT 1 FROM sessions WHERE token_id = ?').get(other.tokenId)).toBeUndefined()
   })
 
   it('revokes another session on the same instance', async () => {
@@ -371,13 +411,14 @@ describe('DELETE /api/app/tokens/:tokenId', () => {
     expect(res.status).toBe(404)
   })
 
-  it('returns 404 for a token on a different instance', async () => {
+  it('clears a token on a different instance', async () => {
     const session = await seedAdminSession(env)
     const other = await env.seedSession({ instanceUrl: 'https://other.social' })
     const res = await request(env.app)
       .delete(`/api/app/tokens/${other.tokenId}`)
       .set('Cookie', session.cookie).set('x-requested-with', 'test')
-    expect(res.status).toBe(404)
+    expect(res.status).toBe(200)
+    expect(env.rawDb.prepare('SELECT 1 FROM tokens WHERE id = ?').get(other.tokenId)).toBeUndefined()
   })
 
   it('clears the token and its sessions on success', async () => {
@@ -403,7 +444,7 @@ describe('GET/DELETE /api/app/blocked', () => {
     expect(res.status).toBe(403)
   })
 
-  it('GET returns blocked users scoped to the caller\'s own instance', async () => {
+  it('GET returns blocked users from every instance', async () => {
     const session = await seedAdminSession(env)
     const instanceUrl = env.rawDb.prepare('SELECT instance_url FROM instances WHERE id = ?').get(session.instanceId) as { instance_url: string }
     env.rawDb.prepare('INSERT INTO blocked_app_users (id, username, instance_url) VALUES (?, ?, ?)').run(env.db.newId(), 'spammer', instanceUrl.instance_url)
@@ -411,8 +452,7 @@ describe('GET/DELETE /api/app/blocked', () => {
 
     const res = await request(env.app).get('/api/app/blocked').set('Cookie', session.cookie)
     expect(res.status).toBe(200)
-    expect(res.body).toHaveLength(1)
-    expect(res.body[0].username).toBe('spammer')
+    expect(res.body.map((b: { username: string }) => b.username).sort()).toEqual(['other-instance-user', 'spammer'])
   })
 
   it('POST blocking a user deletes their existing sessions', async () => {
@@ -423,7 +463,7 @@ describe('GET/DELETE /api/app/blocked', () => {
     const res = await request(env.app)
       .post('/api/app/blocked')
       .set('Cookie', session.cookie).set('x-requested-with', 'test')
-      .send({ username: 'blockme' })
+      .send({ token_id: target.tokenId })
     expect(res.status).toBe(200)
     const remaining = env.rawDb.prepare('SELECT 1 FROM sessions WHERE token_id = ?').get(target.tokenId)
     expect(remaining).toBeUndefined()
@@ -437,7 +477,7 @@ describe('GET/DELETE /api/app/blocked', () => {
     expect(res.status).toBe(404)
   })
 
-  it('DELETE returns 404 when the row does not exist (or belongs to another instance)', async () => {
+  it('DELETE returns 404 when the row does not exist', async () => {
     const session = await seedAdminSession(env)
     const res = await request(env.app)
       .delete('/api/app/blocked/999999')
@@ -445,11 +485,10 @@ describe('GET/DELETE /api/app/blocked', () => {
     expect(res.status).toBe(404)
   })
 
-  it('DELETE removes an existing block for the caller\'s instance', async () => {
+  it('DELETE removes an existing block on another instance', async () => {
     const session = await seedAdminSession(env)
-    const instanceUrl = env.rawDb.prepare('SELECT instance_url FROM instances WHERE id = ?').get(session.instanceId) as { instance_url: string }
     const id = env.db.newId()
-    env.rawDb.prepare('INSERT INTO blocked_app_users (id, username, instance_url) VALUES (?, ?, ?)').run(id, 'toremove', instanceUrl.instance_url)
+    env.rawDb.prepare('INSERT INTO blocked_app_users (id, username, instance_url) VALUES (?, ?, ?)').run(id, 'toremove', 'https://other.social')
     const res = await request(env.app)
       .delete(`/api/app/blocked/${id}`)
       .set('Cookie', session.cookie).set('x-requested-with', 'test')
@@ -462,7 +501,6 @@ describe('owners are protected from admins', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  // Same instance: these routes are instance-scoped.
   async function seedAdminAndOwner() {
     const admin = await seedAdminSession(env)
     const instanceUrl = (env.rawDb.prepare('SELECT i.instance_url FROM instances i JOIN tokens t ON t.instance_id = i.id WHERE t.id = ?').get(admin.tokenId) as { instance_url: string }).instance_url
@@ -482,7 +520,7 @@ describe('owners are protected from admins', () => {
 
   it('an admin cannot block the owner', async () => {
     const { admin, ownerTokenId } = await seedAdminAndOwner()
-    const res = await request(env.app).post('/api/app/blocked').set('Cookie', admin.cookie).set('x-requested-with', 'test').send({ username: 'theowner' })
+    const res = await request(env.app).post('/api/app/blocked').set('Cookie', admin.cookie).set('x-requested-with', 'test').send({ token_id: ownerTokenId })
     expect(res.status).toBe(403)
     expect(ownerSessions(ownerTokenId)).toBe(1)
     expect(env.rawDb.prepare("SELECT 1 FROM blocked_app_users WHERE username = 'theowner'").get()).toBeUndefined()

@@ -1,11 +1,10 @@
 import { instanceFetch } from './ssrf.js'
-
-const VERIFY_TIMEOUT_MS = 10_000
+import { MASTODON_TIMEOUT_MS } from './mastodon-instance.js'
 
 // 401 revoked token, 403 disabled/unapproved login, 422 no user (Api::BaseController#require_user!).
 const DEFINITIVE_REJECTIONS = new Set([401, 403, 422])
 
-export interface VerifiedAccount { role?: { name?: string; permissions?: unknown } | null }
+export interface VerifiedAccount { username?: string; role?: { name?: string; permissions?: unknown } | null }
 
 // 'rejected': Mastodon refuses this token or its user. 'unknown': it couldn't
 // be reached or answered with an error, which isn't evidence either way.
@@ -20,7 +19,7 @@ export async function verifyCredentials(instanceUrl: string, accessToken: string
   try {
     res = await instanceFetch(`${instanceUrl}/api/v1/accounts/verify_credentials`, {
       headers: { Authorization: `Bearer ${accessToken}` },
-      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
     })
   } catch (err) {
     return { result: 'unknown', reason: `unreachable (${err instanceof Error ? err.message : String(err)})` }

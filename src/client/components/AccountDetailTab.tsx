@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiSend, alertApiError } from '../lib/api.ts'
 import { sanitizeHtml, hasRenderableContent } from '../lib/sanitize.ts'
-import { countryFlag } from '../lib/countryFlag.ts'
+import { countryFlag } from '../../shared/countryFlag.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import type { ScannerActionEntry } from '../../shared/scanner-action-types.ts'
@@ -112,15 +112,10 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     if (!confirm(`Perform action "${type}" on this account?`)) return
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, username: account?.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username: account?.username } })
       await fetchAccount()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setActionLoading(false)
     }
@@ -131,15 +126,10 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     if (!confirm(`${label} this account?`)) return
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: account?.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username: account?.username } })
       await fetchAccount()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : `${label} failed`))
+      alertApiError(err, `${label} failed`)
     } finally {
       setActionLoading(false)
     }
@@ -148,15 +138,10 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
   const approve = async () => {
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: account?.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/approve`, { method: 'POST', json: { username: account?.username } })
       await fetchAccount()
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Approve failed'))
+      alertApiError(err, 'Approve failed')
     } finally {
       setActionLoading(false)
     }
@@ -167,15 +152,10 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     if (!confirm(`Reject signup for @${account.username}? This will delete the pending account.`)) return
     setActionLoading(true)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/reject`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: account.username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username: account.username } })
       navigate(`/${new URL(instanceUrl).hostname}/accounts`)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Reject failed'))
+      alertApiError(err, 'Reject failed')
     } finally {
       setActionLoading(false)
     }
@@ -184,11 +164,10 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
   const runDryRun = async () => {
     setDryRunScanning(true)
     try {
-      const res = await apiFetch(`/api/scanner/run-account/${encodeURIComponent(accountId)}`, { method: 'POST' })
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/scanner/run-account/${encodeURIComponent(accountId)}`, { method: 'POST' })
       setDryRunResult(await res.json())
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Scan failed'))
+      alertApiError(err, 'Scan failed')
     } finally {
       setDryRunScanning(false)
     }

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState, FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { apiFetch, parseApiError, friendlyApiError, wasElevationHandled } from '../lib/api.ts'
+import { apiFetch, apiSend, alertApiError } from '../lib/api.ts'
 import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
+import { CursorPager } from './CursorPager.tsx'
+import { useCursorPages } from '../lib/useCursorPages.ts'
 
 function InviteText({ text }: { text: string }) {
   const URL_RE = /https?:\/\/[^\s]+/g
@@ -83,8 +85,8 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     }, { replace: true })
   }
   const [actionLoading, setActionLoading] = useState<string | null>(null)
-  const [cursorHistory, setCursorHistory] = useState<string[]>([])
-  const [nextMaxId, setNextMaxId] = useState<string | null>(null)
+  const pages = useCursorPages()
+  const { setNextMaxId, reset: resetPages } = pages
   const [pendingCount, setPendingCount] = useState<number | null>(null)
 
   const fetchAccounts = useCallback(async (maxId?: string) => {
@@ -99,8 +101,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       if (search) params.set('username', search)
       if (maxId) params.set('max_id', maxId)
 
-      const res = await apiFetch(`/api/admin/accounts?${params}`)
-      if (!res.ok) throw new Error(await parseApiError(res))
+      const res = await apiSend(`/api/admin/accounts?${params}`)
       const { data, nextMaxId: next } = await res.json()
       setAccounts(data)
       setNextMaxId(next ?? null)
@@ -109,29 +110,12 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     } finally {
       setLoading(false)
     }
-  }, [filter, search])
-
-  const goNext = () => {
-    if (!nextMaxId) return
-    setCursorHistory((h) => [...h, nextMaxId])
-    fetchAccounts(nextMaxId)
-  }
-
-  const goPrev = () => {
-    const newHistory = cursorHistory.slice(0, -1)
-    setCursorHistory(newHistory)
-    fetchAccounts(newHistory[newHistory.length - 1])
-  }
-
-  const goFirst = () => {
-    setCursorHistory([])
-    fetchAccounts()
-  }
+  }, [filter, search, setNextMaxId])
 
   useEffect(() => {
-    setCursorHistory([])
+    resetPages()
     fetchAccounts()
-  }, [fetchAccounts])
+  }, [fetchAccounts, resetPages])
 
   useEffect(() => {
     apiFetch('/api/admin/accounts?pending=true&limit=200')
@@ -144,15 +128,10 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!confirm(`Perform action "${type}" on this account?`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type, username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
-      await fetchAccounts(cursorHistory[cursorHistory.length - 1])
+      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username } })
+      await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
+      alertApiError(err, 'Action failed')
     } finally {
       setActionLoading(null)
     }
@@ -163,15 +142,10 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!confirm(`${label} this account?`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
-      await fetchAccounts(cursorHistory[cursorHistory.length - 1])
+      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username } })
+      await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : `${label} failed`))
+      alertApiError(err, `${label} failed`)
     } finally {
       setActionLoading(null)
     }
@@ -180,15 +154,10 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
   const approve = async (accountId: string, username: string) => {
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
-      await fetchAccounts(cursorHistory[cursorHistory.length - 1])
+      await apiSend(`/api/admin/accounts/${accountId}/approve`, { method: 'POST', json: { username } })
+      await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Approve failed'))
+      alertApiError(err, 'Approve failed')
     } finally {
       setActionLoading(null)
     }
@@ -198,15 +167,10 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!confirm(`Reject signup for @${username}? This will delete the pending account.`)) return
     setActionLoading(accountId)
     try {
-      const res = await apiFetch(`/api/admin/accounts/${accountId}/reject`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
-      await fetchAccounts(cursorHistory[cursorHistory.length - 1])
+      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username } })
+      await fetchAccounts(pages.current)
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Reject failed'))
+      alertApiError(err, 'Reject failed')
     } finally {
       setActionLoading(null)
     }
@@ -217,14 +181,9 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     if (!domain) return
     if (!confirm(`Block all signups from email domain "${domain}"?`)) return
     try {
-      const res = await apiFetch('/api/admin/email_domain_blocks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain }),
-      })
-      if (!res.ok && !wasElevationHandled(res)) throw new Error(await parseApiError(res))
+      await apiSend('/api/admin/email_domain_blocks', { method: 'POST', json: { domain } })
     } catch (err) {
-      alert(friendlyApiError(err instanceof Error ? err.message : 'Failed to block email domain'))
+      alertApiError(err, 'Failed to block email domain')
     }
   }
 
@@ -249,34 +208,9 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     }, { replace: true })
   }
 
-  const pageStart = cursorHistory.length * 20 + 1
-  const pageEnd = cursorHistory.length * 20 + accounts.length
-  const paginationBar = !loading && (cursorHistory.length > 0 || nextMaxId) ? (
-    <div className="flex items-center justify-between">
-      <div className="flex gap-2">
-        {cursorHistory.length > 0 && (
-          <button onClick={goFirst} className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50">« First</button>
-        )}
-        <button
-          onClick={goPrev}
-          disabled={cursorHistory.length === 0}
-          className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          ← Previous
-        </button>
-      </div>
-      <span className="text-xs text-gray-400">
-        {accounts.length > 0 ? `${pageStart}–${pageEnd}` : `Page ${cursorHistory.length + 1}`}
-      </span>
-      <button
-        onClick={goNext}
-        disabled={!nextMaxId}
-        className="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        Next →
-      </button>
-    </div>
-  ) : null
+  const pager = (className: string) => (
+    <CursorPager pages={pages} load={fetchAccounts} pageSize={20} count={accounts.length} loading={loading} className={className} />
+  )
 
   return (
     <div>
@@ -357,7 +291,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
         </form>
       </div>
 
-      {paginationBar && <div className="mb-4">{paginationBar}</div>}
+      {pager('mb-4')}
 
       {loading && (
         <div className="text-center py-12 text-gray-400">Loading accounts...</div>
@@ -528,7 +462,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
         </div>
       )}
 
-      {paginationBar && <div className="mt-4">{paginationBar}</div>}
+      {pager('mt-4')}
     </div>
   )
 }

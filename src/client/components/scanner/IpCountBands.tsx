@@ -1,6 +1,6 @@
 import { MAX_IP_COUNT_BANDS, MAX_IP_COUNT, IP_WINDOW_PRESET_HOURS, formatWindowHours, type IpCountBand } from '../../../shared/scanner-defaults.ts'
 import { ScoreInput, RemoveRowButton } from './ScoringPrimitives.tsx'
-import { TierListRow, TierNumberInput, DuplicateTier, clampTierScore } from './TierList.tsx'
+import { TierListRow, TierNumberInput, DuplicateTier, clampTierScore, patchTier } from './TierList.tsx'
 
 const tierKey = (b: IpCountBand) => `${b.count}/${b.withinHours ?? ''}`
 
@@ -53,11 +53,6 @@ export function IpCountRow({
   enabled: boolean; onToggle: () => void
   bands: IpCountBand[]; onChange: (bands: IpCountBand[]) => void
 }) {
-  const updateBand = (i: number, patch: Partial<IpCountBand>) => {
-    const next = [...bands]
-    next[i] = { ...next[i], ...patch }
-    onChange(next)
-  }
   const addBand = () => {
     // An any-time tier above the current highest count, or the first free count.
     const used = new Set(bands.map(tierKey))
@@ -81,7 +76,7 @@ export function IpCountRow({
           key={i}
           band={band}
           unit={unit}
-          onChange={(patch) => updateBand(i, patch)}
+          onChange={(patch) => onChange(patchTier(bands, i, patch))}
           onRemove={() => onChange(bands.filter((_, j) => j !== i))}
           duplicate={(keyCounts.get(tierKey(band)) ?? 0) > 1}
         />

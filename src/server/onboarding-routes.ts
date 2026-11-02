@@ -19,6 +19,8 @@ import {
 import { onboardAccountNow, imagePostsHeldBackWarning } from './onboarding-scanner.js'
 import { postStatus, resolveStatusIdFromUrl, RateLimitError, MastodonHttpError } from './scanner-mastodon.js'
 import { broadcastState } from './scanner.js'
+import { validId } from './route-params.js'
+import { nowUnix } from './db/time.js'
 import {
   isValidOnboardingCondition,
   type ConditionMatch, type OnboardingCondition,
@@ -38,12 +40,6 @@ const MAX_CONDITIONS = 10
 const LOCALE_PATTERN = /^[a-z]{2,8}(-[a-z0-9]{1,8})*$/i
 
 const VALID_CONDITION_MATCHES = new Set<ConditionMatch>(['all', 'any'])
-
-function validId(param: string | string[]): number | null {
-  if (Array.isArray(param)) return null
-  const id = Number(param)
-  return Number.isInteger(id) && id > 0 ? id : null
-}
 
 function isValidTemplate(v: unknown): v is string {
   return typeof v === 'string' && v.trim().length > 0 && v.trim().length <= MAX_TEMPLATE_LENGTH
@@ -145,37 +141,52 @@ router.get('/posts', (req: Request, res: Response) => {
   res.json({ posts: getOnboardingPosts(instanceId) })
 })
 
+// Simple per-field checks shared by create and update. template and
+// quote_status_url depend on draft state and post type, so they're checked
+// separately.
+const FIELD_CHECKS: Record<string, [check: (v: unknown) => boolean, error: string]> = {
+  is_draft: [(v) => typeof v === 'boolean', 'is_draft must be a boolean'],
+  post_type: [isValidPostType, 'post_type must be "status" or "quote"'],
+  visibility: [isValidVisibility, 'visibility must be one of: public, unlisted, private, direct'],
+  delay_minutes: [isValidDelay, `delay_minutes must be an integer between 0 and ${MAX_DELAY_MINUTES}`],
+  enabled: [(v) => typeof v === 'boolean', 'enabled must be a boolean'],
+  conditions: [isValidConditions, `conditions must be a list of up to ${MAX_CONDITIONS} valid checks`],
+  condition_match: [isValidConditionMatch, 'condition_match must be "all" or "any"'],
+  target_locale: [isValidTargetLocale, 'target_locale must be a valid locale tag (e.g. "en", "pt-BR") or null'],
+  excluded_locales: [isValidExcludedLocales, `excluded_locales must be a list of up to ${MAX_EXCLUDED_LOCALES} valid locale tags`],
+}
+
+// Checked before template/quote_status_url, which depend on them; the rest after,
+// so both routes report a bad template ahead of a bad later field.
+const EARLY_FIELDS = ['is_draft', 'post_type']
+const LATER_FIELDS = Object.keys(FIELD_CHECKS).filter((k) => !EARLY_FIELDS.includes(k))
+
+// The first failing check among `keys` present in `body`, plus `required` ones even when absent.
+function fieldChecksError(body: Record<string, unknown>, keys: string[], required: string[] = []): string | null {
+  for (const key of keys) {
+    const [check, error] = FIELD_CHECKS[key]
+    if ((body[key] !== undefined || required.includes(key)) && !check(body[key])) return error
+  }
+  return null
+}
+
 router.post('/posts', (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
+  const body = req.body as Record<string, unknown>
   const {
     template, visibility, delay_minutes, enabled, post_type, quote_status_url, is_draft, conditions, condition_match,
     target_locale, excluded_locales,
-  } = req.body as {
-    template?: unknown; visibility?: unknown; delay_minutes?: unknown; enabled?: unknown
-    post_type?: unknown; quote_status_url?: unknown; is_draft?: unknown
-    conditions?: unknown; condition_match?: unknown; target_locale?: unknown; excluded_locales?: unknown
-  }
+  } = body
 
   if (getOnboardingPosts(instanceId).length >= MAX_POSTS_PER_INSTANCE) {
     res.status(400).json({ error: `You can have at most ${MAX_POSTS_PER_INSTANCE} onboarding posts` }); return
   }
 
-  if (is_draft !== undefined && typeof is_draft !== 'boolean') {
-    res.status(400).json({ error: 'is_draft must be a boolean' }); return
-  }
+  const earlyError = fieldChecksError(body, EARLY_FIELDS)
+  if (earlyError) { res.status(400).json({ error: earlyError }); return }
   const isDraft = is_draft === true
-
-  if (post_type !== undefined && !isValidPostType(post_type)) {
-    res.status(400).json({ error: 'post_type must be "status" or "quote"' }); return
-  }
   const postType: PostType = isValidPostType(post_type) ? post_type : 'status'
 
-  if (!isValidVisibility(visibility)) {
-    res.status(400).json({ error: 'visibility must be one of: public, unlisted, private, direct' }); return
-  }
-  if (!isValidDelay(delay_minutes)) {
-    res.status(400).json({ error: `delay_minutes must be an integer between 0 and ${MAX_DELAY_MINUTES}` }); return
-  }
   // A quote post is a normal status that also embeds a reference, so
   // template is required either way and quote_status_url only for
   // quotes. A draft is exempt from both.
@@ -188,21 +199,14 @@ router.post('/posts', (req: Request, res: Response) => {
     const trimmed = typeof quote_status_url === 'string' ? quote_status_url.trim() : ''
     quoteUrlValue = trimmed.length > 0 ? trimmed : null
   }
-  if (conditions !== undefined && !isValidConditions(conditions)) {
-    res.status(400).json({ error: `conditions must be a list of up to ${MAX_CONDITIONS} valid checks` }); return
-  }
-  if (condition_match !== undefined && !isValidConditionMatch(condition_match)) {
-    res.status(400).json({ error: 'condition_match must be "all" or "any"' }); return
-  }
-  if (target_locale !== undefined && !isValidTargetLocale(target_locale)) {
-    res.status(400).json({ error: 'target_locale must be a valid locale tag (e.g. "en", "pt-BR") or null' }); return
-  }
-  if (excluded_locales !== undefined && !isValidExcludedLocales(excluded_locales)) {
-    res.status(400).json({ error: `excluded_locales must be a list of up to ${MAX_EXCLUDED_LOCALES} valid locale tags` }); return
-  }
+  const laterError = fieldChecksError(body, LATER_FIELDS, ['visibility', 'delay_minutes'])
+  if (laterError) { res.status(400).json({ error: laterError }); return }
 
   const post = createOnboardingPost(instanceId, {
-    template: (template as string).trim(), visibility, delayMinutes: delay_minutes, enabled: enabled !== false,
+    template: (template as string).trim(),
+    visibility: visibility as PostVisibility,
+    delayMinutes: delay_minutes as number,
+    enabled: enabled !== false,
     postType, quoteStatusUrl: quoteUrlValue, isDraft,
     conditions: (conditions as OnboardingCondition[] | undefined) ?? [],
     conditionMatch: (condition_match as ConditionMatch | undefined) ?? 'all',
@@ -228,16 +232,13 @@ router.patch('/posts/:id', (req: Request, res: Response) => {
     targetLocale: string | null; excludedLocales: string[]
   }> = {}
 
-  if ('is_draft' in body) {
-    if (typeof body.is_draft !== 'boolean') { res.status(400).json({ error: 'is_draft must be a boolean' }); return }
-    patch.isDraft = body.is_draft
-  }
+  const earlyError = fieldChecksError(body, EARLY_FIELDS)
+  if (earlyError) { res.status(400).json({ error: earlyError }); return }
+
+  if ('is_draft' in body) patch.isDraft = body.is_draft as boolean
   const effectiveIsDraft = patch.isDraft ?? existing.is_draft
 
-  if ('post_type' in body) {
-    if (!isValidPostType(body.post_type)) { res.status(400).json({ error: 'post_type must be "status" or "quote"' }); return }
-    patch.postType = body.post_type
-  }
+  if ('post_type' in body) patch.postType = body.post_type as PostType
   const effectivePostType: PostType = patch.postType ?? existing.post_type
 
   if ('template' in body) {
@@ -264,49 +265,16 @@ router.patch('/posts/:id', (req: Request, res: Response) => {
     if (quoteUrlError) { res.status(400).json({ error: quoteUrlError }); return }
   }
 
-  if ('visibility' in body) {
-    if (!isValidVisibility(body.visibility)) {
-      res.status(400).json({ error: 'visibility must be one of: public, unlisted, private, direct' }); return
-    }
-    patch.visibility = body.visibility
-  }
+  const laterError = fieldChecksError(body, LATER_FIELDS)
+  if (laterError) { res.status(400).json({ error: laterError }); return }
 
-  if ('delay_minutes' in body) {
-    if (!isValidDelay(body.delay_minutes)) {
-      res.status(400).json({ error: `delay_minutes must be an integer between 0 and ${MAX_DELAY_MINUTES}` }); return
-    }
-    patch.delayMinutes = body.delay_minutes
-  }
-  if ('enabled' in body) {
-    if (typeof body.enabled !== 'boolean') {
-      res.status(400).json({ error: 'enabled must be a boolean' }); return
-    }
-    patch.enabled = body.enabled
-  }
-  if ('conditions' in body) {
-    if (!isValidConditions(body.conditions)) {
-      res.status(400).json({ error: `conditions must be a list of up to ${MAX_CONDITIONS} valid checks` }); return
-    }
-    patch.conditions = body.conditions
-  }
-  if ('condition_match' in body) {
-    if (!isValidConditionMatch(body.condition_match)) {
-      res.status(400).json({ error: 'condition_match must be "all" or "any"' }); return
-    }
-    patch.conditionMatch = body.condition_match
-  }
-  if ('target_locale' in body) {
-    if (!isValidTargetLocale(body.target_locale)) {
-      res.status(400).json({ error: 'target_locale must be a valid locale tag (e.g. "en", "pt-BR") or null' }); return
-    }
-    patch.targetLocale = normalizeTargetLocale(body.target_locale)
-  }
-  if ('excluded_locales' in body) {
-    if (!isValidExcludedLocales(body.excluded_locales)) {
-      res.status(400).json({ error: `excluded_locales must be a list of up to ${MAX_EXCLUDED_LOCALES} valid locale tags` }); return
-    }
-    patch.excludedLocales = normalizeExcludedLocales(body.excluded_locales)
-  }
+  if ('visibility' in body) patch.visibility = body.visibility as PostVisibility
+  if ('delay_minutes' in body) patch.delayMinutes = body.delay_minutes as number
+  if ('enabled' in body) patch.enabled = body.enabled as boolean
+  if ('conditions' in body) patch.conditions = body.conditions as OnboardingCondition[]
+  if ('condition_match' in body) patch.conditionMatch = body.condition_match as ConditionMatch
+  if ('target_locale' in body) patch.targetLocale = normalizeTargetLocale(body.target_locale as string | null)
+  if ('excluded_locales' in body) patch.excludedLocales = normalizeExcludedLocales(body.excluded_locales as string[])
 
   const post = updateOnboardingPost(id, instanceId, patch)
   if (!post) { res.status(404).json({ error: 'Post not found' }); return }
@@ -360,7 +328,8 @@ router.post('/posts/:id/media', handleImageUpload, (req: Request, res: Response)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const instanceId = req.session!.instance.id
 
-  const body = req.body as Record<string, unknown>
+  // Undefined when the request has no body at all.
+  const body = (req.body ?? {}) as Record<string, unknown>
   // Distinguish "no alt_text field" from "explicitly sent empty" — the
   // latter clears an existing description on a no-file request.
   const altTextProvided = 'alt_text' in body
@@ -560,7 +529,7 @@ router.get('/queue', (req: Request, res: Response) => {
   const { entries, total } = getSignupQueueForInstancePaginated(instanceId, limit, offset)
   const posts = getEnabledOnboardingPosts(instanceId)
   const confirmedKeys = getConfirmedSendKeysForInstance(instanceId)
-  const now = Math.floor(Date.now() / 1000)
+  const now = nowUnix()
   res.json({
     entries: entries.map((entry) => ({ ...entry, ...computeQueueProgress(entry, posts, confirmedKeys, now) })),
     total,

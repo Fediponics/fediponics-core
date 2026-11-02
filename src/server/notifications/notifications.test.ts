@@ -220,6 +220,9 @@ describe('slack/discord payload escaping', () => {
 })
 
 describe('notify()', () => {
+  let hooks: typeof import('../entitlements-hooks.js') | undefined
+  afterEach(() => { hooks?.setEntitlementsHook(null); hooks = undefined })
+
   it('is a no-op when there are no enabled channels', async () => {
     const { db, notifications, undici } = await loadModules()
     const r = globalThis.crypto.randomUUID();
@@ -258,6 +261,42 @@ describe('notify()', () => {
     const after = (await db.listNotificationChannels(instanceId)).find(c => c.id === enabled.id)!
     expect(after.last_sent_at).not.toBeNull()
     expect(after.last_error).toBeNull()
+  })
+
+  it('sends nothing when the instance is not entitled to notifications', async () => {
+    const { db, notifications, undici } = await loadModules()
+    hooks = await import('../entitlements-hooks.js')
+    const instanceId = globalThis.crypto.randomUUID()
+    db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://a.test', 'cid', 'csec')
+    await db.addNotificationChannel(instanceId, 'slack', 'on', 'https://hooks.slack.com/services/ON')
+    hooks.setEntitlementsHook(() => ({
+      scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: true, customListsEnabled: true,
+      onboardingEnabled: false, externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: false,
+    }))
+
+    fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
+    notifications.notify({
+      kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
+      action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
+      score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
+    })
+    await new Promise(r => setTimeout(r, 10))
+
+    expect(fetchMock(undici)).not.toHaveBeenCalled()
+  })
+
+  it('resolves instead of rejecting when the entitlement lookup throws', async () => {
+    const { notifications, undici } = await loadModules()
+    hooks = await import('../entitlements-hooks.js')
+    hooks.setEntitlementsHook(() => { throw new Error('database is locked') })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(notifications.notify({
+      kind: 'scanner_action', instanceId: globalThis.crypto.randomUUID(), instanceUrl: 'https://a.test',
+      action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
+      score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
+    })).resolves.toBeUndefined()
+    expect(fetchMock(undici)).not.toHaveBeenCalled()
   })
 })
 

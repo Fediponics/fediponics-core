@@ -11,8 +11,27 @@ import {
 import { getAppSetting } from '../db/app-settings.js'
 import { REPUTATION_CACHE_MAX_TTL_DAYS } from '../db/hashed-value-cache.js'
 import { requireAppAdminOrOwner } from '../auth-roles.js'
+import { CORE_SIGNUP_MODES } from '../../shared/signup-modes.js'
 
-const CORE_SIGNUP_MODES = ['open', 'closed']
+// PUT handler for a reputation cache's TTL and row cap, stored as
+// `${prefix}_ttl_days` / `${prefix}_${rowsKey}` app settings. Both are
+// checked before either is written.
+function cacheSettingsHandler(prefix: string, rowsKey: string, defaults: object, getStats: () => Promise<object>) {
+  const limits: [key: string, min: number, max: number][] = [['ttl_days', 1, REPUTATION_CACHE_MAX_TTL_DAYS], [rowsKey, 100, 50000]]
+  return async (req: Request, res: Response) => {
+    if (!requireAppAdminOrOwner(req, res)) return
+    const body = req.body as Record<string, unknown>
+    const updates: [string, number][] = []
+    for (const [key, min, max] of limits) {
+      if (body[key] === undefined) continue
+      const v = Number(body[key])
+      if (!Number.isInteger(v) || v < min || v > max) { res.status(400).json({ error: `${key} must be ${min}–${max}` }); return }
+      updates.push([key, v])
+    }
+    for (const [key, v] of updates) setAppSetting(`${prefix}_${key}`, String(v))
+    res.json({ ok: true, defaults, ...await getStats() })
+  }
+}
 
 export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
   const router = Router()
@@ -74,21 +93,7 @@ export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
     res.json(await getIpqsCacheStats())
   })
 
-  router.put('/app/ipqs-cache/settings', async (req: Request, res: Response) => {
-    if (!requireAppAdminOrOwner(req, res)) return
-    const { ttl_days, max_rows_per_type } = req.body as { ttl_days?: unknown; max_rows_per_type?: unknown }
-    if (ttl_days !== undefined) {
-      const v = Number(ttl_days)
-      if (!Number.isInteger(v) || v < 1 || v > REPUTATION_CACHE_MAX_TTL_DAYS) { res.status(400).json({ error: `ttl_days must be 1–${REPUTATION_CACHE_MAX_TTL_DAYS}` }); return }
-      setAppSetting('ipqs_cache_ttl_days', String(v))
-    }
-    if (max_rows_per_type !== undefined) {
-      const v = Number(max_rows_per_type)
-      if (!Number.isInteger(v) || v < 100 || v > 50000) { res.status(400).json({ error: 'max_rows_per_type must be 100–50000' }); return }
-      setAppSetting('ipqs_cache_max_rows_per_type', String(v))
-    }
-    res.json({ ok: true, defaults: IPQS_CACHE_DEFAULTS, ...await getIpqsCacheStats() })
-  })
+  router.put('/app/ipqs-cache/settings', cacheSettingsHandler('ipqs_cache', 'max_rows_per_type', IPQS_CACHE_DEFAULTS, getIpqsCacheStats))
 
   router.post('/app/ipqs-cache/purge', async (req: Request, res: Response) => {
     if (!requireAppAdminOrOwner(req, res)) return
@@ -120,21 +125,7 @@ export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
     res.json(await getSfsCacheStats())
   })
 
-  router.put('/app/sfs-cache/settings', async (req: Request, res: Response) => {
-    if (!requireAppAdminOrOwner(req, res)) return
-    const { ttl_days, max_rows } = req.body as { ttl_days?: unknown; max_rows?: unknown }
-    if (ttl_days !== undefined) {
-      const v = Number(ttl_days)
-      if (!Number.isInteger(v) || v < 1 || v > REPUTATION_CACHE_MAX_TTL_DAYS) { res.status(400).json({ error: `ttl_days must be 1–${REPUTATION_CACHE_MAX_TTL_DAYS}` }); return }
-      setAppSetting('sfs_cache_ttl_days', String(v))
-    }
-    if (max_rows !== undefined) {
-      const v = Number(max_rows)
-      if (!Number.isInteger(v) || v < 100 || v > 50000) { res.status(400).json({ error: 'max_rows must be 100–50000' }); return }
-      setAppSetting('sfs_cache_max_rows', String(v))
-    }
-    res.json({ ok: true, defaults: SFS_CACHE_DEFAULTS, ...await getSfsCacheStats() })
-  })
+  router.put('/app/sfs-cache/settings', cacheSettingsHandler('sfs_cache', 'max_rows', SFS_CACHE_DEFAULTS, getSfsCacheStats))
 
   router.post('/app/sfs-cache/purge', async (req: Request, res: Response) => {
     if (!requireAppAdminOrOwner(req, res)) return

@@ -83,6 +83,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const tabBadges = useTabBadges({
     enabled: !locked,
     reportsEnabled: auth.entitlements?.reports !== false,
+    instanceUrl: auth.instance_url ?? null,
   })
 
   const instanceHost = auth.instance_url ? new URL(auth.instance_url).hostname : auth.instance_url
@@ -113,12 +114,13 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
       }
     }
     return () => es.close()
-  }, [handleSseMessage, locked])
+    // The server binds the stream to the session's instance when it opens, so reopen it on a switch.
+  }, [handleSseMessage, locked, auth.instance_url])
 
   useEffect(() => {
     if (!locked) fetch('/api/rate-limits').then(r => r.ok ? r.json() : null).then(d => d && setRateLimits(d))
     return onRateLimitUpdate(setRateLimits)
-  }, [locked])
+  }, [locked, auth.instance_url])
 
   const isCurrentAuthedHost = isAppRoute || !segments[0] || segments[0] === instanceHost || INSTANCE_TABS.some(t => t.id === segments[0])
   const activeTabDef = allTabs.find(t => t.id === activeTab)

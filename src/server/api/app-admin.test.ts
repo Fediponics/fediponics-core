@@ -188,6 +188,16 @@ describe('app-admin routes', () => {
       expect(res.body.max_rows).toBe(1000)
     })
 
+    it('writes neither setting when one of them is invalid', async () => {
+      const { cookie } = await seedAdminSession(env)
+      const res = await request(env.app).put('/api/app/sfs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test')
+        .send({ ttl_days: 3, max_rows: 5 })
+      expect(res.status).toBe(400)
+      expect(res.body.error).toBe('max_rows must be 100–50000')
+      const stats = await request(env.app).get('/api/app/sfs-cache').set('Cookie', cookie)
+      expect(stats.body.ttl_days).not.toBe(3)
+    })
+
     it('rejects a ttl_days outside 1-14', async () => {
       const { cookie } = await seedAdminSession(env)
       const res = await request(env.app).put('/api/app/sfs-cache/settings').set('Cookie', cookie).set('x-requested-with', 'test').send({ ttl_days: 15 })
