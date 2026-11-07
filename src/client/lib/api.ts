@@ -27,7 +27,11 @@ export async function parseApiError(res: Response): Promise<string> {
     const parsed = JSON.parse(text)
     if (parsed?.error === ELEVATION_REQUIRED) return parsed.detail ?? 'This action needs write access. Grant it to continue.'
     msg = parsed?.error ?? text
-  } catch { msg = text }
+  } catch {
+    // An HTML body is a proxy's error page (e.g. Cloudflare's 502), not a message for the user.
+    if (/^\s*</.test(text)) return `The server returned an error (${res.status}). Please try again in a few minutes.`
+    msg = text
+  }
   if (msg.includes('403')) return MASTODON_403
   return msg
 }
