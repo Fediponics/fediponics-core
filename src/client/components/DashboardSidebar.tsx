@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import type { AuthStatus } from '../auth-types.ts'
 import { PermissionBadge } from './PermissionBadge.tsx'
@@ -109,17 +109,21 @@ export default function DashboardSidebar({
   const toggleAdminFlyout = () => {
     if (!adminFlyoutOpen && adminButtonRef.current) {
       const rect = adminButtonRef.current.getBoundingClientRect()
-      // Clamp so the flyout never overflows the viewport — when the Admin
-      // button is near the bottom (small screen / many sibling tabs), pin the
-      // flyout's bottom edge instead of its top. ~44px per item + ~16px chrome.
-      const estimatedHeight = (appTabs.length + 2) * 44 + 16
-      const margin = 8
-      const maxTop = window.innerHeight - estimatedHeight - margin
-      const top = Math.max(margin, Math.min(rect.top, maxTop))
-      setAdminFlyoutPos({ top, left: rect.right + 4 })
+      setAdminFlyoutPos({ top: rect.top, left: rect.right + 4 })
     }
     setAdminFlyoutOpen(o => !o)
   }
+
+  // Before paint, lift the flyout only as far as its measured height overflows
+  // the viewport (Admin button near the bottom), so it stays beside the button.
+  useLayoutEffect(() => {
+    const el = adminPortalRef.current
+    if (!adminFlyoutOpen || !el || !adminButtonRef.current) return
+    const margin = 8
+    const buttonTop = adminButtonRef.current.getBoundingClientRect().top
+    const top = Math.max(margin, Math.min(buttonTop, window.innerHeight - el.offsetHeight - margin))
+    setAdminFlyoutPos(p => (p && p.top !== top ? { ...p, top } : p))
+  }, [adminFlyoutOpen])
 
   return (
     <>

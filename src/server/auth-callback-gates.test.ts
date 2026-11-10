@@ -205,3 +205,35 @@ describe('GET /auth/callback — broken or forged callbacks', () => {
     expect(instanceFetchSpy).not.toHaveBeenCalled()
   })
 })
+
+describe('rejectInstance hook — only new instances are refused', () => {
+  beforeEach(() => { instanceFetchSpy.mockReset() })
+
+  it('turns a new instance’s callback away without exchanging the code', async () => {
+    let blocked = false
+    const env = await loadApp({ rejectInstance: (host) => blocked && host === 'test.social' })
+    const { instanceId } = await env.seedSession()
+    scriptMastodon('alice')
+    blocked = true
+
+    const res = await callback(env, instanceId)
+
+    expect(res.headers.location).toMatch(/\/signin\?error=instance_blocked$/)
+    expect(sessionCookie(res)).toBeUndefined()
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('never refuses an instance already set up: sign-in, callback and sessions carry on', async () => {
+    const env = await loadApp({ multiTenant: true, rejectInstance: (host) => host === 'test.social' })
+    const { instanceId, cookie } = await env.seedSession()
+    env.db.markInstanceActivated(instanceId)
+    scriptMastodon('alice')
+
+    const start = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://test.social' })
+    expect(start.body.error).not.toBe('instance_blocked')
+    const res = await callback(env, instanceId)
+    expect(res.headers.location).not.toMatch(/instance_blocked/)
+    expect(sessionCookie(res)).toBeDefined()
+    expect((await request(env.app).get('/auth/status').set('Cookie', cookie)).body.authenticated).toBe(true)
+  })
+})

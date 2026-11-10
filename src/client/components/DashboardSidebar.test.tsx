@@ -152,6 +152,31 @@ describe('DashboardSidebar — admin flyout', () => {
     await userEvent.click(await screen.findByText('App Settings'))
     expect(onSelectTab).toHaveBeenCalledWith('app_settings')
   })
+
+  it('opens beside the button, lifted only as far as its measured height overflows', async () => {
+    const rect = (top: number) => ({ top, bottom: top + 40, left: 0, right: 200, width: 200, height: 40, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
+    const buttonRect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(300))
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(480)
+    vi.stubGlobal('innerHeight', 900)
+    try {
+      renderSidebar({ showAdmin: true, appTabs: [tab('app_settings', 'App Settings', '🛠️')] })
+      await userEvent.click(screen.getByText('Admin'))
+      const flyout = (await screen.findByText('App Settings')).closest('div[style]') as HTMLElement
+      // Fits below the button's top: aligned with it.
+      expect(flyout.style.top).toBe('300px')
+
+      await userEvent.click(screen.getByText('Admin'))
+      buttonRect.mockReturnValue(rect(800))
+      await userEvent.click(screen.getByText('Admin'))
+      const lifted = (await screen.findByText('App Settings')).closest('div[style]') as HTMLElement
+      // 900 - 480 - 8: just enough to fit, not a guessed height.
+      expect(lifted.style.top).toBe('412px')
+    } finally {
+      buttonRect.mockRestore()
+      height.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('DashboardSidebar — footer & rate limits', () => {

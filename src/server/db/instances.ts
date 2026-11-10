@@ -216,6 +216,12 @@ export function getAllInstanceUrls(): string[] {
     .map(r => r.instance_url)
 }
 
+// Instances set up: the ones isInstanceActivated is true for.
+export function getActivatedInstanceUrls(): string[] {
+  return (db.prepare('SELECT instance_url FROM instances WHERE activated_at IS NOT NULL').all() as { instance_url: string }[])
+    .map(r => r.instance_url)
+}
+
 export function insertInstance(instanceUrl: string, clientId: string, clientSecret: string, scope: string): Instance {
   const id = newId()
   setUpNewInstance(id, () => {

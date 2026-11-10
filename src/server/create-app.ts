@@ -97,6 +97,7 @@ export interface CoreAppHooks {
   multiTenant?: AuthHooks['multiTenant']
   actsForCustomer?: AuthHooks['actsForCustomer']
   onStaffRoleLost?: AuthHooks['onStaffRoleLost']
+  rejectInstance?: AuthHooks['rejectInstance']
   // Extra signup modes PUT /api/app/settings accepts (e.g. 'invite_only').
   extraSignupModes?: string[]
 }
@@ -409,6 +410,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     multiTenant: hooks.multiTenant,
     actsForCustomer: hooks.actsForCustomer,
     onStaffRoleLost: hooks.onStaffRoleLost,
+    rejectInstance: hooks.rejectInstance,
   }))
   for (const r of hooks.authRouters ?? []) app.use('/auth', r)
 

@@ -421,6 +421,55 @@ describe('POST /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
   })
 })
 
+describe('POST /auth/login and /auth/link — rejectInstance hook', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('refuses a rejected host before any DNS lookup or app registration', async () => {
+    const rejectInstance = vi.fn((host: string) => host === 'blocked.social')
+    const env = await loadApp({ multiTenant: true, rejectInstance })
+    const lookup = vi.spyOn(dnsPromises, 'lookup')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://Blocked.social/' })
+    expect(res.status).toBe(403)
+    expect(res.body).toEqual({ error: 'instance_blocked' })
+    expect(rejectInstance).toHaveBeenCalledWith('blocked.social')
+    expect(lookup).not.toHaveBeenCalled()
+    const rawDb = (await import('./db/index.js')).default
+    expect(rawDb.prepare('SELECT id FROM instances WHERE instance_url = ?').get('https://blocked.social')).toBeUndefined()
+  })
+
+  it('refuses linking a rejected host too', async () => {
+    const env = await loadApp({ multiTenant: true, rejectInstance: (host) => host === 'blocked.social' })
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app).post('/auth/link').set('x-requested-with', 'test').set('Cookie', cookie).send({ instance: 'blocked.social' })
+    expect(res.status).toBe(403)
+    expect(res.body).toEqual({ error: 'instance_blocked' })
+  })
+
+  it('refuses a host whose earlier sign-in never finished, but not one already set up', async () => {
+    const env = await loadApp({ multiTenant: true, rejectInstance: (host) => host.endsWith('blocked.social') })
+    const abandoned = await env.seedSession({ instanceUrl: 'https://new.blocked.social' })
+    const setUp = await env.seedSession({ instanceUrl: 'https://old.blocked.social' })
+    env.db.markInstanceActivated(setUp.instanceId)
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const login = (instance: string, cookie = abandoned.cookie) =>
+      request(env.app).post('/auth/login').set('x-requested-with', 'test').set('Cookie', cookie).send({ instance })
+    expect((await login('https://new.blocked.social')).body).toEqual({ error: 'instance_blocked' })
+    // Past the block, to the SSRF guard.
+    expect((await login('https://old.blocked.social', setUp.cookie)).body).toEqual({ error: 'Invalid instance URL' })
+  })
+
+  it('lets other hosts through to the SSRF guard', async () => {
+    const env = await loadApp({ multiTenant: true, rejectInstance: (host) => host === 'blocked.social' })
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://other.social' })
+    expect(res.body).toEqual({ error: 'Invalid instance URL' })
+  })
+})
+
 describe('GET /auth/signup-mode — instance lock fields', () => {
   afterEach(() => { delete process.env.INSTANCE_DOMAIN })
 

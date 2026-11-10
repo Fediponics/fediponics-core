@@ -16,6 +16,7 @@ const MESSAGES = new Map(Object.entries({
   oauth_failed: 'Your Mastodon server could not complete the request. Please try again.',
   session_expired: 'Your session has ended. Sign in again, then grant write access.',
   elevate_cross_site: 'Write access can only be granted from within Fediponics. Use the "Read-only mode" button in the sidebar.',
+  instance_blocked: "This Mastodon server can't be connected to this app.",
   instance_unreachable: 'Could not reach your Mastodon server to grant write access. Please try again.',
 }))
 

@@ -45,6 +45,9 @@ export interface AuthHooks {
   // Mastodon says this token's user no longer holds a staff role there.
   // They are signed out either way; SaaS also takes the instance off their account.
   onStaffRoleLost?: (lost: StaffRoleLost) => void | Promise<void>
+  // True refuses setting up a new instance on this host (SaaS: instance
+  // denylists). An instance already set up is never refused.
+  rejectInstance?: (hostname: string) => boolean
 }
 
 export interface StaffRoleLost { tokenId: string; appUserId: string | null; instanceId: string }
@@ -133,6 +136,15 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     return norm(a) === norm(b)
   }
   
+  // The rejectInstance hook stops setting up a new instance only, so a
+  // later list change can never lock out one already in use.
+  function rejectsNewInstance(instanceUrl: string): boolean {
+    if (!hooks.rejectInstance) return false
+    const existing = getInstanceByUrl(instanceUrl)
+    if (existing && isInstanceActivated(existing.id)) return false
+    return hooks.rejectInstance(new URL(instanceUrl).hostname)
+  }
+
   function fetchAndCacheActiveUsers(instanceId: string, instanceUrl: string): void {
     fetchActiveMonth(instanceUrl)
       .then(count => setInstanceActiveUsers(instanceId, count))
@@ -202,6 +214,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // Single-instance lock: only the configured host may sign in.
     if (INSTANCE_DOMAIN != null && parsedUrl.hostname !== INSTANCE_DOMAIN) {
       return { ok: false, status: 400, error: 'instance_not_allowed' }
+    }
+
+    // Before any DNS work or app registration with the host.
+    if (rejectsNewInstance(instanceUrl)) {
+      return { ok: false, status: 403, error: 'instance_blocked' }
     }
 
     const isTestInstance = ALLOW_TEST_INSTANCES.includes(instanceUrl)
@@ -447,7 +464,12 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       res.redirect(failTo('oauth_failed'))
       return
     }
-  
+    // Blocked after this flow started.
+    if (rejectsNewInstance(instance.instance_url)) {
+      res.redirect(failTo('instance_blocked'))
+      return
+    }
+
     // RFC 6749 §4.1.3 form-encoding, matching the revoke endpoint rather
     // than relying on Doorkeeper's non-spec JSON acceptance.
     const tokenRes = await instanceFetch(`${instance.instance_url}/oauth/token`, {
