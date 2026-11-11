@@ -134,26 +134,31 @@ function isSubstantialInvite(keys: InviteRequestKeys): boolean {
 // Pre-aggregate invite-request clusters across a scan batch so the per-account
 // scorer can flag duplicates/near-duplicates/bursts in O(1).
 export function buildInviteRequestBatch(accounts: AdminAccount[], approvalRequired: boolean): InviteRequestBatch {
-  const exact = new Map<string, { count: number; minTime: number; maxTime: number }>()
-  const skeleton = new Map<string, number>()
-  for (const a of accounts) {
-    if (!a.invite_request) continue
-    const keys = inviteRequestKeys(a.invite_request)
-    // Only substantial reasons are clustered; this is what keeps common short
-    // phrases from registering as duplicates/near-duplicates/bursts.
-    if (!keys || !isSubstantialInvite(keys)) continue
-    const t = new Date(a.account.created_at).getTime()
-    const e = exact.get(keys.exact)
-    if (e) {
-      e.count++
-      if (t < e.minTime) e.minTime = t
-      if (t > e.maxTime) e.maxTime = t
-    } else {
-      exact.set(keys.exact, { count: 1, minTime: t, maxTime: t })
-    }
-    if (keys.skeleton) skeleton.set(keys.skeleton, (skeleton.get(keys.skeleton) ?? 0) + 1)
-  }
-  return { approvalRequired, exact, skeleton }
+  const batch: InviteRequestBatch = { approvalRequired, exact: new Map(), skeleton: new Map() }
+  for (const a of accounts) addInviteRequest(batch, a)
+  return batch
+}
+
+// `batch` plus one more account, leaving `batch` untouched.
+export function withInviteRequest(batch: InviteRequestBatch, account: AdminAccount): InviteRequestBatch {
+  const copy = { ...batch, exact: new Map(batch.exact), skeleton: new Map(batch.skeleton) }
+  addInviteRequest(copy, account)
+  return copy
+}
+
+// Replaces entries rather than mutating, so withInviteRequest copies stay independent.
+function addInviteRequest({ exact, skeleton }: InviteRequestBatch, a: AdminAccount): void {
+  if (!a.invite_request) return
+  const keys = inviteRequestKeys(a.invite_request)
+  // Only substantial reasons are clustered; this is what keeps common short
+  // phrases from registering as duplicates/near-duplicates/bursts.
+  if (!keys || !isSubstantialInvite(keys)) return
+  const t = new Date(a.account.created_at).getTime()
+  const e = exact.get(keys.exact)
+  exact.set(keys.exact, e
+    ? { count: e.count + 1, minTime: Math.min(e.minTime, t), maxTime: Math.max(e.maxTime, t) }
+    : { count: 1, minTime: t, maxTime: t })
+  if (keys.skeleton) skeleton.set(keys.skeleton, (skeleton.get(keys.skeleton) ?? 0) + 1)
 }
 
 const EMPTY_INVITE_BATCH: InviteRequestBatch = { approvalRequired: false, exact: new Map(), skeleton: new Map() }

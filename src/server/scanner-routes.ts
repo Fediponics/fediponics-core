@@ -22,7 +22,8 @@ import type { ScannerConfig } from './db/scanner-config.js'
 import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
 import { nowUnix } from './db/time.js'
 import { reportSettingDiff } from './setting-change-hooks.js'
-import { isDryRunScanRequest } from './scanner-dry-run.js'
+import { isDryRunScanRequest, isNarrowed, parseDryRunTarget } from './scanner-dry-run.js'
+import { instanceHost } from '../shared/dry-run-filter.js'
 import statsRouter from './scanner-stats-routes.js'
 import keysRouter from './scanner-keys-routes.js'
 
@@ -338,6 +339,16 @@ router.post('/clear-alerts', (req: Request, res: Response) => {
 const SCAN_RUN_DEBOUNCE_MS = parseInt(process.env.SCAN_RUN_DEBOUNCE_MS || '5000', 10)
 router.post('/run', async (req: Request, res: Response) => {
   const dryRun = isDryRunScanRequest(req.query, req.body)
+  const target = parseDryRunTarget(req.query, instanceHost(req.session!.instance.instance_url))
+  if ('error' in target) {
+    res.status(400).json({ error: target.error })
+    return
+  }
+  const { scope, filter } = target
+  if (!dryRun && (scope !== 'recent' || isNarrowed(filter))) {
+    res.status(400).json({ error: 'Scope and filters apply to dry runs only' })
+    return
+  }
   const instanceId = req.session!.instance.id
   const { isScanning, lastRunAt } = getScannerState(instanceId)
   if (isScanning) {
@@ -348,7 +359,7 @@ router.post('/run', async (req: Request, res: Response) => {
     res.status(429).json({ error: `Please wait at least ${Math.ceil(SCAN_RUN_DEBOUNCE_MS / 1000)} seconds between manual scans` })
     return
   }
-  const result = await runScan(instanceId, dryRun, { trigger: 'manual' })
+  const result = await runScan(instanceId, dryRun, { trigger: 'manual', scope, filter })
   res.json(result)
 })
 
@@ -374,6 +385,12 @@ function isPreviewDebounced(instanceId: string): boolean {
 // instead of the saved DB config. Accepts the same payload shape as POST /config.
 // No DB writes — lets the UI preview unsaved settings without saving first.
 router.post('/preview', async (req: Request, res: Response) => {
+  const target = parseDryRunTarget(req.query, instanceHost(req.session!.instance.instance_url))
+  if ('error' in target) {
+    res.status(400).json({ error: target.error })
+    return
+  }
+  const { scope, filter } = target
   const instanceId = req.session!.instance.id
   const { isScanning, isDryRunning } = getScannerState(instanceId)
   if (isScanning || isDryRunning) {
@@ -397,7 +414,7 @@ router.post('/preview', async (req: Request, res: Response) => {
   const restrictedPreviewConfig = getEntitledScoringConfig(instanceId, previewConfig)
 
   try {
-    const result = await runScan(instanceId, true, { configOverride: restrictedPreviewConfig })
+    const result = await runScan(instanceId, true, { configOverride: restrictedPreviewConfig, scope, filter })
     res.json(result)
   } finally {
     lastPreviewAt.set(instanceId, Date.now())

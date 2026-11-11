@@ -4,7 +4,7 @@ import { nowUnix } from './db/time.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
-import { buildInviteRequestBatch } from './scanner-scoring-account.js'
+import { buildInviteRequestBatch, withInviteRequest } from './scanner-scoring-account.js'
 import { getScannerScoringHook } from './scanner-hooks.js'
 import { buildScoringOptions, getActiveIpReputationConfig, getSfsRegion } from './scanner-scoring-options.js'
 import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
@@ -13,6 +13,7 @@ import type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
 import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
+import { accountsListingPath, isNarrowed, signupWindow, type DryRunFilter, type DryRunScope } from './scanner-dry-run.js'
 import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { fetchActiveMonth } from './mastodon-instance.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
@@ -61,15 +62,16 @@ function scoringOptionsFor(instanceId: string, instanceUrl: string, config: Scan
 
 // How many accounts in this batch share each IP bucket and display name.
 function batchFrequencies(accounts: AdminAccount[]) {
-  const seenIps = new Map<string, number>()
-  const seenDisplayNames = new Map<string, number>()
-  for (const a of accounts) {
-    const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
-    for (const bucket of new Set(ips.map(ipBucket))) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
-    const dn = a.account.display_name.trim().toLowerCase()
-    if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
-  }
-  return { seenIps, seenDisplayNames }
+  const freq = { seenIps: new Map<string, number>(), seenDisplayNames: new Map<string, number>() }
+  for (const a of accounts) addFrequencies(freq, a)
+  return freq
+}
+
+function addFrequencies({ seenIps, seenDisplayNames }: ReturnType<typeof batchFrequencies>, a: AdminAccount): void {
+  const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
+  for (const bucket of new Set(ips.map(ipBucket))) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
+  const dn = a.account.display_name.trim().toLowerCase()
+  if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
 }
 
 // Fills in which of the batch's inviters the scanner has already actioned.
@@ -158,6 +160,9 @@ export interface RunScanOptions {
   configOverride?: ScannerConfig
   // What kicked off this run, recorded on any source:'scanner' action log entries.
   trigger?: ScannerActionTrigger
+  // Dry runs only: which accounts to score. Ignored on real runs.
+  scope?: DryRunScope
+  filter?: DryRunFilter
 }
 
 const REINSTATED_REASON = 'Action skipped — account was manually reinstated by an admin'
@@ -239,26 +244,40 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     state.lastRunError = null
 
     const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
+    const scope: DryRunScope = dryRun ? options.scope ?? 'recent' : 'recent'
+    const filter: DryRunFilter = dryRun ? options.filter ?? {} : {}
 
     // Taken before the listing: anything actioned after it, the listing can't show.
     const listedAfterId = await getLatestScannerActionId(instanceId)
+    // The approval queue, and anything asked for by date or match, ignore max age.
+    const narrowedListing = scope === 'pending' || isNarrowed(filter)
+    const { sinceMs, beforeMs } = signupWindow(filter, config.timezone || 'UTC')
+    const listingPath = accountsListingPath(scope, { match: filter.match, beforeMs })
+    const realRunListingPath = accountsListingPath('recent')
     const [{ instanceLanguage, approvalRequired }, { data: accountsData }] = await Promise.all([
       fetchInstanceSignals(instance_url, access_token),
-      mastodonFetch(instance_url, access_token, '/api/v1/admin/accounts?local=true&order=new&limit=80'),
+      mastodonFetch(instance_url, access_token, listingPath),
     ])
 
     const accounts = accountsData as AdminAccount[]
 
     const maxAgeMs = config.max_account_age_days * 24 * 60 * 60 * 1000
     const cutoff = Date.now() - maxAgeMs
+    const createdMs = (a: AdminAccount) => new Date(a.account.created_at).getTime()
+    // What a real run scores out of its listing.
+    const isRealRunCandidate = (a: AdminAccount) => !a.suspended && !a.domain && createdMs(a) >= cutoff
     const toScan = accounts.filter((a) => {
+      if (!narrowedListing) return isRealRunCandidate(a)
       if (a.suspended || a.domain) return false
-      const createdAt = new Date(a.account.created_at).getTime()
-      return createdAt >= cutoff
+      return (sinceMs == null || createdMs(a) >= sinceMs) && (beforeMs == null || createdMs(a) < beforeMs)
     })
 
     const toScanIds = toScan.map(a => a.id)
     const prevActionsByAccountId = await getLatestScannerActionsByAccount(instanceId, toScanIds)
+    // Batch-wide signals come from realRunBatch, so narrowing never changes a score.
+    const toScore = scope === 'unconfirmed' ? toScan.filter((a) => !a.confirmed)
+      : scope === 'flagged' ? toScan.filter((a) => prevActionsByAccountId.has(a.id))
+      : toScan
     // All sources — used to detect manually-applied states we haven't recorded yet.
     const allLatestActionsByAccount = await getLatestActionsByAccount(instanceId, toScanIds)
 
@@ -269,17 +288,19 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // counted below by mirroring scoreAccount's fetch conditions — and a real
     // run may add 1 action POST per account.
     const firstFollowEnabled = (scoringOptions.activitySignals ?? DEFAULT_ACTIVITY_SIGNALS).firstFollowBskyBridgy.enabled
-    const scoringFetches = toScan.reduce((n, a) =>
+    const scoringFetches = toScore.reduce((n, a) =>
       n +
       (a.account.statuses_count > 0 ? 1 : 0) +
       (firstFollowEnabled && a.account.following_count > 0 ? 1 : 0), 0)
-    const inviteChainBudget = config.misc_signals.inviteChain.enabled ? toScan.length : 0
-    const actionBudget = dryRun ? 0 : toScan.length
-    const needed = scoringFetches + actionBudget + INTERACTIVE_RESERVE + inviteChainBudget
+    const inviteChainBudget = config.misc_signals.inviteChain.enabled ? toScore.length : 0
+    const actionBudget = dryRun ? 0 : toScore.length
+    // Narrowed dry runs also fetch the real-run listing, unless it's the same request.
+    const realRunListingBudget = narrowedListing && toScore.length > 0 && listingPath !== realRunListingPath ? 1 : 0
+    const needed = scoringFetches + actionBudget + INTERACTIVE_RESERVE + inviteChainBudget + realRunListingBudget
     const rl = getRateLimitForToken(access_token)
     if (rl && rl.remaining < needed) {
       state.rateLimitedUntil = new Date(rl.reset)
-      state.lastRunError = `Rate limit budget too low to scan ${toScan.length} accounts (${rl.remaining} of ${rl.limit} remaining, ${needed} needed). Scanner deferred until window reset.`
+      state.lastRunError = `Rate limit budget too low to scan ${toScore.length} accounts (${rl.remaining} of ${rl.limit} remaining, ${needed} needed). Scanner deferred until window reset.`
       console.warn(`[scanner:${instanceId}] Deferring — only ${rl.remaining} requests remain, need ${needed}`)
       // Persist the deferral so it survives a restart and shows in the run
       // warnings banner, not just the in-memory lastRunError. Onboarding
@@ -288,14 +309,27 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       // stats intact rather than zeroing them. Real runs only — dry runs
       // never touch persisted run state. Cleared by the next successful run.
       if (!dryRun) {
-        setScannerLastRunWarnings(instanceId, [`Scan deferred this cycle: only ${rl.remaining} of ${rl.limit} API requests remained, ${needed} needed to scan ${toScan.length} accounts. If onboarding shares this token, give one of them a dedicated account to stop them competing. Resumes after the rate-limit window resets.`])
+        setScannerLastRunWarnings(instanceId, [`Scan deferred this cycle: only ${rl.remaining} of ${rl.limit} API requests remained, ${needed} needed to scan ${toScore.length} accounts. If onboarding shares this token, give one of them a dedicated account to stop them competing. Resumes after the rate-limit window resets.`])
       }
       return { ...empty, error: state.lastRunError }
     }
 
-    const { seenIps, seenDisplayNames } = batchFrequencies(toScan)
-    const inviteBatch = buildInviteRequestBatch(toScan, approvalRequired)
-    await resolveInviteChain(scoringOptions, instanceId, toScan, instance_url, access_token)
+    // A narrowed listing skews batch-wide signals (an IP filter makes every IP shared).
+    const realRunListing = !narrowedListing ? null
+      : realRunListingBudget ? (await mastodonFetch(instance_url, access_token, realRunListingPath)).data as AdminAccount[]
+      : listingPath === realRunListingPath ? accounts
+      : null
+    const realRunBatch = realRunListing ? realRunListing.filter(isRealRunCandidate) : toScan
+    const realRunSignals = { ...batchFrequencies(realRunBatch), inviteBatch: buildInviteRequestBatch(realRunBatch, approvalRequired) }
+    const realRunIds = new Set(realRunBatch.map((a) => a.id))
+    // An account a real run wouldn't list is scored as if it had joined that batch.
+    const signalsFor = (a: AdminAccount) => {
+      if (realRunIds.has(a.id)) return realRunSignals
+      const freq = { seenIps: new Map(realRunSignals.seenIps), seenDisplayNames: new Map(realRunSignals.seenDisplayNames) }
+      addFrequencies(freq, a)
+      return { ...freq, inviteBatch: withInviteRequest(realRunSignals.inviteBatch, a) }
+    }
+    await resolveInviteChain(scoringOptions, instanceId, toScore, instance_url, access_token)
 
     // Unique id per non-dry run so per-account upserts tag rows with this
     // run, then `pruneAccountScanResults` drops every row at a different id —
@@ -307,11 +341,12 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // the whole batch, merged per account below. No-op when no hook is registered
     // (e.g. the self-hosted build).
     const crossInstanceContrib = (await getScannerScoringHook()?.scoreBatch({
-      instanceId, instanceUrl: instance_url, accounts: toScan,
+      instanceId, instanceUrl: instance_url, accounts: toScore,
     })) ?? null
 
     const pendingUpserts: UpsertAccountScanResultOptions[] = []
-    const scanResults = await mapWithConcurrency(toScan, SCAN_CONCURRENCY, async (account) => {
+    const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
+      const { seenIps, seenDisplayNames, inviteBatch } = signalsFor(account)
       const {
         raw_score: baseRawScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
         service_errors, ip_country_code, dns, ip_reputation, email_reputation,
@@ -478,10 +513,10 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     }
 
     console.log(
-      `[scanner:${instanceId}] ${dryRun ? 'DRY RUN' : 'Checked'} ${toScan.length} accounts, ${dryRun ? 'would action' : 'actioned'} ${actioned}`
+      `[scanner:${instanceId}] ${dryRun ? 'DRY RUN' : 'Checked'} ${toScore.length} accounts, ${dryRun ? 'would action' : 'actioned'} ${actioned}`
     )
     return {
-      checked: toScan.length, actioned, dry_run: dryRun, preview,
+      checked: toScore.length, actioned, dry_run: dryRun, preview,
       ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits, service_errors: serviceErrors,
       warnings: warnings.length > 0 ? warnings : undefined,
     }

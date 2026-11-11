@@ -1582,6 +1582,73 @@ describe('POST /api/scanner/preview', () => {
       .send({})
     expect(res.status).toBe(401)
   })
+
+  it('returns 400 for an unknown scope', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/preview?scope=everyone')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({})
+    expect(res.status).toBe(400)
+  })
+})
+
+describe('POST /api/scanner/run scope', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  it('rejects a narrowed scope on a real run', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/run?scope=pending')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(400)
+  })
+
+  it('rejects a match filter on a real run', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/run?match=spam')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(400)
+  })
+
+  // Ignoring scope=pending would run a full real scan, so it fails loudly.
+  it('rejects an unknown scope on a real run rather than ignoring it', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/run?scope=all')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('Invalid scope')
+  })
+
+  it('rejects a handle on another server', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/run?dry_run=true&match=%40spammer%40other.example')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(400)
+    expect(res.body.error).toMatch(/Only accounts on this instance/)
+  })
+
+  it('rejects an unparseable date on a dry run', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/run?dry_run=true&from=yesterday')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('Invalid from date')
+  })
+
+  it('accepts a narrowed scope on a dry run', async () => {
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/run?dry_run=true&scope=pending')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+    expect(res.status).toBe(200)
+    expect(res.body.dry_run).toBe(true)
+  })
 })
 
 describe('GET /api/scanner/actions', () => {

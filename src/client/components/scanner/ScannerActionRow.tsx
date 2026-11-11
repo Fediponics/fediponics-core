@@ -1,9 +1,13 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ScannerConfig } from './types.ts'
 import { TimeRemaining } from '../../lib/TimeRemaining.tsx'
+import { DryRunAdvanced } from './DryRunAdvanced.tsx'
+import { Segmented } from './Segmented.tsx'
+import { EMPTY_DRY_RUN_FILTER, describeTarget, filterError, isFilterActive, type DryRunFilterInput, type DryRunMode } from './dryRunFilter.ts'
 
 interface Props {
   scopeErrorBanner: ReactNode
+  instanceHost: string
   config: ScannerConfig | null
   saving: boolean
   isDirty: boolean
@@ -16,11 +20,15 @@ interface Props {
   onRunNow: () => void
 
   dryRunUseUnsaved: boolean
+  // The time zone field as edited; an unsaved-changes preview reads signup days in it.
+  unsavedTimezone: string | null
   setDryRunUseUnsaved: (v: boolean) => void
   dryRunning: boolean
   onRunDryRun: () => void
   dryRunError: string | null
   setDryRunError: (v: string | null) => void
+  dryRunFilter: DryRunFilterInput
+  setDryRunFilter: (v: DryRunFilterInput) => void
 
   handlesInput: string
   setHandlesInput: (v: string) => void
@@ -31,8 +39,27 @@ interface Props {
 }
 
 // Bottom action row of the Bot Scanner settings card: save, run-now, dry-run
-// (all accounts and by handle), and the API rate-limit meter.
+// (newest 80, or filtered / by handle), and the API rate-limit meter.
 export function ScannerActionRow(p: Props) {
+  const [advanced, setAdvanced] = useState(() => isFilterActive(p.dryRunFilter, p.instanceHost) || p.handlesInput !== '')
+  const [mode, setMode] = useState<DryRunMode>(() => p.handlesInput !== '' ? 'handles' : 'filters')
+  const byHandles = advanced && mode === 'handles'
+  const busy = p.dryRunning || p.handlesRunning
+  // Handle lookups never take the scan lock, so only their own run blocks them.
+  const blocked = byHandles
+    ? p.handlesRunning || p.handlesInput.trim() === ''
+    : p.dryRunning || !!p.config?.is_dry_running || !!p.config?.is_scanning || filterError(p.dryRunFilter, p.instanceHost) != null
+
+  // Hiding the advanced options resets them, so nothing hidden narrows a dry run.
+  const toggleAdvanced = () => {
+    if (advanced) {
+      p.setDryRunFilter(EMPTY_DRY_RUN_FILTER)
+      p.setHandlesInput('')
+      setMode('filters')
+    }
+    setAdvanced(!advanced)
+  }
+
   return (
     <div className="flex flex-col gap-2 pt-3 border-t border-gray-100">
       {p.scopeErrorBanner}
@@ -91,70 +118,59 @@ export function ScannerActionRow(p: Props) {
           </div>
           <div className="flex items-center gap-2">
             <label className="text-xs text-amber-700/80 font-medium">Use settings</label>
-            <div className="flex rounded border border-amber-200 bg-white overflow-hidden text-xs">
-              <button
-                onClick={() => p.setDryRunUseUnsaved(false)}
-                className={`px-2.5 py-1 ${!p.dryRunUseUnsaved ? 'bg-amber-100 font-medium text-amber-800' : 'text-gray-500 hover:bg-amber-50'}`}
-              >
-                Saved
-              </button>
-              {/* disabled:pointer-events-none lets the wrapper span receive
-                  the hover so its title tooltip fires while the button is disabled. */}
-              <span
-                title={!p.isDirty ? 'No unsaved changes — edit settings above to enable' : undefined}
-                className={!p.isDirty ? 'inline-block cursor-not-allowed' : 'inline-block'}
-              >
-                <button
-                  onClick={() => p.setDryRunUseUnsaved(true)}
-                  disabled={!p.isDirty}
-                  className={`px-2.5 py-1 border-l border-amber-200 disabled:opacity-40 disabled:pointer-events-none ${p.dryRunUseUnsaved ? 'bg-amber-100 font-medium text-amber-800' : 'text-gray-500 hover:bg-amber-50'}`}
-                >
-                  Unsaved changes
-                </button>
-              </span>
-            </div>
+            <Segmented
+              label="Use settings"
+              value={p.dryRunUseUnsaved ? 'unsaved' : 'saved'}
+              onChange={(v) => p.setDryRunUseUnsaved(v === 'unsaved')}
+              options={[
+                { value: 'saved', label: 'Saved' },
+                {
+                  value: 'unsaved', label: 'Unsaved changes', disabled: !p.isDirty,
+                  title: !p.isDirty ? 'No unsaved changes — edit settings above to enable' : undefined,
+                },
+              ]}
+            />
           </div>
         </div>
-        <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <button
-            onClick={p.onRunDryRun}
-            disabled={p.dryRunning || p.config?.is_dry_running || p.config?.is_scanning}
+            onClick={byHandles ? p.onRunHandlesDryRun : p.onRunDryRun}
+            disabled={blocked}
             className="px-4 py-1.5 bg-white border border-amber-200 text-amber-700 text-sm rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
           >
-            {p.dryRunning ? '⏳ Running…' : '🧪 Dry run all'}
+            {(byHandles ? p.handlesRunning : p.dryRunning) ? '⏳ Running…' : '🧪 Dry run'}
           </button>
-          <span className="text-xs text-gray-500">
+          <span className="flex-1 min-w-[12rem] text-xs text-gray-500">
+            Scores {byHandles ? 'the handles listed below, of any age' : describeTarget(p.dryRunFilter, p.instanceHost)} — no changes will be made.
             {p.dryRunUseUnsaved
-              ? 'Previews using your current unsaved changes — no changes will be made. Stop Forum Spam, Gravatar and Tor lookups run only if they are already saved as on.'
+              ? ' Uses your unsaved changes; Stop Forum Spam, Gravatar and Tor lookups run only if they are already saved as on.'
               : p.isDirty
-                ? 'Previews using saved settings — unsaved edits above are ignored. Toggle to "Unsaved changes" to include them.'
-                : 'Previews what the scanner would do against recent accounts — no changes will be made.'}
+                ? ' Uses saved settings — unsaved edits above are ignored. Toggle to "Unsaved changes" to include them.'
+                : ''}
           </span>
-          <button
-            onClick={p.onRunHandlesDryRun}
-            disabled={p.handlesRunning || p.handlesInput.trim().length === 0}
-            className="px-4 py-1.5 bg-white border border-amber-200 text-amber-700 text-sm rounded-lg hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap self-start"
-          >
-            {p.handlesRunning ? '⏳ Running…' : '🧪 Dry run handles'}
-          </button>
-          <div className="flex flex-col gap-1">
-            <textarea
-              value={p.handlesInput}
-              onChange={(e) => p.setHandlesInput(e.target.value)}
-              placeholder="alice, bob, @charlie (comma- or space-separated; up to 20)"
-              rows={2}
-              className="w-full text-sm border border-gray-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-amber-400 resize-y"
-              disabled={p.handlesRunning}
-            />
-            <span className="text-xs text-gray-500">
-              {p.dryRunUseUnsaved
-                ? 'Scores specific accounts using your unsaved changes — no changes will be made. Stop Forum Spam, Gravatar and Tor lookups run only if they are already saved as on.'
-                : p.isDirty
-                  ? 'Scores by handle using saved settings — unsaved edits above are ignored.'
-                  : 'Scores specific local accounts by handle — no changes will be made and the max-age filter is bypassed.'}
-            </span>
-          </div>
         </div>
+        <button
+          type="button"
+          onClick={toggleAdvanced}
+          disabled={busy}
+          aria-expanded={advanced}
+          className="self-start text-xs text-amber-700 hover:text-amber-900 disabled:opacity-50"
+        >
+          {advanced ? '▾ Hide advanced options' : '▸ Advanced options'}
+        </button>
+        {advanced && (
+          <DryRunAdvanced
+            mode={mode}
+            setMode={setMode}
+            filter={p.dryRunFilter}
+            setFilter={p.setDryRunFilter}
+            handlesInput={p.handlesInput}
+            setHandlesInput={p.setHandlesInput}
+            disabled={busy}
+            timezone={p.dryRunUseUnsaved ? p.unsavedTimezone : p.config?.timezone ?? null}
+            host={p.instanceHost}
+          />
+        )}
         {p.dryRunError && (
           <div className="flex items-start justify-between gap-3 bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2 rounded-lg">
             <span><span className="font-semibold">Dry run failed:</span> {p.dryRunError}</span>

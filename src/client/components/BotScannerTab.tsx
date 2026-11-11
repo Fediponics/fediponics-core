@@ -4,6 +4,8 @@ import { formatDateTime } from '../lib/formatDate.ts'
 import { useIsFuture } from '../lib/useIsFuture.ts'
 import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 import type { ScannerConfig, WebhookInfo, ScanRunResult } from './scanner/types.ts'
+import { EMPTY_DRY_RUN_FILTER, dryRunQuery, type DryRunFilterInput } from './scanner/dryRunFilter.ts'
+import { instanceHost } from '../../shared/dry-run-filter.ts'
 import { TimezoneSelect } from './scanner/TimezoneSelect.tsx'
 import { ThresholdSlider } from './scanner/ThresholdSlider.tsx'
 import { ScanResultPanel } from './scanner/ScanResultPanel.tsx'
@@ -46,6 +48,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   const [dryRunning, setDryRunning] = useState(false)
   const [dryRunUseUnsaved, setDryRunUseUnsaved] = useState(false)
   const [dryRunError, setDryRunError] = useState<string | null>(null)
+  const [dryRunFilter, setDryRunFilter] = useState<DryRunFilterInput>(EMPTY_DRY_RUN_FILTER)
   const [handlesInput, setHandlesInput] = useState('')
   const [handlesRunning, setHandlesRunning] = useState(false)
   const [lastResult, setLastResult] = useState<ScanRunResult | null>(null)
@@ -292,13 +295,14 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     setDryRunning(true)
     setLastResult(null)
     setDryRunError(null)
+    const query = dryRunQuery(dryRunFilter)
     const res = dryRunUseUnsaved
-      ? await apiFetch('/api/scanner/preview', {
+      ? await apiFetch(`/api/scanner/preview?${query}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(form.buildPayload()),
         })
-      : await apiFetch('/api/scanner/run?dry_run=true', { method: 'POST' })
+      : await apiFetch(`/api/scanner/run?${query}`, { method: 'POST' })
     const data = await res.json() as ScanRunResult
     if (!res.ok) setDryRunError(data.error ?? 'Dry run failed')
     else if (data.error) setDryRunError(data.error)
@@ -806,6 +810,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
         {/* Action row */}
         <ScannerActionRow
+          instanceHost={instanceHost(instanceUrl)}
           scopeErrorBanner={scopeErrorBanner}
           config={config}
           saving={saving}
@@ -817,11 +822,14 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           setRunNowError={setRunNowError}
           onRunNow={runNow}
           dryRunUseUnsaved={dryRunUseUnsaved}
+          unsavedTimezone={form.timezone || null}
           setDryRunUseUnsaved={setDryRunUseUnsaved}
           dryRunning={dryRunning}
           onRunDryRun={runDryRun}
           dryRunError={dryRunError}
           setDryRunError={setDryRunError}
+          dryRunFilter={dryRunFilter}
+          setDryRunFilter={setDryRunFilter}
           handlesInput={handlesInput}
           setHandlesInput={setHandlesInput}
           handlesRunning={handlesRunning}
