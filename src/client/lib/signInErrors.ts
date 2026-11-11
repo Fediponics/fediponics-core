@@ -7,7 +7,7 @@ const MESSAGES = new Map(Object.entries({
   insufficient_permissions: 'Access denied. Your account was not granted admin:read permissions by your instance.',
   blocked: 'Your account has been blocked from accessing this app.',
   signup_closed: 'New signups are currently closed.',
-  invite_required: 'A valid invite token is required to sign in.',
+  invite_required: "Your instance isn't set up here yet. Connecting it needs a valid invite token.",
   invite_invalid: 'A valid invite token is required to sign in.',
   elevation_account_mismatch: 'Write access was not granted: you approved as a different Mastodon account than the one you started with. Try again with the same account.',
   link_session_changed: 'The instance was not connected: you were signed out or switched accounts before it finished. Sign in and try again.',

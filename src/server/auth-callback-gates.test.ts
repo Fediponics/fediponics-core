@@ -123,7 +123,7 @@ describe('GET /auth/callback — who may sign in', () => {
 
     const res = await callback(env, instanceId)
 
-    expect(validateSignup).toHaveBeenCalledWith(expect.any(String), '@invited@test.social')
+    expect(validateSignup).toHaveBeenCalledWith(expect.any(String), '@invited@test.social', instanceId)
     expect(res.headers.location).not.toMatch(/error=/)
     expect(sessionCookie(res)).toBeDefined()
   })

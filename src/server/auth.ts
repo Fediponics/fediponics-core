@@ -23,7 +23,7 @@ export interface AuthHooks {
   // `newUser` is true when this sign-in created the app user.
   // Best-effort: a failure is reported and doesn't block the sign-in.
   onSignedIn?: (appUserId: string, info: { newUser: boolean }) => void | Promise<void>
-  validateSignup?: (state: string, usernameAtHost: string) => boolean | Promise<boolean>
+  validateSignup?: (state: string, usernameAtHost: string, instanceId: string) => boolean | Promise<boolean>
   // Must stay synchronous: called from inside a db.transaction() callback
   // (better-sqlite3 requirement) in deleteInstanceData below.
   onDeleteInstance?: (instanceId: string) => void
@@ -603,7 +603,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
         return
       }
       if (mode !== 'open' && mode !== 'closed') {
-        const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`)) ?? false
+        const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`, instance.id)) ?? false
         if (!valid) {
           if (!hooks.validateSignup) console.warn(`[auth] signup blocked: unrecognized signup_mode '${mode}' with no validateSignup hook`)
           res.redirect(`${FRONTEND_URL}/signin?error=invite_required`)
