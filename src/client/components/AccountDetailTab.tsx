@@ -11,6 +11,7 @@ import { ActionBadge, AccountStatusBadges, ScoreBadge, SourceBadge } from './sca
 import { DnsDetailsPanel } from './scanner/DnsDetailsPanel.tsx'
 import { IpReputationPanel, EmailReputationPanel } from './scanner/VendorReputationPanel.tsx'
 import { ScanResultPanel } from './scanner/ScanResultPanel.tsx'
+import { useAccountActionConfirm, type AccountAction } from './useAccountActionConfirm.tsx'
 
 interface AdminAccountDetail {
   id: string
@@ -108,33 +109,6 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
 
   useEffect(() => { fetchAccount() }, [fetchAccount])
 
-  const performAction = async (type: string) => {
-    if (!confirm(`Perform action "${type}" on this account?`)) return
-    setActionLoading(true)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username: account?.username } })
-      await fetchAccount()
-    } catch (err) {
-      alertApiError(err, 'Action failed')
-    } finally {
-      setActionLoading(false)
-    }
-  }
-
-  const reverseAction = async (action: 'unsuspend' | 'unsilence') => {
-    const label = action === 'unsuspend' ? 'Unsuspend' : 'Unsilence'
-    if (!confirm(`${label} this account?`)) return
-    setActionLoading(true)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username: account?.username } })
-      await fetchAccount()
-    } catch (err) {
-      alertApiError(err, `${label} failed`)
-    } finally {
-      setActionLoading(false)
-    }
-  }
-
   const approve = async () => {
     setActionLoading(true)
     try {
@@ -147,18 +121,16 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
     }
   }
 
-  const reject = async () => {
-    if (!account) return
-    if (!confirm(`Reject signup for @${account.username}? This will delete the pending account.`)) return
-    setActionLoading(true)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username: account.username } })
-      navigate(`/${new URL(instanceUrl).hostname}/accounts`)
-    } catch (err) {
-      alertApiError(err, 'Reject failed')
-    } finally {
-      setActionLoading(false)
-    }
+  const instanceHost = new URL(instanceUrl).hostname
+  const { ask, modal } = useAccountActionConfirm({
+    instanceHost,
+    onBusy: (id) => setActionLoading(id !== null),
+    onDone: ({ action }) => action === 'reject'
+      ? navigate(`/${instanceHost}/accounts`)
+      : fetchAccount(),
+  })
+  const askAction = (action: AccountAction) => {
+    if (account) ask({ action, accountId, username: account.username, displayName: account.account.display_name, domain: account.domain })
   }
 
   const runDryRun = async () => {
@@ -245,7 +217,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
                     Approve
                   </button>
                   <button
-                    onClick={reject}
+                    onClick={() => askAction('reject')}
                     disabled={actionLoading}
                     className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50"
                   >
@@ -254,16 +226,16 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
                 </>
               )}
               {account.silenced
-                ? <button onClick={() => reverseAction('unsilence')} disabled={actionLoading} className="px-2.5 py-1 bg-orange-500 text-white text-xs font-medium rounded-lg hover:bg-orange-600 disabled:opacity-50">Unsilence</button>
-                : <button onClick={() => performAction('silence')} disabled={actionLoading} className="px-2.5 py-1 bg-orange-50 text-orange-700 text-xs rounded-lg hover:bg-orange-100 disabled:opacity-50">Silence</button>
+                ? <button onClick={() => askAction('unsilence')} disabled={actionLoading} className="px-2.5 py-1 bg-orange-500 text-white text-xs font-medium rounded-lg hover:bg-orange-600 disabled:opacity-50">Unsilence</button>
+                : <button onClick={() => askAction('silence')} disabled={actionLoading} className="px-2.5 py-1 bg-orange-50 text-orange-700 text-xs rounded-lg hover:bg-orange-100 disabled:opacity-50">Silence</button>
               }
               {account.disabled
                 ? <span className="px-2.5 py-1 bg-gray-500 text-white text-xs font-medium rounded-lg" title="Can only be unfrozen on the Mastodon account page">Disabled/Frozen</span>
-                : <button onClick={() => performAction('disable')} disabled={actionLoading} className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50">Disable/Freeze</button>
+                : <button onClick={() => askAction('disable')} disabled={actionLoading} className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50">Disable/Freeze</button>
               }
               {account.suspended
-                ? <button onClick={() => reverseAction('unsuspend')} disabled={actionLoading} className="px-2.5 py-1 bg-red-600 text-white text-xs font-medium rounded-lg hover:bg-red-700 disabled:opacity-50">Unsuspend</button>
-                : <button onClick={() => performAction('suspend')} disabled={actionLoading} className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50">Suspend</button>
+                ? <button onClick={() => askAction('unsuspend')} disabled={actionLoading} className="px-2.5 py-1 bg-red-600 text-white text-xs font-medium rounded-lg hover:bg-red-700 disabled:opacity-50">Unsuspend</button>
+                : <button onClick={() => askAction('suspend')} disabled={actionLoading} className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50">Suspend</button>
               }
             </div>
           </div>
@@ -480,6 +452,7 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
           </div>
         )}
       </div>
+      {modal}
     </div>
   )
 }

@@ -23,6 +23,7 @@ import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringC
 import { nowUnix } from './db/time.js'
 import { reportSettingDiff } from './setting-change-hooks.js'
 import { isDryRunScanRequest, isNarrowed, parseDryRunTarget } from './scanner-dry-run.js'
+import { rememberDryRun } from './dry-run-scores.js'
 import { instanceHost } from '../shared/dry-run-filter.js'
 import statsRouter from './scanner-stats-routes.js'
 import keysRouter from './scanner-keys-routes.js'
@@ -360,6 +361,7 @@ router.post('/run', async (req: Request, res: Response) => {
     return
   }
   const result = await runScan(instanceId, dryRun, { trigger: 'manual', scope, filter })
+  if (dryRun) rememberDryRun(instanceId, result.preview)
   res.json(result)
 })
 
@@ -415,6 +417,7 @@ router.post('/preview', async (req: Request, res: Response) => {
 
   try {
     const result = await runScan(instanceId, true, { configOverride: restrictedPreviewConfig, scope, filter })
+    rememberDryRun(instanceId, result.preview)
     res.json(result)
   } finally {
     lastPreviewAt.set(instanceId, Date.now())
@@ -460,6 +463,7 @@ router.post('/run-handles', async (req: Request, res: Response) => {
   }
   try {
     const result = await runScanByHandles(instanceId, handles, true, { configOverride })
+    rememberDryRun(instanceId, result.preview)
     res.json(result)
   } finally {
     lastPreviewAt.set(instanceId, Date.now())
@@ -487,6 +491,7 @@ router.post('/run-account/:accountId', async (req: Request, res: Response) => {
   }
   try {
     const result = await runScanForAccountId(instanceId, accountId)
+    rememberDryRun(instanceId, result.preview)
     res.json(result)
   } finally {
     lastPreviewAt.set(instanceId, Date.now())

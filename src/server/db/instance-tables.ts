@@ -5,7 +5,7 @@
 export const INSTANCE_FEATURE_TABLES = [
   'onboarding_post_sends', 'onboarding_posts', 'onboarding_signup_queue', 'onboarding_config',
   'scanner_actions', 'scanner_action_monthly_totals', 'account_scan_results', 'scanner_run_stats', 'scanner_daily_stats',
-  'notification_channels',
+  'notification_channels', 'account_warning_presets',
 ] as const
 
 // Everything above, plus the tables instance deletion removes at its own

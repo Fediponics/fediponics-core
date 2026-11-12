@@ -4,6 +4,7 @@ import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import ReviewLogTab from './ReviewLogTab.tsx'
+import { invalidateWarningPresets } from '../lib/warningPresets.ts'
 import type { AccountScanResult } from './scanner/types.ts'
 
 class MockEventSource {
@@ -132,7 +133,6 @@ describe('ReviewLogTab — listing results', () => {
 
 describe('ReviewLogTab — actions', () => {
   it('suspends an account, removes it from the list, and navigates', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const fetchMock = defaultFetch({
       'GET /api/scanner/scan-results': () => jsonResponse([scanResult()]),
       'POST /api/admin/accounts/111/action': () => jsonResponse({}),
@@ -144,16 +144,16 @@ describe('ReviewLogTab — actions', () => {
     await userEvent.click(screen.getByText('@alice'))
 
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url]) => url === '/api/admin/accounts/111/action')
       expect(call).toBeDefined()
-      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ type: 'suspend', username: 'alice' })
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ type: 'suspend', username: 'alice', send_email_notification: true })
     })
     await waitFor(() => expect(screen.queryByText('@alice')).not.toBeInTheDocument())
   })
 
   it('reloads the list when removing a row fails on the server', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const pending = scanResult({ account_status: { suspended: false, silenced: false, disabled: false, approved: false, confirmed: true } })
     const fetchMock = defaultFetch({
       'GET /api/scanner/scan-results': () => jsonResponse([pending]),
@@ -166,13 +166,13 @@ describe('ReviewLogTab — actions', () => {
     await userEvent.click(screen.getByText('@alice'))
 
     await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Reject signup' }))
     await waitFor(() =>
       expect(fetchMock.mock.calls.filter(([url, init]) => url === '/api/scanner/scan-results' && !init?.method).length).toBe(2))
     expect(await screen.findByText('@alice')).toBeInTheDocument()
   })
 
-  it('does not act when the confirmation is declined', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
+  it('does not act when the confirmation is cancelled', async () => {
     const fetchMock = defaultFetch({ 'GET /api/scanner/scan-results': () => jsonResponse([scanResult()]) })
     vi.stubGlobal('fetch', fetchMock)
     renderTab()
@@ -180,8 +180,24 @@ describe('ReviewLogTab — actions', () => {
     await userEvent.click(screen.getByText('@alice'))
 
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/admin/accounts/111/action')).toBe(false)
     expect(screen.getByText('@alice')).toBeInTheDocument()
+  })
+
+  it("fills a preset's {display_name} from the live account data", async () => {
+    invalidateWarningPresets()
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/scanner/scan-results': () => jsonResponse([scanResult()]),
+      'GET /api/admin/accounts?local=true&order=new&limit=80': () => jsonResponse({ data: [{ id: '111', account: { display_name: 'Alice A.' } }] }),
+      'GET /api/warning-presets': () => jsonResponse({ presets: [{ id: 1, title: 'Hi', text: 'Hi {display_name}' }] }),
+    }))
+    renderTab()
+    await userEvent.click(await screen.findByText('@alice'))
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Warning preset' }), 'Hi')
+    expect(screen.getByRole('textbox', { name: /Custom warning/ })).toHaveValue('Hi Alice A.')
   })
 })
 

@@ -5,6 +5,7 @@ import { formatDate } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
 import { CursorPager } from './CursorPager.tsx'
 import { useCursorPages } from '../lib/useCursorPages.ts'
+import { useAccountActionConfirm } from './useAccountActionConfirm.tsx'
 
 function InviteText({ text }: { text: string }) {
   const URL_RE = /https?:\/\/[^\s]+/g
@@ -124,33 +125,6 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       .catch(() => {})
   }, [])
 
-  const performAction = async (accountId: string, type: string, username?: string) => {
-    if (!confirm(`Perform action "${type}" on this account?`)) return
-    setActionLoading(accountId)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username } })
-      await fetchAccounts(pages.current)
-    } catch (err) {
-      alertApiError(err, 'Action failed')
-    } finally {
-      setActionLoading(null)
-    }
-  }
-
-  const reverseAction = async (accountId: string, action: 'unsuspend' | 'unsilence', username: string) => {
-    const label = action === 'unsuspend' ? 'Unsuspend' : 'Unsilence'
-    if (!confirm(`${label} this account?`)) return
-    setActionLoading(accountId)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username } })
-      await fetchAccounts(pages.current)
-    } catch (err) {
-      alertApiError(err, `${label} failed`)
-    } finally {
-      setActionLoading(null)
-    }
-  }
-
   const approve = async (accountId: string, username: string) => {
     setActionLoading(accountId)
     try {
@@ -163,18 +137,11 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
     }
   }
 
-  const reject = async (accountId: string, username: string) => {
-    if (!confirm(`Reject signup for @${username}? This will delete the pending account.`)) return
-    setActionLoading(accountId)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username } })
-      await fetchAccounts(pages.current)
-    } catch (err) {
-      alertApiError(err, 'Reject failed')
-    } finally {
-      setActionLoading(null)
-    }
-  }
+  const { ask, modal } = useAccountActionConfirm({
+    instanceHost: new URL(instanceUrl).hostname,
+    onBusy: setActionLoading,
+    onDone: () => fetchAccounts(pages.current),
+  })
 
   const blockEmailDomain = async (email: string) => {
     const domain = email.split('@')[1]
@@ -406,7 +373,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
                       Approve
                     </button>
                     <button
-                      onClick={() => reject(acc.id, acc.username)}
+                      onClick={() => ask({ action: 'reject', accountId: acc.id, username: acc.username, displayName: acc.account.display_name, domain: acc.domain })}
                       disabled={actionLoading === acc.id}
                       className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50 cursor-pointer"
                     >
@@ -416,14 +383,14 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
                 )}
                 {acc.silenced
                   ? <button
-                      onClick={() => reverseAction(acc.id, 'unsilence', acc.username)}
+                      onClick={() => ask({ action: 'unsilence', accountId: acc.id, username: acc.username, displayName: acc.account.display_name, domain: acc.domain })}
                       disabled={actionLoading === acc.id}
                       className="px-2.5 py-1 bg-orange-500 text-white text-xs font-medium rounded-lg hover:bg-orange-600 disabled:opacity-50 cursor-pointer"
                     >
                       Unsilence
                     </button>
                   : !acc.approved ? null : <button
-                      onClick={() => performAction(acc.id, 'silence', acc.username)}
+                      onClick={() => ask({ action: 'silence', accountId: acc.id, username: acc.username, displayName: acc.account.display_name, domain: acc.domain })}
                       disabled={actionLoading === acc.id}
                       className="px-2.5 py-1 bg-orange-50 text-orange-700 text-xs rounded-lg hover:bg-orange-100 disabled:opacity-50 cursor-pointer"
                     >
@@ -433,7 +400,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
                 {acc.disabled
                   ? <span className="px-2.5 py-1 bg-gray-500 text-white text-xs font-medium rounded-lg" title="Can only be unfrozen on the Mastodon account page">Disabled/Frozen</span>
                   : !acc.approved ? null : <button
-                      onClick={() => performAction(acc.id, 'disable', acc.username)}
+                      onClick={() => ask({ action: 'disable', accountId: acc.id, username: acc.username, displayName: acc.account.display_name, domain: acc.domain })}
                       disabled={actionLoading === acc.id}
                       className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50 cursor-pointer"
                     >
@@ -442,14 +409,14 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
                 }
                 {acc.suspended
                   ? <button
-                      onClick={() => reverseAction(acc.id, 'unsuspend', acc.username)}
+                      onClick={() => ask({ action: 'unsuspend', accountId: acc.id, username: acc.username, displayName: acc.account.display_name, domain: acc.domain })}
                       disabled={actionLoading === acc.id}
                       className="px-2.5 py-1 bg-red-600 text-white text-xs font-medium rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                     >
                       Unsuspend
                     </button>
                   : !acc.approved ? null : <button
-                      onClick={() => performAction(acc.id, 'suspend', acc.username)}
+                      onClick={() => ask({ action: 'suspend', accountId: acc.id, username: acc.username, displayName: acc.account.display_name, domain: acc.domain })}
                       disabled={actionLoading === acc.id}
                       className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50 cursor-pointer"
                     >
@@ -463,6 +430,7 @@ export default function AccountsTab({ instanceUrl }: { instanceUrl: string }) {
       )}
 
       {pager('mt-4')}
+      {modal}
     </div>
   )
 }

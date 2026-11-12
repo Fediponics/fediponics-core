@@ -10,6 +10,7 @@ import appUsersRouter from './api/app-users.js'
 import { createAppAdminRouter } from './api/app-admin.js'
 import scannerRouter from './scanner-routes.js'
 import notificationRouter from './notification-routes.js'
+import warningPresetRouter from './warning-preset-routes.js'
 import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
@@ -432,6 +433,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
 
   app.use('/api/scanner', scannerRouter)
   app.use('/api/notifications', notificationRouter)
+  app.use('/api/warning-presets', warningPresetRouter)
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
   app.use('/api', mastodonProxyRouter)

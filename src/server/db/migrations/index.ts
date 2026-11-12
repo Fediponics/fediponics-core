@@ -24,6 +24,7 @@ import { migration as migration022 } from './022-hash-domain-rdap-cache-keys.js'
 import { migration as migration023 } from './023-scanner-signal-baseline.js'
 import { migration as migration024 } from './024-delete-phantom-admin-reversals.js'
 import { migration as migration025 } from './025-monthly-totals-points.js'
+import { migration as migration026 } from './026-account-warning-presets.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -51,4 +52,5 @@ export const migrations: IMigration[] = [
   migration023,
   migration024,
   migration025,
+  migration026,
 ]

@@ -5,7 +5,7 @@ import { refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
-import ConfirmActionModal from './ConfirmActionModal.tsx'
+import ConfirmActionModal, { warningParams, type WarningInput } from './ConfirmActionModal.tsx'
 import type { AdminReport, AccountDetail, Status, ImageSettings } from './reportDetail/types.ts'
 import AccountInfoSection from './reportDetail/AccountInfoSection.tsx'
 import ActionRow from './reportDetail/ActionRow.tsx'
@@ -30,8 +30,6 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
       return 10
     }
   })
-  const [warningText, setWarningText] = useState('')
-  const [showWarningForm, setShowWarningForm] = useState(false)
   const [pendingAction, setPendingAction] = useState<'sensitive' | 'delete' | 'silence' | 'suspend' | 'warning' | null>(null)
   const [editingCategory, setEditingCategory] = useState(false)
   const [categoryLoading, setCategoryLoading] = useState(false)
@@ -128,15 +126,19 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
     }
   }
 
-  const performAction = async (type: 'none' | 'sensitive' | 'silence' | 'suspend', extra?: Record<string, unknown>) => {
-    if (!report) return
+  // Resolves true once Mastodon has applied the action, even if the follow-up
+  // resolve or reload fails, so the caller knows not to offer a retry.
+  const performAction = async (type: 'none' | 'sensitive' | 'silence' | 'suspend', extra?: Record<string, unknown>): Promise<boolean> => {
+    if (!report) return false
     setActionLoading(true)
     setActionError('')
+    let applied = false
     try {
       await apiSend(`/api/admin/accounts/${report.target_account.id}/action`, {
         method: 'POST',
         json: { type, username: report.target_account.username, report_id: reportId, ...extra },
       })
+      applied = true
       if (!report.action_taken) await apiSend(`/api/admin/reports/${reportId}/resolve`, { method: 'POST' })
       await fetchReport()
     } catch (err) {
@@ -145,6 +147,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
       setActionLoading(false)
       refreshTabBadges()
     }
+    return applied
   }
 
   const deleteReportedPosts = async () => {
@@ -178,25 +181,23 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
     }
   }
 
-  const sendWarning = () => {
-    if (!warningText.trim()) {
-      setActionError('Please enter a warning message.')
-      return
-    }
-    setPendingAction('warning')
-  }
-
-  const handleConfirm = async () => {
+  // A failed action keeps the modal open, with the error and the warning text.
+  // Deleting always closes it: some posts may be gone, so a retry isn't clean.
+  const handleConfirm = async (warning: WarningInput) => {
+    let close = true
     if (pendingAction === 'delete') {
       await deleteReportedPosts()
     } else if (pendingAction === 'warning') {
-      await performAction('none', { text: warningText, send_email_notification: true })
-      setWarningText('')
-      setShowWarningForm(false)
+      close = await performAction('none', warningParams(warning))
     } else if (pendingAction) {
-      await performAction(pendingAction)
+      close = await performAction(pendingAction, warningParams(warning))
     }
-    setPendingAction(null)
+    if (close) setPendingAction(null)
+  }
+
+  const openAction = (action: NonNullable<typeof pendingAction>) => {
+    setActionError('')
+    setPendingAction(action)
   }
 
   const updateCategory = async (newCategory: string) => {
@@ -568,7 +569,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
                 description="The media in the reported posts will be marked as sensitive and a strike will be recorded to help you escalate on future infractions by the same account."
                 variant="caution"
                 disabled={actionLoading}
-                onClick={() => setPendingAction('sensitive')}
+                onClick={() => openAction('sensitive')}
               />
             )}
 
@@ -577,7 +578,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
               description="The reported posts will be deleted and a strike will be recorded to help you escalate on future infractions by the same account."
               variant="destructive"
               disabled={actionLoading || !(report.status_ids?.length || report.statuses?.length)}
-              onClick={() => setPendingAction('delete')}
+              onClick={() => openAction('delete')}
             />
 
             <ActionRow
@@ -585,7 +586,7 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
               description="The account will be visible only to those who already follow it or manually look it up, severely limiting its reach. Can always be reverted. Closes all reports against this account."
               variant="destructive"
               disabled={actionLoading}
-              onClick={() => setPendingAction('silence')}
+              onClick={() => openAction('silence')}
               alreadyAppliedMessage={targetAccount?.silenced ? 'Account is already limited' : undefined}
             />
 
@@ -594,44 +595,17 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
               description="The account and all its contents will be inaccessible and eventually deleted, and interacting with it will be impossible. Reversible within 30 days. Closes all reports against this account."
               variant="destructive-solid"
               disabled={actionLoading}
-              onClick={() => setPendingAction('suspend')}
+              onClick={() => openAction('suspend')}
               alreadyAppliedMessage={targetAccount?.suspended ? 'Account is already suspended' : undefined}
             />
 
-            {!showWarningForm ? (
-              <ActionRow
-                label="Send Warning…"
-                description="Send a custom message to the account and close the report."
-                variant="info"
-                disabled={actionLoading}
-                onClick={() => setShowWarningForm(true)}
-              />
-            ) : (
-              <div className="w-full space-y-2">
-                <textarea
-                  value={warningText}
-                  onChange={(e) => setWarningText(e.target.value)}
-                  placeholder="Warning message to send to the user..."
-                  rows={3}
-                  className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 resize-y"
-                />
-                <div className="flex gap-2">
-                  <button
-                    onClick={sendWarning}
-                    disabled={actionLoading || !warningText.trim()}
-                    className="px-3 py-1.5 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 font-medium"
-                  >
-                    Send Warning
-                  </button>
-                  <button
-                    onClick={() => { setShowWarningForm(false); setWarningText('') }}
-                    className="px-3 py-1.5 text-sm rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 font-medium"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
+            <ActionRow
+              label="Send Warning…"
+              description="Send a custom message to the account and close the report."
+              variant="info"
+              disabled={actionLoading}
+              onClick={() => openAction('warning')}
+            />
           </div>
         </div>
 
@@ -642,9 +616,14 @@ export default function ReportDetailTab({ reportId, instanceUrl }: { reportId: s
             reportId={reportId}
             isLocal={!report.target_account.domain}
             isSpam={report.category === 'spam'}
+            instanceHost={hostname}
+            displayName={targetAccount.account.display_name}
+            rules={report.rules?.map(r => r.text)}
+            reportCategory={report.category}
             loading={actionLoading}
+            error={actionError}
             onConfirm={handleConfirm}
-            onCancel={() => setPendingAction(null)}
+            onCancel={() => { if (!actionLoading) setPendingAction(null) }}
           />
         )}
       </div>

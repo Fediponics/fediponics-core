@@ -30,6 +30,7 @@ const INSTANCE_TABS: DashboardTabDef[] = [
   { id: 'onboarding', label: 'Onboarding', icon: '👋' },
   { id: 'onboarding_activity', label: 'Activity', icon: '📬', parentId: 'onboarding' },
   { id: 'accounts', label: 'Accounts', icon: '👤' },
+  { id: 'warning_presets', label: 'Warning Presets', icon: '📝', parentId: 'accounts' },
   { id: 'federation', label: 'Federation', icon: '🔗' },
   { id: 'email_domain_blocks', label: 'Email Blocks', icon: '✉️' },
   { id: 'ip_blocks', label: 'IP Blocks', icon: '🛡️' },

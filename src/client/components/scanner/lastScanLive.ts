@@ -11,6 +11,7 @@ export interface LiveAdminAccount {
   disabled?: boolean
   approved?: boolean
   confirmed?: boolean
+  account?: { display_name?: string }
 }
 
 const LIVE_FETCH_TIMEOUT_MS = 8000

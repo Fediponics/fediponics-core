@@ -6,11 +6,9 @@ import { IpReputationPanel, EmailReputationPanel } from './VendorReputationPanel
 import { apiSend, alertApiError } from '../../lib/api.ts'
 import { CopyResultsButton } from '../CopyResultsButton.tsx'
 import { formatScanResultMarkdown } from '../../lib/scanResultMarkdown.ts'
+import { useAccountActionConfirm, type AccountAction } from '../useAccountActionConfirm.tsx'
 
-type ManualAction = 'silence' | 'disable' | 'suspend'
-type ReverseAction = 'unsuspend' | 'unsilence'
-
-function nextStatus(status: AccountStatus, action: ManualAction | ReverseAction | 'approve'): AccountStatus {
+function nextStatus(status: AccountStatus, action: Exclude<AccountAction, 'reject'> | 'approve'): AccountStatus {
   switch (action) {
     case 'silence': return { ...status, silenced: true }
     case 'unsilence': return { ...status, silenced: false }
@@ -28,47 +26,22 @@ function nextStatus(status: AccountStatus, action: ManualAction | ReverseAction 
 function TakeActionPanel({
   entry,
   status,
+  instanceHost,
   onStatusChange,
   onRejected,
 }: {
   entry: ScanEntry
   status: AccountStatus
+  instanceHost: string
   onStatusChange: (accountId: string, status: AccountStatus) => void
   onRejected: (accountId: string) => void
 }) {
   const [busy, setBusy] = useState(false)
 
-  const performAction = async (type: ManualAction) => {
-    if (!confirm(`Perform action "${type}" on @${entry.username ?? entry.account_id}?`)) return
-    setBusy(true)
-    try {
-      await apiSend(`/api/admin/accounts/${entry.account_id}/action`, { method: 'POST', json: { type, username: entry.username } })
-      onStatusChange(entry.account_id, nextStatus(status, type))
-    } catch (err) {
-      alertApiError(err, 'Action failed')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const reverseAction = async (action: ReverseAction) => {
-    const label = action === 'unsuspend' ? 'Unsuspend' : 'Unsilence'
-    if (!confirm(`${label} @${entry.username ?? entry.account_id}?`)) return
-    setBusy(true)
-    try {
-      await apiSend(`/api/admin/accounts/${entry.account_id}/${action}`, { method: 'POST', json: { username: entry.username } })
-      onStatusChange(entry.account_id, nextStatus(status, action))
-    } catch (err) {
-      alertApiError(err, `${label} failed`)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const approve = async () => {
     setBusy(true)
     try {
-      await apiSend(`/api/admin/accounts/${entry.account_id}/approve`, { method: 'POST', json: { username: entry.username } })
+      await apiSend(`/api/admin/accounts/${entry.account_id}/approve`, { method: 'POST', json: { username: entry.username, from_dry_run: true } })
       onStatusChange(entry.account_id, nextStatus(status, 'approve'))
     } catch (err) {
       alertApiError(err, 'Approve failed')
@@ -77,18 +50,18 @@ function TakeActionPanel({
     }
   }
 
-  const reject = async () => {
-    if (!confirm(`Reject signup for @${entry.username ?? entry.account_id}? This will delete the pending account.`)) return
-    setBusy(true)
-    try {
-      await apiSend(`/api/admin/accounts/${entry.account_id}/reject`, { method: 'POST', json: { username: entry.username } })
-      onRejected(entry.account_id)
-    } catch (err) {
-      alertApiError(err, 'Reject failed')
-    } finally {
-      setBusy(false)
-    }
-  }
+  const { ask, modal } = useAccountActionConfirm({
+    instanceHost,
+    // So the action log keeps the reasons shown here.
+    fromDryRun: true,
+    onBusy: (id) => setBusy(id !== null),
+    onDone: ({ action }) => action === 'reject'
+      ? onRejected(entry.account_id)
+      : onStatusChange(entry.account_id, nextStatus(status, action)),
+  })
+  const askAction = (action: AccountAction) => ask({
+    action, accountId: entry.account_id, username: entry.username, displayName: entry.display_name, domain: entry.domain,
+  })
 
   return (
     <div className="border-t border-gray-100 px-4 py-3 bg-gray-50">
@@ -101,24 +74,25 @@ function TakeActionPanel({
             <button onClick={approve} disabled={busy} className="px-2.5 py-1 bg-green-50 text-green-700 text-xs rounded-lg hover:bg-green-100 disabled:opacity-50">
               Approve
             </button>
-            <button onClick={reject} disabled={busy} className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50">
+            <button onClick={() => askAction('reject')} disabled={busy} className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50">
               Reject
             </button>
           </>
         )}
         {status.silenced
-          ? <button onClick={() => reverseAction('unsilence')} disabled={busy} className="px-2.5 py-1 bg-orange-500 text-white text-xs font-medium rounded-lg hover:bg-orange-600 disabled:opacity-50">Unsilence</button>
-          : <button onClick={() => performAction('silence')} disabled={busy} className="px-2.5 py-1 bg-orange-50 text-orange-700 text-xs rounded-lg hover:bg-orange-100 disabled:opacity-50">Silence</button>
+          ? <button onClick={() => askAction('unsilence')} disabled={busy} className="px-2.5 py-1 bg-orange-500 text-white text-xs font-medium rounded-lg hover:bg-orange-600 disabled:opacity-50">Unsilence</button>
+          : <button onClick={() => askAction('silence')} disabled={busy} className="px-2.5 py-1 bg-orange-50 text-orange-700 text-xs rounded-lg hover:bg-orange-100 disabled:opacity-50">Silence</button>
         }
         {status.disabled
           ? <span className="px-2.5 py-1 bg-gray-500 text-white text-xs font-medium rounded-lg" title="Can only be unfrozen on the Mastodon account page">Frozen</span>
-          : <button onClick={() => performAction('disable')} disabled={busy} className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50">Freeze</button>
+          : <button onClick={() => askAction('disable')} disabled={busy} className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50">Freeze</button>
         }
         {status.suspended
-          ? <button onClick={() => reverseAction('unsuspend')} disabled={busy} className="px-2.5 py-1 bg-red-600 text-white text-xs font-medium rounded-lg hover:bg-red-700 disabled:opacity-50">Unsuspend</button>
-          : <button onClick={() => performAction('suspend')} disabled={busy} className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50">Suspend</button>
+          ? <button onClick={() => askAction('unsuspend')} disabled={busy} className="px-2.5 py-1 bg-red-600 text-white text-xs font-medium rounded-lg hover:bg-red-700 disabled:opacity-50">Unsuspend</button>
+          : <button onClick={() => askAction('suspend')} disabled={busy} className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50">Suspend</button>
         }
       </div>
+      {modal}
     </div>
   )
 }
@@ -307,6 +281,7 @@ export function ScanResultPanel({
                       <TakeActionPanel
                         entry={entry}
                         status={status}
+                        instanceHost={new URL(instanceUrl).hostname}
                         onStatusChange={(id, s) => {
                           setStatusOverrides((prev) => new Map(prev).set(id, s))
                           onActionTaken?.(id)

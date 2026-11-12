@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import type { AuthStatus } from '../auth-types.ts'
 import InstanceChrome from './InstanceChrome.tsx'
 import AccountsTab from './AccountsTab.tsx'
+import WarningPresetsTab from './WarningPresetsTab.tsx'
 import ReportsTab from './ReportsTab.tsx'
 import FederationTab from './FederationTab.tsx'
 import EmailDomainBlocksTab from './EmailDomainBlocksTab.tsx'
@@ -36,7 +37,7 @@ function GatedTab({ locked, feature, children }: { locked: boolean; feature: Ups
 }
 
 const CORE_RENDERED_IDS = new Set([
-  'overview', 'bot_scanner', 'onboarding', 'onboarding_activity', 'review_log', 'scanner_actions', 'scanner_stats', 'accounts', 'federation',
+  'overview', 'bot_scanner', 'onboarding', 'onboarding_activity', 'review_log', 'scanner_actions', 'scanner_stats', 'accounts', 'warning_presets', 'federation',
   'email_domain_blocks', 'ip_blocks', 'reports', 'settings',
   'app_settings', 'app_users', 'app_stats', 'cache',
 ])
@@ -87,6 +88,7 @@ export default function DashboardContent({
             {reportDetailId ? <ReportDetailTab reportId={reportDetailId} instanceUrl={auth.instance_url ?? ''} /> : <ReportsTab instanceUrl={auth.instance_url ?? ''} />}
           </GatedTab>
         )}
+        {isCurrentAuthedHost && activeTab === 'warning_presets' && <WarningPresetsTab instanceUrl={auth.instance_url ?? ''} />}
         {isCurrentAuthedHost && activeTab === 'federation' && <FederationTab />}
         {isCurrentAuthedHost && activeTab === 'email_domain_blocks' && <EmailDomainBlocksTab />}
         {isCurrentAuthedHost && activeTab === 'ip_blocks' && <IpBlocksTab />}

@@ -11,6 +11,7 @@ vi.mock('../ssrf.js', () => ({ instanceFetch: mockInstanceFetch }))
 let app: Express
 let cookie: string
 let tokenId: string
+let instanceId: string
 let rateLimitStore: Map<string, { limit: number; remaining: number; reset: string }>
 let rawDb: typeof import('../db/index.js')['default']
 
@@ -24,6 +25,7 @@ beforeAll(async () => {
   const session = await seedSession()
   cookie = session.cookie
   tokenId = session.tokenId
+  instanceId = session.instanceId
 })
 
 beforeEach(() => {
@@ -381,6 +383,56 @@ describe('POST /api/admin/accounts/:id/action — scanner action recording', () 
       .send({ type: 'suspend' })
     const row = rawDb.prepare('SELECT username FROM scanner_actions WHERE account_id = ?').get('79') as { username: string }
     expect(row.username).toBe('from-response')
+  })
+})
+
+describe('actions taken from dry-run results', () => {
+  async function remember(accountId: string) {
+    const { rememberDryRun } = await import('../dry-run-scores.js')
+    rememberDryRun(instanceId, [{
+      account_id: accountId, score: 42, raw_score: 40, reasons: ['Bio added within 1 min (+10)'], ip_country_code: 'NL',
+      dns: null, ip_reputation: null, email_reputation: null,
+    } as unknown as import('../scanner-types.js').DryRunEntry])
+  }
+  const logged = (accountId: string) => rawDb.prepare(
+    'SELECT score, raw_score, scan_reasons, scan_ip_country FROM scanner_actions WHERE account_id = ? ORDER BY id DESC LIMIT 1'
+  ).get(accountId) as { score: number | null; raw_score: number | null; scan_reasons: string | null; scan_ip_country: string | null }
+
+  it("logs the server's copy of the dry run's reasons, and doesn't forward the flag", async () => {
+    await remember('dr1')
+    mockSuccessResponse({ id: 'dr1', username: 'bob' })
+    await request(app).post('/api/admin/accounts/dr1/action')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ type: 'silence', from_dry_run: true })
+    expect(logged('dr1')).toEqual({ score: 42, raw_score: 40, scan_reasons: '["Bio added within 1 min (+10)"]', scan_ip_country: 'NL' })
+    const post = mockInstanceFetch.mock.calls.find(([, init]) => init?.method === 'POST')!
+    expect(JSON.parse(post[1].body)).toEqual({ type: 'silence' })
+  })
+
+  it('logs them for reject too', async () => {
+    await remember('dr2')
+    mockSuccessResponse({ id: 'dr2', username: 'bob' })
+    await request(app).post('/api/admin/accounts/dr2/reject')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ from_dry_run: true })
+    expect(logged('dr2').scan_reasons).toBe('["Bio added within 1 min (+10)"]')
+  })
+
+  it('logs no reasons without the flag', async () => {
+    await remember('dr3')
+    mockSuccessResponse({ id: 'dr3', username: 'bob' })
+    await request(app).post('/api/admin/accounts/dr3/action')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ type: 'silence' })
+    expect(logged('dr3')).toEqual({ score: null, raw_score: null, scan_reasons: null, scan_ip_country: null })
+  })
+
+  it('logs no reasons when no dry run scored the account', async () => {
+    mockSuccessResponse({ id: 'dr4', username: 'bob' })
+    await request(app).post('/api/admin/accounts/dr4/action')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ type: 'silence', from_dry_run: true })
+    expect(logged('dr4').scan_reasons).toBeNull()
   })
 })
 
