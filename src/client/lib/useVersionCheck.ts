@@ -18,6 +18,22 @@ async function currentWaiting(): Promise<ServiceWorker | null> {
   return registration?.waiting ?? null
 }
 
+// The refresh that follows a deploy is also what makes the browser fetch the
+// new sw.js, so that worker finishes installing after this page has already
+// loaded the new build. Its precache list names the build's entry script; if
+// that's the one this page runs, the page is already up to date.
+async function precachesThisPage(worker: ServiceWorker): Promise<boolean> {
+  const entry = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
+  if (!entry) return false
+  const path = new URL(entry.src).pathname.replace(/^\//, '')
+  try {
+    const res = await fetch(worker.scriptURL, { cache: 'no-store' })
+    return res.ok && (await res.text()).includes(`"${path}"`)
+  } catch {
+    return false
+  }
+}
+
 const UPDATE_POLL_MS = 30 * 60 * 1000
 const MIN_VISIBLE_CHECK_GAP_MS = 5 * 60 * 1000
 const HIDDEN_RELOAD_DELAY_MS = 5 * 60 * 1000
@@ -65,13 +81,17 @@ export function useVersionCheck(): { updateAvailable: boolean; applyUpdate: () =
       if (registration) pollForUpdates(registration)
     },
     onNeedRefresh() {
-      void Promise.all([waitingAtLoad, currentWaiting()]).then(([atLoad, waiting]) => {
+      void Promise.all([waitingAtLoad, currentWaiting()]).then(async ([atLoad, waiting]) => {
         // Navigations go to the network (see vite.config.ts), so a page that
-        // loaded with this worker already waiting is already running the new
-        // build - there's nothing to prompt for. Just let the worker take
-        // over, or the prompt would come back on every refresh until clicked.
-        if (atLoad && waiting === atLoad) atLoad.postMessage({ type: 'SKIP_WAITING' })
-        else setUpdateAvailable(true)
+        // loaded with this worker already waiting, or whose build it
+        // precaches, is already running the new build - there's nothing to
+        // prompt for. Just let the worker take over, or the prompt would come
+        // back on every refresh until clicked.
+        if (waiting && (waiting === atLoad || await precachesThisPage(waiting))) {
+          waiting.postMessage({ type: 'SKIP_WAITING' })
+        } else {
+          setUpdateAvailable(true)
+        }
       })
     },
     // Fires when a new worker takes control. Without this the plugin reloads
