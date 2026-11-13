@@ -256,6 +256,15 @@ describe('signOutToken / downgradeToken clear onboarding_config too', () => {
   })
 })
 
+describe('storedTokenSql', () => {
+  it('builds the check for the known aliases and refuses anything else', async () => {
+    const db = await getDb()
+    expect(db.storedTokenSql()).toBe("tokens.access_token != ''")
+    expect(db.storedTokenSql('t')).toBe("t.access_token != ''")
+    expect(() => db.storedTokenSql("t; DROP TABLE tokens; --" as 't')).toThrow('Unexpected tokens alias')
+  })
+})
+
 describe('isTokenInUseByAnyFeature', () => {
   let db: Awaited<ReturnType<typeof getDb>>
   let instanceId: string

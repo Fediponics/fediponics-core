@@ -35,8 +35,17 @@ function* usableTokenRows(instanceId: string, preferredId: string | null, column
 // encrypted, so queries can skip erased rows without decrypting anything.
 export const ERASED_CREDENTIAL = ''
 
+// The only aliases that may be interpolated into SQL; never user input.
+const TOKEN_ALIASES = ['tokens', 't'] as const
+export type TokenAlias = typeof TOKEN_ALIASES[number]
+
+export function assertTokenAlias(alias: TokenAlias): TokenAlias {
+  if (!TOKEN_ALIASES.includes(alias)) throw new Error(`Unexpected tokens alias: ${alias}`)
+  return alias
+}
+
 // SQL: the row still holds a token (it isn't signed out or erased).
-export const storedTokenSql = (alias = 'tokens') => `${alias}.access_token != '${ERASED_CREDENTIAL}'`
+export const storedTokenSql = (alias: TokenAlias = 'tokens') => `${assertTokenAlias(alias)}.access_token != '${ERASED_CREDENTIAL}'`
 
 // Tokens on an instance that can still be revoked; signed-out rows don't count.
 export function countStoredTokensForInstance(instanceId: string): number {
