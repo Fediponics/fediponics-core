@@ -132,7 +132,7 @@ describe('onboarding config', () => {
         'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(globalThis.crypto.randomUUID(), instanceId, 'tok-second', 'Bearer', 'read', 'bob', 2000)
       await db.setOnboardingPreferredToken(instanceId, id1)
-      db.deleteToken(id1)
+      db.signOutToken(id1)
 
       expect((await db.getOnboardingToken(instanceId))!.username).toBe('bob')
     })

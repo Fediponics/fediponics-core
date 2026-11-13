@@ -215,6 +215,18 @@ describe('Delete instance when the host decides who acts for the customer (actsF
     expect(instanceFetchSpy).not.toHaveBeenCalled()
   })
 
+  it('lets someone delete a linked instance they signed out of, from its last staff check', async () => {
+    const current = await env.seedSession()
+    const linked = await env.seedSession({ instanceUrl: 'https://signed-out.social', appUserId: current.appUserId })
+    env.db.prepare('UPDATE tokens SET staff_verified_at = 1000 WHERE id = ?').run(linked.tokenId)
+    const { signOutToken } = await import('./db/index.js')
+    signOutToken(linked.tokenId)
+    mayAct.add(current.appUserId)
+    expect((await del(env, current.cookie, `/auth/credentials/instance/${linked.tokenId}`)).status).toBe(200)
+    expect(instanceExists(env, linked.instanceId)).toBe(false)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  })
+
   it('still refuses with a 403 when the host fails to act on a lost role', async () => {
     mastodonRole('65536')
     lost.mockRejectedValue(new Error('database is locked'))

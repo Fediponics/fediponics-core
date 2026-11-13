@@ -418,19 +418,22 @@ describe('DELETE /api/app/tokens/:tokenId', () => {
       .delete(`/api/app/tokens/${other.tokenId}`)
       .set('Cookie', session.cookie).set('x-requested-with', 'test')
     expect(res.status).toBe(200)
-    expect(env.rawDb.prepare('SELECT 1 FROM tokens WHERE id = ?').get(other.tokenId)).toBeUndefined()
+    expect(env.rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(other.tokenId)).toBe(env.db.ERASED_CREDENTIAL)
   })
 
-  it('clears the token and its sessions on success', async () => {
+  it('erases the token and its sessions but keeps the row, so re-auth is the same app user', async () => {
     const session = await seedAdminSession(env)
     const other = await env.seedSession({ instanceUrl: 'https://clearme.social' })
     env.rawDb.prepare('UPDATE tokens SET instance_id = ? WHERE id = ?').run(session.instanceId, other.tokenId)
+    env.db.setScannerPreferredToken(session.instanceId, other.tokenId)
     const res = await request(env.app)
       .delete(`/api/app/tokens/${other.tokenId}`)
       .set('Cookie', session.cookie).set('x-requested-with', 'test')
     expect(res.status).toBe(200)
-    const token = env.rawDb.prepare('SELECT 1 FROM tokens WHERE id = ?').get(other.tokenId)
-    expect(token).toBeUndefined()
+    expect(env.rawDb.prepare('SELECT app_user_id, access_token FROM tokens WHERE id = ?').get(other.tokenId))
+      .toEqual({ app_user_id: other.appUserId, access_token: env.db.ERASED_CREDENTIAL })
+    expect(env.rawDb.prepare('SELECT 1 FROM sessions WHERE token_id = ?').get(other.tokenId)).toBeUndefined()
+    expect(env.db.getScannerPreferredTokenId(session.instanceId)).toBeNull()
   })
 })
 

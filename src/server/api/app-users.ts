@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express'
-import db, { isFirstAppUser, hashSessionId } from '../db/index.js'
+import db, { isFirstAppUser, hashSessionId, signOutToken } from '../db/index.js'
 import { newId } from '../db/ids.js'
 import { getAppRole, requireAppAdminOrOwner } from '../auth-roles.js'
 import { getSessionIdFromRequest } from '../session-cookie.js'
@@ -138,10 +138,9 @@ router.delete('/app/tokens/:tokenId', (req: Request, res: Response) => {
     return
   }
   if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId)])) return
-  // Sessions go before the token row: they reference it by FK.
-  db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
-  const result = db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
-  if (result.changes === 0) { res.status(404).json({ error: 'Token not found' }); return }
+  if (!db.prepare('SELECT 1 FROM tokens WHERE id = ?').get(tokenId)) { res.status(404).json({ error: 'Token not found' }); return }
+  // Signed out, not deleted: the row keeps them the same app user on re-auth.
+  signOutToken(tokenId)
   res.json({ ok: true })
 })
 

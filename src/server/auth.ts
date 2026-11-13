@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
+import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
@@ -641,8 +641,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     )
 
     // Self-heal scanner state for the anointed user: (1) re-pin if the
-    // previous token row was deleted (ephemeral logout/downgrade clears
-    // preferred_token_id), (2) auto-elevate through /auth/elevate if the
+    // pin was cleared (logout/downgrade clear preferred_token_id),
+    // (2) auto-elevate through /auth/elevate if the
     // scanner needs admin:write/write:statuses and this token lacks it
     // (skipped when the callback was itself an elevation, to avoid
     // looping). Both require a non-empty handle so an empty
@@ -729,7 +729,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const sessionId = getSessionIdFromRequest(req)
     if (sessionId) {
       // Ephemeral mode: the token must not outlive the session, so it's
-      // always deleted here regardless of what else might reference it
+      // always erased here regardless of what else might reference it
       // (unlike the Store-mode branch below) — that's the whole point of
       // the setting. Not revoked at Mastodon (unlike /auth/downgrade): the
       // contract is "no stored credential here," not "no grant at Mastodon."
@@ -743,12 +743,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
         if (ephemeral) {
           // enabled is forced off in ephemeral mode, so stopScanner is
           // just cleanup, not an interruption.
-          deleteToken(session.token.id)
+          signOutToken(session.token.id)
           stopScanner(session.instance.id)
         } else if (!isTokenInUseByAnyFeature(session.instance.id, session.token.id)) {
           // Not in use means the scanner (if running) uses a different
           // token, so no stopScanner here — that would kill a live scan.
-          deleteToken(session.token.id)
+          signOutToken(session.token.id)
+        } else {
+          clearTokenProfile(session.token.id)
         }
         // Sweep sessions for every instance under the same app user — the
         // cookie is being cleared, so they'd be unreachable otherwise.
@@ -775,7 +777,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     db.transaction(() => {
       db.prepare('DELETE FROM sessions WHERE token_id = ?').run(token_id)
       db.prepare('DELETE FROM tokens WHERE id = ?').run(token_id)
-      // Clean up the role only if this was the last token for this app user
+      // Clean up the role only if this was the last token for this app user (signed-out rows count)
       if (app_user_id) {
         const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(app_user_id) as { cnt: number }).cnt
         if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(app_user_id)
@@ -871,9 +873,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!multiTenant) return 'forbidden'
     if (hooks.actsForCustomer) {
       if (!hooks.actsForCustomer(token.instance_id, appUserId)) return 'needs_authority'
-      // When Mastodon can't be asked, the role recorded at the last successful check decides, as above.
-      const storedRole = db.prepare('SELECT role FROM tokens WHERE id = ?').get(token.id) as { role: string | null } | undefined
-      const storedAnswer = storedRole?.role ? 'allowed' : 'forbidden'
+      // When Mastodon can't be asked, the last successful check decides, as above. Sign-out clears
+      // the role but keeps staff_verified_at, which is only ever set for staff.
+      const stored = db.prepare('SELECT role, staff_verified_at FROM tokens WHERE id = ?').get(token.id) as
+        { role: string | null; staff_verified_at: number | null } | undefined
+      const storedAnswer = stored?.role || stored?.staff_verified_at != null ? 'allowed' : 'forbidden'
       if (!token.access_token) return storedAnswer
       const staff = await checkStaffRole(token.instance_url, token.access_token)
       if (staff === 'token_rejected') return 'sign_in_again'

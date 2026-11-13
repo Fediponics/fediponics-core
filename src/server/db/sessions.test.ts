@@ -92,15 +92,16 @@ describe('sessions', () => {
     expect(await db.getSessionById(rawId)).not.toBeNull()
   })
 
-it('deleteToken removes the token and any sessions referencing it', async () => {
+it('signOutToken erases the token, display name and role, keeps the row and username, and removes its sessions', async () => {
+    const rawDb = (await import('./index.js')).default
+    rawDb.prepare("UPDATE tokens SET username = 'alice', display_name = 'Alice', role = 'Admin', is_instance_admin = 1 WHERE id = ?").run(tokenId)
     const sessionA = await db.createSession(tokenId)
     const sessionB = await db.createSession(tokenId)
-    db.deleteToken(tokenId)
+    db.signOutToken(tokenId)
     expect(await db.getSessionById(sessionA)).toBeNull()
     expect(await db.getSessionById(sessionB)).toBeNull()
-    const rawDb = (await import('./index.js')).default
-    const tokenRow = rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)
-    expect(tokenRow).toBeUndefined()
+    expect(rawDb.prepare('SELECT access_token, username, display_name, role, is_instance_admin FROM tokens WHERE id = ?').get(tokenId))
+      .toEqual({ access_token: db.ERASED_CREDENTIAL, username: 'alice', display_name: null, role: null, is_instance_admin: null })
   })
 })
 

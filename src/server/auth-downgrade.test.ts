@@ -100,3 +100,35 @@ describe('POST /auth/downgrade — re-login afterward must not be gated as a new
     expect(env.db.getScannerPreferredTokenId(instanceId)).toBeNull()
   })
 })
+
+// The same lockout via /auth/logout, which used to delete an unused token's row.
+describe('POST /auth/logout — signing back in is the same person', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })
+
+  async function logOutAndBackIn(ephemeral: boolean) {
+    const { cookie, instanceId, appUserId, tokenId } = await env.seedSession({ scope: 'read admin:read admin:write' })
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('stefan', tokenId)
+    rawDb.prepare('INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?)').run(appUserId, 'owner')
+    if (ephemeral) env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
+    env.db.setHomeSignupMode('invite_only')
+
+    await request(env.app).post('/auth/logout').set('Cookie', cookie).set('x-requested-with', 'test')
+
+    scriptMastodon({ scope: 'read admin:read', username: 'stefan' })
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read', null)
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+    const row = rawDb.prepare('SELECT app_user_id FROM tokens WHERE instance_id = ? AND username = ?')
+      .get(instanceId, 'stefan') as { app_user_id: string }
+    return { res, appUserId, row }
+  }
+
+  for (const ephemeral of [false, true]) {
+    it(`keeps the app user${ephemeral ? ' in ephemeral mode' : ''}, so invite_only lets the owner back in`, async () => {
+      const { res, appUserId, row } = await logOutAndBackIn(ephemeral)
+      expect(res.headers.location).not.toMatch(/error=/)
+      expect(row.app_user_id).toBe(appUserId)
+    })
+  }
+})

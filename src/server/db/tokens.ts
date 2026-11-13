@@ -23,7 +23,7 @@ export interface TokenSummary {
 // Lazy, so picking one token decrypts only until the first usable row, and a
 // row that can't be decrypted is skipped rather than failing the others.
 function* usableTokenRows(instanceId: string, preferredId: string | null, columns = '*'): Generator<Record<string, unknown> & { accessToken: string }> {
-  const rows = db.prepare(`SELECT ${columns} FROM tokens WHERE instance_id = ? AND access_token != '${ERASED_CREDENTIAL}' ORDER BY (id = ?) DESC, created_at DESC`)
+  const rows = db.prepare(`SELECT ${columns} FROM tokens WHERE instance_id = ? AND ${storedTokenSql()} ORDER BY (id = ?) DESC, created_at DESC`)
     .all(instanceId, preferredId) as Record<string, unknown>[]
   for (const row of rows) {
     const accessToken = readCredential(row.access_token as string)
@@ -34,6 +34,14 @@ function* usableTokenRows(instanceId: string, preferredId: string | null, column
 // What clearStoredCredential leaves in place of a token: stored as is, not
 // encrypted, so queries can skip erased rows without decrypting anything.
 export const ERASED_CREDENTIAL = ''
+
+// SQL: the row still holds a token (it isn't signed out or erased).
+export const storedTokenSql = (alias = 'tokens') => `${alias}.access_token != '${ERASED_CREDENTIAL}'`
+
+// Tokens on an instance that can still be revoked; signed-out rows don't count.
+export function countStoredTokensForInstance(instanceId: string): number {
+  return db.prepare(`SELECT COUNT(*) FROM tokens WHERE instance_id = ? AND ${storedTokenSql()}`).pluck().get(instanceId) as number
+}
 
 // '' = erased by clearStoredCredential; null = can't be decrypted.
 export function readCredential(stored: string): string | null {
@@ -181,18 +189,20 @@ export function isTokenInUseByAnyFeature(instanceId: string, tokenId: string): b
   return getProtectedTokenIdsForInstance(instanceId).has(tokenId)
 }
 
-// Atomically remove a token and its sessions. Used by ephemeral logout
-// and /auth/downgrade so "log out" leaves no usable credential behind.
-//
-// Clears every PINNABLE_FEATURES reference first, or the FK blocks the
-// delete when the user has pinned themselves as the sending
-// account. scanner_user_handle is preserved: /auth/callback uses it to
-// auto-elevate the same user on re-login even after the token's gone.
-export function deleteToken(tokenId: string): void {
+// Every sign-out drops the display name and role, even when a feature keeps
+// the token (the Privacy Policy says so); staff checks and sign-in refill them.
+export function clearTokenProfile(tokenId: string): void {
+  db.prepare('UPDATE tokens SET display_name = NULL, role = NULL WHERE id = ?').run(tokenId)
+}
+
+// Logout: erases the credential, sessions, pins and profile, but keeps the
+// row and username so the next sign-in is the same app user.
+export function signOutToken(tokenId: string): void {
   db.transaction(() => {
     clearPreferredTokenReferences(tokenId)
-    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
-    db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
+    clearStoredCredential(tokenId)
+    clearTokenProfile(tokenId)
+    db.prepare('UPDATE tokens SET is_instance_admin = NULL WHERE id = ?').run(tokenId)
   })()
 }
 
@@ -207,17 +217,18 @@ export function disconnectToken(tokenId: string): void {
     clearPreferredTokenReferences(tokenId)
     db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
     db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
+    // Signed-out rows count here: they keep the role for the next sign-in.
     if (target.app_user_id) {
       const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(target.app_user_id) as { cnt: number }).cnt
       if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(target.app_user_id)
     }
-    const instanceTokens = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE instance_id = ?').get(target.instance_id) as { cnt: number }).cnt
-    if (instanceTokens === 0) clearInstanceCredentials(target.instance_id)
+    // ...but not here: an erased token has nothing to revoke, and sign-in re-registers.
+    if (countStoredTokensForInstance(target.instance_id) === 0) clearInstanceCredentials(target.instance_id)
   })()
 }
 
 // Used by /auth/downgrade only. Mastodon has no "reduce scope in place"
-// API, but deleting the row like deleteToken would sever the
+// API, but deleting the row would sever the
 // (instance_id, username) -> app_user_id link, making the next
 // /auth/login look like a stranger signing up under invite-only
 // signup_mode. Clearing scope instead keeps existingRole lookups working
@@ -250,7 +261,7 @@ export function clearStoredCredential(tokenId: string): void {
 function orphanTokenIds(instanceId: string, exceptTokenId?: string): string[] {
   const rows = db.prepare(`
     SELECT t.id FROM tokens t
-    WHERE t.instance_id = ? AND t.access_token != '${ERASED_CREDENTIAL}'
+    WHERE t.instance_id = ? AND ${storedTokenSql('t')}
       AND NOT EXISTS (
         SELECT 1 FROM sessions s
         WHERE s.token_id = t.id
@@ -283,7 +294,7 @@ export function clearOrphanTokensForInstance(instanceId: string, exceptTokenId?:
 // recognize the same user next login and auto-elevate if needed.
 //
 // An explicit unpin here clears the handle (the operator is removing the
-// identity), but deleteToken (ephemeral logout) leaves it in place — the
+// identity), but signOutToken (logout) leaves it in place — the
 // user is just churning credentials — so "log out, log back in, scanner
 // still bound to me" works without re-pinning.
 export function setScannerPreferredToken(instanceId: string, tokenId: string | null): void {
