@@ -277,11 +277,12 @@ async function lookupUsername(session: ActiveSession, accountId: string): Promis
   }
 }
 
-// The dry-run scores an action was taken from, for the action log. The flag
-// only selects them; the scores themselves are the server's own copy.
+// The scores of the scan run an action was taken from, for the action log.
+// The ref only selects the run; the scores themselves are the server's own copy.
 function dryRunDetails(body: unknown, session: ActiveSession, accountId: string): Partial<RecordScannerActionOptions> {
-  if ((body as { from_dry_run?: unknown } | undefined)?.from_dry_run !== true) return {}
-  const entry = getDryRunScore(session.instance.id, accountId)
+  const ref = (body as { scores_ref?: unknown } | undefined)?.scores_ref
+  if (typeof ref !== 'string' || !ref) return {}
+  const entry = getDryRunScore(session.instance.id, ref, accountId)
   if (!entry) return {}
   return {
     score: entry.score,
@@ -310,6 +311,7 @@ router.post(
     // Older clients still send `username`; never trusted or forwarded.
     delete rest.username
     delete rest.from_dry_run
+    delete rest.scores_ref
     const dbAction = ACCOUNT_ACTION_MAP[type]
     const username = dbAction ? await lookupUsername(session, accountId) : null
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/action`, { type, ...rest })

@@ -49,12 +49,12 @@ describe('deleteInstanceData', () => {
     db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
       .run(id, 'https://gone.example', 'cid', 'csec')
     const entry = { account_id: 'a1', score: 1, reasons: [] } as unknown as import('./scanner-types.js').DryRunEntry
-    rememberDryRun(id, [entry])
-    rememberDryRun('other-instance', [entry])
+    const ref = rememberDryRun(id, [entry])
+    const otherRef = rememberDryRun('other-instance', [entry])
 
     deleteInstanceData(id, 'https://gone.example')
 
-    expect(getDryRunScore(id, 'a1')).toBeNull()
-    expect(getDryRunScore('other-instance', 'a1')).not.toBeNull()
+    expect(getDryRunScore(id, ref, 'a1')).toBeNull()
+    expect(getDryRunScore('other-instance', otherRef, 'a1')).not.toBeNull()
   })
 })

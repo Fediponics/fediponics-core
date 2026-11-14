@@ -194,34 +194,54 @@ describe('Delete instance when the host decides who acts for the customer (actsF
     expect(instanceExists(env, instanceId)).toBe(true)
   })
 
-  it('falls back to the role recorded at the last check when Mastodon has been unreachable for long', async () => {
-    instanceFetchSpy.mockRejectedValue(new Error('unreachable'))
-    const known = await env.seedSession()
-    env.db.prepare("UPDATE tokens SET role = 'Moderator', staff_check_failures = 5 WHERE id = ?").run(known.tokenId)
-    const unknown = await env.seedSession({ instanceUrl: 'https://unknown.social' })
-    env.db.prepare('UPDATE tokens SET role = NULL, staff_check_failures = 5 WHERE id = ?').run(unknown.tokenId)
-    mayAct.add(known.appUserId).add(unknown.appUserId)
+  const daysAgo = (days: number) => Math.floor(Date.now() / 1000) - days * 86_400
 
-    expect((await del(env, unknown.cookie)).status).toBe(403)
-    expect((await del(env, known.cookie)).status).toBe(200)
+  it('falls back to a recent staff check when Mastodon has been unreachable for long', async () => {
+    instanceFetchSpy.mockRejectedValue(new Error('unreachable'))
+    const recent = await env.seedSession()
+    env.db.prepare('UPDATE tokens SET staff_verified_at = ?, staff_check_failures = 5 WHERE id = ?').run(daysAgo(2), recent.tokenId)
+    const stale = await env.seedSession({ instanceUrl: 'https://stale.social' })
+    env.db.prepare("UPDATE tokens SET role = 'Moderator', staff_verified_at = ?, staff_check_failures = 5 WHERE id = ?").run(daysAgo(31), stale.tokenId)
+    const never = await env.seedSession({ instanceUrl: 'https://never.social' })
+    env.db.prepare('UPDATE tokens SET staff_verified_at = NULL, staff_check_failures = 5 WHERE id = ?').run(never.tokenId)
+    mayAct.add(recent.appUserId).add(stale.appUserId).add(never.appUserId)
+
+    expect((await del(env, stale.cookie)).status).toBe(503)
+    expect((await del(env, never.cookie)).status).toBe(503)
+    expect((await del(env, recent.cookie)).status).toBe(200)
   })
 
-  it('uses the recorded role when the credential was erased after a lapse', async () => {
+  it('uses a recent staff check when the credential was erased after a lapse', async () => {
     const { cookie, instanceId, appUserId, tokenId } = await env.seedSession()
-    env.db.prepare("UPDATE tokens SET access_token = ?, role = 'Moderator' WHERE id = ?").run('', tokenId)
+    env.db.prepare('UPDATE tokens SET access_token = ?, staff_verified_at = ? WHERE id = ?').run('', daysAgo(29), tokenId)
     mayAct.add(appUserId)
     expect((await del(env, cookie)).status).toBe(200)
     expect(instanceExists(env, instanceId)).toBe(false)
     expect(instanceFetchSpy).not.toHaveBeenCalled()
   })
 
-  it('lets someone delete a linked instance they signed out of, from its last staff check', async () => {
+  it('asks for a fresh sign-in when the erased credential\'s last staff check is old', async () => {
+    const { cookie, instanceId, appUserId, tokenId } = await env.seedSession()
+    env.db.prepare("UPDATE tokens SET access_token = ?, role = 'Moderator', staff_verified_at = ? WHERE id = ?").run('', daysAgo(31), tokenId)
+    mayAct.add(appUserId)
+    const res = await del(env, cookie)
+    expect(res.status).toBe(403)
+    expect(res.body.error).toMatch(/Sign in again/)
+    expect(instanceExists(env, instanceId)).toBe(true)
+  })
+
+  it('lets someone delete a linked instance they signed out of, from a recent staff check', async () => {
     const current = await env.seedSession()
     const linked = await env.seedSession({ instanceUrl: 'https://signed-out.social', appUserId: current.appUserId })
-    env.db.prepare('UPDATE tokens SET staff_verified_at = 1000 WHERE id = ?').run(linked.tokenId)
+    const old = await env.seedSession({ instanceUrl: 'https://long-gone.social', appUserId: current.appUserId })
+    env.db.prepare('UPDATE tokens SET staff_verified_at = ? WHERE id = ?').run(daysAgo(3), linked.tokenId)
+    env.db.prepare('UPDATE tokens SET staff_verified_at = 1000 WHERE id = ?').run(old.tokenId)
     const { signOutToken } = await import('./db/index.js')
     signOutToken(linked.tokenId)
+    signOutToken(old.tokenId)
     mayAct.add(current.appUserId)
+    expect((await del(env, current.cookie, `/auth/credentials/instance/${old.tokenId}`)).status).toBe(403)
+    expect(instanceExists(env, old.instanceId)).toBe(true)
     expect((await del(env, current.cookie, `/auth/credentials/instance/${linked.tokenId}`)).status).toBe(200)
     expect(instanceExists(env, linked.instanceId)).toBe(false)
     expect(instanceFetchSpy).not.toHaveBeenCalled()

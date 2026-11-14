@@ -435,6 +435,16 @@ describe('DELETE /api/app/tokens/:tokenId', () => {
     expect(env.rawDb.prepare('SELECT 1 FROM sessions WHERE token_id = ?').get(other.tokenId)).toBeUndefined()
     expect(env.db.getScannerPreferredTokenId(session.instanceId)).toBeNull()
   })
+
+  it('drops the last staff confirmation, so nothing held through the token outlasts it', async () => {
+    const session = await seedAdminSession(env)
+    const other = await env.seedSession({ instanceUrl: 'https://staff.social' })
+    env.rawDb.prepare('UPDATE tokens SET staff_verified_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000), other.tokenId)
+    await request(env.app)
+      .delete(`/api/app/tokens/${other.tokenId}`)
+      .set('Cookie', session.cookie).set('x-requested-with', 'test')
+    expect(env.rawDb.prepare('SELECT staff_verified_at FROM tokens WHERE id = ?').pluck().get(other.tokenId)).toBeNull()
+  })
 })
 
 describe('GET/DELETE /api/app/blocked', () => {

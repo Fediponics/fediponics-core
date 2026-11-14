@@ -61,6 +61,15 @@ export function staffChecksFailingForLong(tokenId: string): boolean {
   return (row?.staff_check_failures ?? 0) >= PROLONGED_FAILURE_COUNT
 }
 
+// How long a confirmed staff role stands in for a check that can't be made.
+export const STAFF_EVIDENCE_MAX_AGE_SECONDS = 30 * 86_400
+
+// Whether this token's staff role was confirmed (at sign-in or by a check) recently enough to rely on.
+export function hasRecentStaffEvidence(tokenId: string): boolean {
+  return !!db.prepare('SELECT 1 FROM tokens WHERE id = ? AND staff_verified_at >= ?')
+    .get(tokenId, nowUnix() - STAFF_EVIDENCE_MAX_AGE_SECONDS)
+}
+
 // Schedules the next attempt; returns the consecutive-failure count.
 export async function recordStaffCheckFailure(token: TokenDueForStaffReverify, backoffSeconds: (failures: number) => number): Promise<number> {
   const row = await dbClient.get<{ staff_check_failures: number }>(

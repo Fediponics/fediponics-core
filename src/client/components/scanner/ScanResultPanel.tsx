@@ -27,12 +27,14 @@ function TakeActionPanel({
   entry,
   status,
   instanceHost,
+  scoresRef,
   onStatusChange,
   onRejected,
 }: {
   entry: ScanEntry
   status: AccountStatus
   instanceHost: string
+  scoresRef: string | undefined
   onStatusChange: (accountId: string, status: AccountStatus) => void
   onRejected: (accountId: string) => void
 }) {
@@ -41,7 +43,7 @@ function TakeActionPanel({
   const approve = async () => {
     setBusy(true)
     try {
-      await apiSend(`/api/admin/accounts/${entry.account_id}/approve`, { method: 'POST', json: { username: entry.username, from_dry_run: true } })
+      await apiSend(`/api/admin/accounts/${entry.account_id}/approve`, { method: 'POST', json: { username: entry.username, scores_ref: scoresRef } })
       onStatusChange(entry.account_id, nextStatus(status, 'approve'))
     } catch (err) {
       alertApiError(err, 'Approve failed')
@@ -53,7 +55,7 @@ function TakeActionPanel({
   const { ask, modal } = useAccountActionConfirm({
     instanceHost,
     // So the action log keeps the reasons shown here.
-    fromDryRun: true,
+    scoresRef,
     onBusy: (id) => setBusy(id !== null),
     onDone: ({ action }) => action === 'reject'
       ? onRejected(entry.account_id)
@@ -282,6 +284,7 @@ export function ScanResultPanel({
                         entry={entry}
                         status={status}
                         instanceHost={new URL(instanceUrl).hostname}
+                        scoresRef={lastResult.scores_ref}
                         onStatusChange={(id, s) => {
                           setStatusOverrides((prev) => new Map(prev).set(id, s))
                           onActionTaken?.(id)

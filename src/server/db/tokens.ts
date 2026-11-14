@@ -205,13 +205,15 @@ export function clearTokenProfile(tokenId: string): void {
 }
 
 // Logout: erases the credential, sessions, pins and profile, but keeps the
-// row and username so the next sign-in is the same app user.
-export function signOutToken(tokenId: string): void {
+// row and username so the next sign-in is the same app user. `forfeitStaffEvidence`
+// (an operator's forced sign-out) also drops the last staff confirmation, so
+// nothing they hold through it, such as billing, outlasts the sign-out.
+export function signOutToken(tokenId: string, { forfeitStaffEvidence = false } = {}): void {
   db.transaction(() => {
     clearPreferredTokenReferences(tokenId)
     clearStoredCredential(tokenId)
     clearTokenProfile(tokenId)
-    db.prepare('UPDATE tokens SET is_instance_admin = NULL WHERE id = ?').run(tokenId)
+    db.prepare(`UPDATE tokens SET is_instance_admin = NULL${forfeitStaffEvidence ? ', staff_verified_at = NULL' : ''} WHERE id = ?`).run(tokenId)
   })()
 }
 

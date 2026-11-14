@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
+import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
@@ -861,10 +861,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
 
   // App owners and admins may delete any instance they're linked to. In SaaS
   // mode the instance is the customer's, so its Mastodon administrators may
-  // too: checked live. The sign-in answer is used only when the stored token
-  // can't be decrypted (access_token null) or the scheduled staff checks have
-  // been failing for a long streak, so a shut-down server's data can still be
-  // deleted. A single failed check, which the caller can cause, is not enough.
+  // too: checked live. A staff role confirmed in the last 30 days stands in only
+  // when the stored token can't be read (erased or undecryptable) or the
+  // scheduled staff checks have been failing for a long streak, so a shut-down
+  // server's data can still be deleted. A single failed check, which the caller
+  // can cause, is not enough.
   async function mayDeleteInstance(
     appUserId: string | null,
     token: { id: string; instance_id: string; instance_url: string; access_token: string | null; is_instance_admin: number | null },
@@ -873,15 +874,12 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!multiTenant) return 'forbidden'
     if (hooks.actsForCustomer) {
       if (!hooks.actsForCustomer(token.instance_id, appUserId)) return 'needs_authority'
-      // When Mastodon can't be asked, the last successful check decides, as above. Sign-out clears
-      // the role but keeps staff_verified_at, which is only ever set for staff.
-      const stored = db.prepare('SELECT role, staff_verified_at FROM tokens WHERE id = ?').get(token.id) as
-        { role: string | null; staff_verified_at: number | null } | undefined
-      const storedAnswer = stored?.role || stored?.staff_verified_at != null ? 'allowed' : 'forbidden'
-      if (!token.access_token) return storedAnswer
+      // When Mastodon can't be asked, a recent confirmation decides; older evidence means proving it again.
+      const recentlyStaff = hasRecentStaffEvidence(token.id)
+      if (!token.access_token) return recentlyStaff ? 'allowed' : 'sign_in_again'
       const staff = await checkStaffRole(token.instance_url, token.access_token)
       if (staff === 'token_rejected') return 'sign_in_again'
-      if (staff === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'
+      if (staff === 'unknown') return recentlyStaff && staffChecksFailingForLong(token.id) ? 'allowed' : 'try_again'
       if (staff === 'not_staff') {
         // Best-effort, as at sign-in: they are refused either way.
         try {

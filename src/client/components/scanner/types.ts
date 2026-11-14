@@ -131,6 +131,8 @@ export interface ScanRunResult {
   actioned: number
   dry_run: boolean
   preview: ScanEntry[]
+  // Dry runs: sent back with an action taken from these results, so its log entry gets this run's scores.
+  scores_ref?: string
   ipqs_api_calls: number
   ipqs_cache_hits: number
   ipqs_error?: string

@@ -139,8 +139,9 @@ router.delete('/app/tokens/:tokenId', (req: Request, res: Response) => {
   }
   if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId)])) return
   if (!db.prepare('SELECT 1 FROM tokens WHERE id = ?').get(tokenId)) { res.status(404).json({ error: 'Token not found' }); return }
-  // Signed out, not deleted: the row keeps them the same app user on re-auth.
-  signOutToken(tokenId)
+  // Signed out, not deleted: the row keeps them the same app user on re-auth,
+  // but they act for no one (billing included) until they sign in again.
+  signOutToken(tokenId, { forfeitStaffEvidence: true })
   res.json({ ok: true })
 })
 

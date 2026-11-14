@@ -361,8 +361,8 @@ router.post('/run', async (req: Request, res: Response) => {
     return
   }
   const result = await runScan(instanceId, dryRun, { trigger: 'manual', scope, filter })
-  if (dryRun) rememberDryRun(instanceId, result.preview)
-  res.json(result)
+  // Only a dry run's results offer actions (a live run's already happened).
+  res.json(dryRun ? { ...result, scores_ref: rememberDryRun(instanceId, result.preview) } : result)
 })
 
 // Per-instance debounce for /preview and /run-handles. The in-flight lock
@@ -417,8 +417,7 @@ router.post('/preview', async (req: Request, res: Response) => {
 
   try {
     const result = await runScan(instanceId, true, { configOverride: restrictedPreviewConfig, scope, filter })
-    rememberDryRun(instanceId, result.preview)
-    res.json(result)
+    res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })
   } finally {
     lastPreviewAt.set(instanceId, Date.now())
   }
@@ -463,8 +462,7 @@ router.post('/run-handles', async (req: Request, res: Response) => {
   }
   try {
     const result = await runScanByHandles(instanceId, handles, true, { configOverride })
-    rememberDryRun(instanceId, result.preview)
-    res.json(result)
+    res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })
   } finally {
     lastPreviewAt.set(instanceId, Date.now())
   }
@@ -491,8 +489,7 @@ router.post('/run-account/:accountId', async (req: Request, res: Response) => {
   }
   try {
     const result = await runScanForAccountId(instanceId, accountId)
-    rememberDryRun(instanceId, result.preview)
-    res.json(result)
+    res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })
   } finally {
     lastPreviewAt.set(instanceId, Date.now())
   }

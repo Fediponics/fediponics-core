@@ -15,10 +15,10 @@ export interface PendingAccountAction {
 }
 
 async function sendAccountAction(
-  { action, accountId, username }: PendingAccountAction, warning: WarningInput, fromDryRun: boolean
+  { action, accountId, username }: PendingAccountAction, warning: WarningInput, scoresRef: string | undefined
 ): Promise<void> {
   const base = `/api/admin/accounts/${accountId}`
-  const extra = fromDryRun ? { from_dry_run: true } : {}
+  const extra = scoresRef ? { scores_ref: scoresRef } : {}
   if (action === 'unsilence' || action === 'unsuspend' || action === 'reject') {
     await apiSend(`${base}/${action}`, { method: 'POST', json: { username, ...extra } })
   } else {
@@ -29,10 +29,10 @@ async function sendAccountAction(
 // Confirms an account action in the modal, then sends it. `onBusy` gets the
 // account id while it runs (null after); `onDone` runs only on success. On
 // failure the modal stays open with the error, keeping the warning text.
-export function useAccountActionConfirm({ instanceHost, fromDryRun = false, onBusy, onDone }: {
+export function useAccountActionConfirm({ instanceHost, scoresRef, onBusy, onDone }: {
   instanceHost: string | null
-  // Acting on dry-run results: the server logs that run's reasons with the action.
-  fromDryRun?: boolean
+  // Acting on dry-run results (their scores_ref): the server logs that run's reasons with the action.
+  scoresRef?: string
   onBusy?: (accountId: string | null) => void
   onDone: (done: PendingAccountAction) => void | Promise<void>
 }): { ask: (pending: PendingAccountAction) => void; modal: ReactNode } {
@@ -51,7 +51,7 @@ export function useAccountActionConfirm({ instanceHost, fromDryRun = false, onBu
     setError('')
     onBusy?.(pending.accountId)
     try {
-      await sendAccountAction(pending, warning, fromDryRun)
+      await sendAccountAction(pending, warning, scoresRef)
     } catch (err) {
       if (!(err instanceof HandledApiError)) setError(friendlyApiError(err instanceof Error ? err.message : 'Action failed'))
       onBusy?.(null)

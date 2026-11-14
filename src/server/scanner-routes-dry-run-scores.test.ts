@@ -26,7 +26,7 @@ async function loadApp() {
   const { buildTestApp, seedSession } = await import('./test-helpers.js')
   const { getDryRunScore } = await import('./dry-run-scores.js')
   const { cookie, instanceId } = await seedSession()
-  return { app: buildTestApp(), cookie, remembered: () => getDryRunScore(instanceId, 'acct1') }
+  return { app: buildTestApp(), cookie, remembered: (ref: string) => getDryRunScore(instanceId, ref, 'acct1') }
 }
 
 describe('scanner routes remember dry-run scores for the action log', () => {
@@ -42,12 +42,14 @@ describe('scanner routes remember dry-run scores for the action log', () => {
     ['/api/scanner/run-handles', { handles: ['someone'] }],
     ['/api/scanner/run-account/acct1', {}],
   ])('%s', async (path, body) => {
-    expect((await post(path, body)).status).toBe(200)
-    expect(env.remembered()?.reasons).toEqual(['Bio added within 1 min (+10)'])
+    const res = await post(path, body)
+    expect(res.status).toBe(200)
+    expect(env.remembered(res.body.scores_ref)?.reasons).toEqual(['Bio added within 1 min (+10)'])
   })
 
-  it('not a real run', async () => {
-    expect((await post('/api/scanner/run')).status).toBe(200)
-    expect(env.remembered()).toBeNull()
+  it('not a real run, whose results offer no actions', async () => {
+    const res = await post('/api/scanner/run')
+    expect(res.status).toBe(200)
+    expect(res.body.scores_ref).toBeUndefined()
   })
 })

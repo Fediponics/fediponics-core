@@ -52,6 +52,7 @@ function result(overrides: Partial<ScanRunResult> = {}): ScanRunResult {
     preview: [entry()],
     ipqs_api_calls: 0,
     ipqs_cache_hits: 0,
+    scores_ref: 'run-1',
     ...overrides,
   }
 }
@@ -220,7 +221,7 @@ describe('ScanResultPanel — take action', () => {
       const call = fetchMock.mock.calls.find(([url]) => url === '/api/admin/accounts/a1/action')
       expect(call).toBeDefined()
       expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({
-        type: 'suspend', username: 'suspicious1', send_email_notification: true, from_dry_run: true,
+        type: 'suspend', username: 'suspicious1', send_email_notification: true, scores_ref: 'run-1',
       })
     })
     expect(onActionTaken).toHaveBeenCalledWith('a1')
@@ -264,7 +265,7 @@ describe('ScanResultPanel — take action', () => {
   it.each([
     ['Approve', null, '/api/admin/accounts/a1/approve'],
     ['Reject', 'Reject signup', '/api/admin/accounts/a1/reject'],
-  ] as const)('marks %s as taken from the dry run, so its reasons are logged', async (button, confirm, url) => {
+  ] as const)('sends %s with the dry run it was taken from, so its reasons are logged', async (button, confirm, url) => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
     vi.stubGlobal('fetch', fetchMock)
     renderPanel({
@@ -276,7 +277,7 @@ describe('ScanResultPanel — take action', () => {
     if (confirm) await userEvent.click(screen.getByRole('button', { name: confirm }))
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([u]) => u === url)
-      expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ from_dry_run: true })
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ scores_ref: 'run-1' })
     })
   })
 
