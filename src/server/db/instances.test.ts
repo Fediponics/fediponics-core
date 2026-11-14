@@ -109,6 +109,24 @@ describe('instances', () => {
     })
   })
 
+  describe('getInstanceActivatedAt', () => {
+    it('is null until the first activation, then keeps that time', () => {
+      const inst = seedInstance()
+      expect(db.getInstanceActivatedAt(inst.id)).toBeNull()
+      const before = Math.floor(Date.now() / 1000)
+      db.markInstanceActivated(inst.id)
+      const first = db.getInstanceActivatedAt(inst.id)!
+      expect(first).toBeGreaterThanOrEqual(before)
+      rawDb.prepare('UPDATE instances SET activated_at = 100 WHERE id = ?').run(inst.id)
+      db.markInstanceActivated(inst.id)
+      expect(db.getInstanceActivatedAt(inst.id)).toBe(100)
+    })
+
+    it('returns null for an unknown instance', () => {
+      expect(db.getInstanceActivatedAt('no-such-instance')).toBeNull()
+    })
+  })
+
   describe('getInstanceActiveUsersUpdatedAt', () => {
     it('returns null before active_users has ever been set', () => {
       const inst = seedInstance()

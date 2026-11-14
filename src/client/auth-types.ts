@@ -22,4 +22,6 @@ export interface AuthStatus {
   // SaaS-only: false when the instance's org has no active subscription.
   // Undefined on self-hosted — treat as active.
   subscription_active?: boolean
+  // SaaS-only: unix seconds of the instance's first activation; null if not activated.
+  instance_activated_at?: number | null
 }

@@ -247,8 +247,13 @@ export function setUpNewInstance(id: string, insertRow: () => void): void {
 }
 
 export function isInstanceActivated(instanceId: string): boolean {
+  return getInstanceActivatedAt(instanceId) != null
+}
+
+// Unix seconds of the first sign-in that activated the instance; null if nobody has yet.
+export function getInstanceActivatedAt(instanceId: string): number | null {
   const row = db.prepare('SELECT activated_at FROM instances WHERE id = ?').get(instanceId) as { activated_at: number | null } | undefined
-  return row?.activated_at != null
+  return row?.activated_at ?? null
 }
 
 // True only for the sign-in that activates the instance for the first time.

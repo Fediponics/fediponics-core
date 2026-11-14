@@ -72,7 +72,7 @@ export default function DashboardContent({
       {isCurrentAuthedHost && <DashboardNotices />}
       {isCurrentAuthedHost && <TermsNoticeBanner />}
       {isCurrentAuthedHost && <BillingBanner activeTab={activeTab} />}
-      {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard />}
+      {isCurrentAuthedHost && activeTab === 'overview' && <OverviewBillboard auth={auth} />}
       <InstanceChrome active={showInstanceChrome} color={instanceColor} host={instanceHost ?? null}>
         {!isCurrentAuthedHost && (
           <div className="flex flex-col items-center justify-center py-20 text-center">

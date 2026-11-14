@@ -3,6 +3,7 @@ import express, { Request, Response, NextFunction, Router, RequestHandler } from
 import path from 'path'
 import helmet from 'helmet'
 import { rateLimit } from 'express-rate-limit'
+import { PUBLIC_PAGE_FETCH_LIMIT } from './public-fetch-limit.js'
 import { createAuthRouter, getSessionIdFromRequest, type AuthHooks } from './auth.js'
 import { upgradeLegacySessionCookie } from './session-cookie.js'
 import mastodonProxyRouter from './api/mastodon-proxy.js'
@@ -329,8 +330,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     legacyHeaders: false,
   })
   const signupModeLimiter = limiter({
-    windowMs: 15 * 60 * 1000,
-    max: 300,
+    ...PUBLIC_PAGE_FETCH_LIMIT,
     standardHeaders: true,
     legacyHeaders: false,
   })
