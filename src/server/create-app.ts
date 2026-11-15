@@ -38,6 +38,7 @@ import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGlobally
 import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
 import { startStaffReverifyTick } from './staff-reverify.js'
 import { startRetentionSweep, type RetentionTask } from './retention-sweep.js'
+import { escapeHtml } from '../shared/escape-html.js'
 import { notify } from './notifications/index.js'
 import { initEncryption } from './encryption.js'
 import { loadDisposableDomains, loadDisposableAltDomains } from './scanner-constants.js'
@@ -109,10 +110,6 @@ export interface CoreAppOptions {
   // harness, which fires many requests from one IP and would otherwise trip
   // the limiters; on in production.
   rateLimiting?: boolean
-}
-
-function escapeHtml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 // The 500 page's inline CSS, allowed by hash since style-src forbids 'unsafe-inline'.
