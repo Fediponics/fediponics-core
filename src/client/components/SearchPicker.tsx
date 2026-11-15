@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 export interface PickerOption {
   id: string
   label: string
-  // Secondary text under the label, e.g. an organization's instance count.
+  // Secondary text under the label, e.g. an instance's domain.
   hint?: string
 }
 
@@ -15,7 +15,7 @@ interface Props {
   // Called with what's typed ('' on focus); should return a short list.
   // Keep it stable (useCallback): a new function each render searches again.
   search: (query: string) => Promise<PickerOption[]>
-  // Shown when nothing is chosen, e.g. "All organizations".
+  // Shown when nothing is chosen, e.g. "All instances".
   placeholder: string
 }
 

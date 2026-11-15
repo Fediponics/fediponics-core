@@ -106,9 +106,9 @@ test.describe('Review Log', () => {
     // Expand alice's row
     await page.getByText('@alice').click()
 
-    // ReviewLogTab uses a native confirm() before calling the Mastodon action API.
-    page.once('dialog', (dialog) => dialog.accept())
+    // Confirmed in the action modal before calling the Mastodon action API.
     await page.getByRole('button', { name: 'Silence' }).first().click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Limit account' }).click()
 
     // On success the tab removes the entry and navigates to the account detail page.
     await expect(page).toHaveURL(/\/accounts\/101/, { timeout: 5_000 })

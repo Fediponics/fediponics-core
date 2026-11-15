@@ -207,7 +207,7 @@ export function clearTokenProfile(tokenId: string): void {
 // Logout: erases the credential, sessions, pins and profile, but keeps the
 // row and username so the next sign-in is the same app user. `forfeitStaffEvidence`
 // (an operator's forced sign-out) also drops the last staff confirmation, so
-// nothing they hold through it, such as billing, outlasts the sign-out.
+// nothing they hold through it outlasts the sign-out.
 export function signOutToken(tokenId: string, { forfeitStaffEvidence = false } = {}): void {
   db.transaction(() => {
     clearPreferredTokenReferences(tokenId)
