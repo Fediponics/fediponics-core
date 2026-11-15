@@ -78,7 +78,7 @@ describe('POST /auth/logout', () => {
 
   it('with ephemeral_token_mode=false and the token pinned for onboarding: preserves the token', async () => {
     const { cookie, instanceId, tokenId } = await env.seedSession()
-    env.db.setOnboardingPreferredToken(instanceId, tokenId)
+    await env.db.setOnboardingPreferredToken(instanceId, tokenId)
 
     await request(env.app)
       .post('/auth/logout')

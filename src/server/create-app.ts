@@ -249,6 +249,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
         // a both-subscribed channel gets the more informative
         // scanner_action instead. Reduces the common case, doesn't
         // guarantee it: a slow scan can still produce both messages.
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises -- the body catches its own errors
         setTimeout(async () => {
           try {
             const event = {
@@ -259,9 +260,9 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
               username,
             }
             if (await hasScannerActionForAccount(instanceId, accountId)) {
-              notify(event, channel => !channel.events.includes('scanner_action'))
+              void notify(event, channel => !channel.events.includes('scanner_action'))
             } else {
-              notify(event)
+              void notify(event)
             }
           } catch (err) {
             console.error(`[webhook:${instanceId}] account_registered notify check failed:`, err)

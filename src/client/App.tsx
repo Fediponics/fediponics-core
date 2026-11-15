@@ -44,7 +44,7 @@ export default function App({ onAuthChange, extraRoutes, children, loggedOutHome
   }
 
   const homeRedirect = auth.instance_url ? `/${new URL(auth.instance_url).hostname}/bot_scanner` : '/'
-  const dashboardProps: DashboardRenderProps = { auth, onLogout: checkAuth, onRefresh: checkAuth }
+  const dashboardProps: DashboardRenderProps = { auth, onLogout: () => void checkAuth(), onRefresh: () => void checkAuth() }
 
   return (
     <BrowserRouter>

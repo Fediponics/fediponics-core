@@ -97,7 +97,7 @@ export async function recordScannerAction(opts: RecordScannerActionOptions): Pro
 
   // Fan out to user-configured notification channels (Slack/Discord/Zulip).
   // Fire-and-forget: failures land in last_error on each channel record.
-  notify({
+  void notify({
     kind: 'scanner_action',
     instanceId: opts.instanceId,
     instanceUrl,

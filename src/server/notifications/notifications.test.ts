@@ -228,7 +228,7 @@ describe('notify()', () => {
     const r = globalThis.crypto.randomUUID();
     db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(r, 'https://a.test', 'cid', 'csec')
     const instanceId = r
-    notifications.notify({
+    void notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
       action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
@@ -247,7 +247,7 @@ describe('notify()', () => {
     await db.updateNotificationChannel(disabled.id, instanceId, { enabled: false })
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
-    notifications.notify({
+    void notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
       action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
@@ -275,7 +275,7 @@ describe('notify()', () => {
     }))
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
-    notifications.notify({
+    void notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
       action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
@@ -311,7 +311,7 @@ describe('matrix dispatch', () => {
     })
 
     fetchMock(undici).mockResolvedValue(new Response('{}', { status: 200 }))
-    notifications.notify({
+    void notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
       action: 'suspended', source: 'scanner', trigger: null, accountId: 'a', username: 'alice',
       score: 90, rawScore: 90, reasons: ['Disposable email'], beforeState: null, thresholds: null, actorUsername: null,
@@ -338,7 +338,7 @@ describe('matrix dispatch', () => {
       room: '!abc:example.org', token: 'syt_secret',
     })
     fetchMock(undici).mockResolvedValue(new Response('{}', { status: 200 }))
-    notifications.notify({
+    void notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
       action: 'suspended', source: 'scanner', trigger: null, accountId: 'a', username: 'alice',
       score: 90, rawScore: 90, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
@@ -363,8 +363,8 @@ describe('matrix dispatch', () => {
       action: 'suspended' as const, source: 'scanner' as const, trigger: null, accountId: 'a', username: 'alice',
       score: 90, rawScore: 90, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
     }
-    notifications.notify(event)
-    notifications.notify(event)
+    void notifications.notify(event)
+    void notifications.notify(event)
     await new Promise(r => setTimeout(r, 20))
     expect(fetchMock(undici)).toHaveBeenCalledTimes(2)
     const url0 = fetchMock(undici).mock.calls[0][0] as string
@@ -584,7 +584,7 @@ describe('notify() — fan-out and guards', () => {
     await db.addNotificationChannel(instanceId, 'discord', 'ch2', 'https://discord.com/api/webhooks/B/Y')
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
-    notifications.notify({
+    void notifications.notify({
       kind: 'scanner_action', instanceId, instanceUrl: 'https://a.test',
       action: 'silenced', source: 'scanner', trigger: null, accountId: 'a', username: 'a',
       score: 75, rawScore: 75, reasons: [], beforeState: null, thresholds: null, actorUsername: null,
@@ -608,7 +608,7 @@ describe('notify() — fan-out and guards', () => {
     )
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
-    notifications.notify({
+    void notifications.notify({
       kind: 'account_registered', instanceId, instanceUrl: 'https://a.test',
       accountId: 'a1', username: 'newbie',
     })
@@ -632,7 +632,7 @@ describe('notify() — fan-out and guards', () => {
     )
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))
-    notifications.notify(
+    void notifications.notify(
       { kind: 'account_registered', instanceId, instanceUrl: 'https://a.test', accountId: 'a1', username: 'newbie' },
       channel => !channel.events.includes('scanner_action'),
     )
