@@ -17,7 +17,13 @@ describe('POST /auth/logout', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  it('with ephemeral_token_mode=true: deletes the token AND its sessions', async () => {
+  // Logout erases the credential but keeps the row (see signOutToken).
+  const storedCredential = async (tokenId: string) => {
+    const rawDb = (await import('./db/index.js')).default
+    return (rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').get(tokenId) as { access_token: string } | undefined)?.access_token
+  }
+
+  it('with ephemeral_token_mode=true: erases the token AND deletes its sessions', async () => {
     const { cookie, instanceId, tokenId, sessionId } = await env.seedSession()
     env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
 
@@ -29,12 +35,12 @@ describe('POST /auth/logout', () => {
     expect(res.status).toBe(200)
 
     const rawDb = (await import('./db/index.js')).default
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
+    expect(await storedCredential(tokenId)).toBe(env.db.ERASED_CREDENTIAL)
     expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
     expect(await env.db.getSessionById(sessionId)).toBeNull()
   })
 
-  it('with ephemeral_token_mode=false and the token unpinned: deletes the token too, not just the session', async () => {
+  it('with ephemeral_token_mode=false and the token unpinned: erases the token too, not just the session', async () => {
     const { cookie, tokenId, sessionId } = await env.seedSession()
     // ephemeral_token_mode default is false, and seedSession's token isn't
     // pinned anywhere — nothing depends on it, so logout cleans it up.
@@ -47,13 +53,15 @@ describe('POST /auth/logout', () => {
     expect(res.status).toBe(200)
 
     const rawDb = (await import('./db/index.js')).default
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeUndefined()
+    expect(await storedCredential(tokenId)).toBe(env.db.ERASED_CREDENTIAL)
     expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
   })
 
   it('with ephemeral_token_mode=false and the token pinned for the bot scanner: preserves the token, deletes only the session', async () => {
     const { cookie, instanceId, tokenId, sessionId } = await env.seedSession()
     env.db.setScannerPreferredToken(instanceId, tokenId)
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare("UPDATE tokens SET display_name = 'Alice', role = 'Admin' WHERE id = ?").run(tokenId)
 
     const res = await request(env.app)
       .post('/auth/logout')
@@ -62,9 +70,10 @@ describe('POST /auth/logout', () => {
 
     expect(res.status).toBe(200)
 
-    const rawDb = (await import('./db/index.js')).default
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
+    expect(await storedCredential(tokenId)).toBe('access-token-value')
     expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
+    // The Privacy Policy: signing out always drops the display name and role.
+    expect(rawDb.prepare('SELECT display_name, role FROM tokens WHERE id = ?').get(tokenId)).toEqual({ display_name: null, role: null })
   })
 
   it('with ephemeral_token_mode=false and the token pinned for onboarding: preserves the token', async () => {
@@ -122,8 +131,8 @@ describe('POST /auth/logout', () => {
       .set('Cookie', a.cookie)
       .set('x-requested-with', 'test')
 
-    // A's unused token is gone, but B's scan is still scheduled.
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(a.tokenId)).toBeUndefined()
+    // A's unused token is erased, but B's scan is still scheduled.
+    expect(await storedCredential(a.tokenId)).toBe(env.db.ERASED_CREDENTIAL)
     expect(getState(a.instanceId).timer).not.toBeNull()
 
     const { stopScanner } = await import('./scanner.js')
@@ -146,8 +155,8 @@ describe('POST /auth/logout', () => {
       .set('Cookie', a.cookie)
       .set('x-requested-with', 'test')
 
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(a.tokenId)).toBeUndefined()
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(bToken)).toBeDefined()
+    expect(await storedCredential(a.tokenId)).toBe(env.db.ERASED_CREDENTIAL)
+    expect(await storedCredential(bToken)).toBe('admin-b-token')
     expect(await env.db.getSessionById(bSession)).not.toBeNull()
   })
 
@@ -417,6 +426,55 @@ describe('POST /auth/login — single-instance lock (INSTANCE_DOMAIN)', () => {
     )
     const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://other.social' })
     // Not instance_not_allowed: it passes the disabled lock and hits the SSRF guard.
+    expect(res.body).toEqual({ error: 'Invalid instance URL' })
+  })
+})
+
+describe('POST /auth/login and /auth/link — rejectInstance hook', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('refuses a rejected host before any DNS lookup or app registration', async () => {
+    const rejectInstance = vi.fn((host: string) => host === 'blocked.social')
+    const env = await loadApp({ multiTenant: true, rejectInstance })
+    const lookup = vi.spyOn(dnsPromises, 'lookup')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://Blocked.social/' })
+    expect(res.status).toBe(403)
+    expect(res.body).toEqual({ error: 'instance_blocked' })
+    expect(rejectInstance).toHaveBeenCalledWith('blocked.social')
+    expect(lookup).not.toHaveBeenCalled()
+    const rawDb = (await import('./db/index.js')).default
+    expect(rawDb.prepare('SELECT id FROM instances WHERE instance_url = ?').get('https://blocked.social')).toBeUndefined()
+  })
+
+  it('refuses linking a rejected host too', async () => {
+    const env = await loadApp({ multiTenant: true, rejectInstance: (host) => host === 'blocked.social' })
+    const { cookie } = await env.seedSession()
+    const res = await request(env.app).post('/auth/link').set('x-requested-with', 'test').set('Cookie', cookie).send({ instance: 'blocked.social' })
+    expect(res.status).toBe(403)
+    expect(res.body).toEqual({ error: 'instance_blocked' })
+  })
+
+  it('refuses a host whose earlier sign-in never finished, but not one already set up', async () => {
+    const env = await loadApp({ multiTenant: true, rejectInstance: (host) => host.endsWith('blocked.social') })
+    const abandoned = await env.seedSession({ instanceUrl: 'https://new.blocked.social' })
+    const setUp = await env.seedSession({ instanceUrl: 'https://old.blocked.social' })
+    env.db.markInstanceActivated(setUp.instanceId)
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const login = (instance: string, cookie = abandoned.cookie) =>
+      request(env.app).post('/auth/login').set('x-requested-with', 'test').set('Cookie', cookie).send({ instance })
+    expect((await login('https://new.blocked.social')).body).toEqual({ error: 'instance_blocked' })
+    // Past the block, to the SSRF guard.
+    expect((await login('https://old.blocked.social', setUp.cookie)).body).toEqual({ error: 'Invalid instance URL' })
+  })
+
+  it('lets other hosts through to the SSRF guard', async () => {
+    const env = await loadApp({ multiTenant: true, rejectInstance: (host) => host === 'blocked.social' })
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue(
+      [{ address: '10.0.0.5', family: 4 }] as unknown as dns.LookupAddress,
+    )
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'https://other.social' })
     expect(res.body).toEqual({ error: 'Invalid instance URL' })
   })
 })

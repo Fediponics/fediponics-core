@@ -18,6 +18,12 @@ async function login(page: Page) {
   await expect(page.getByText('Automatic scanning', { exact: true })).toBeVisible({ timeout: 5_000 })
 }
 
+// The handles textarea lives under the dry run's advanced options.
+async function openHandlesMode(page: Page) {
+  await page.getByRole('button', { name: '▸ Advanced options' }).click()
+  await page.getByRole('radio', { name: 'Specific handles' }).click()
+}
+
 // The enable toggle button sits inside a flex row alongside the "Automatic
 // scanning" heading paragraph. Two levels up from the <p> reaches that flex
 // row; then we grab the only button in it.
@@ -50,8 +56,8 @@ test.describe('Bot scanner', () => {
     await expect(page.getByText('Stopped', { exact: true })).toBeVisible()
     await expect(page.getByText('Automatic scanning', { exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '▶ Run now' })).toBeVisible()
-    await expect(page.locator('button', { hasText: '🧪 Dry run all' })).toBeVisible()
-    await expect(page.locator('button', { hasText: '🧪 Dry run handles' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '🧪 Dry run', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '▸ Advanced options' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Save settings' })).toBeDisabled()
     await expect(page.getByText(/Nothing to save/)).toBeVisible()
   })
@@ -419,7 +425,7 @@ test.describe('Bot scanner', () => {
     test('dry run all shows preview panel with all mock accounts', async ({ page }) => {
       await login(page)
 
-      await page.locator('button', { hasText: '🧪 Dry run all' }).click()
+      await page.getByRole('button', { name: '🧪 Dry run', exact: true }).click()
 
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText('No changes were made.')).toBeVisible()
@@ -431,8 +437,9 @@ test.describe('Bot scanner', () => {
     test('dry run handles scores a specific account by username', async ({ page }) => {
       await login(page)
 
+      await openHandlesMode(page)
       await page.locator('textarea[placeholder*="alice"]').fill('alice')
-      await page.locator('button', { hasText: '🧪 Dry run handles' }).click()
+      await page.getByRole('button', { name: '🧪 Dry run', exact: true }).click()
 
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText('@alice')).toBeVisible()
@@ -451,7 +458,7 @@ test.describe('Bot scanner', () => {
 
       // Switch to unsaved mode, then run the dry run
       await unsavedBtn.click()
-      await page.locator('button', { hasText: '🧪 Dry run all' }).click()
+      await page.getByRole('button', { name: '🧪 Dry run', exact: true }).click()
 
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText('No changes were made.')).toBeVisible()
@@ -459,7 +466,7 @@ test.describe('Bot scanner', () => {
 
     test('dry run result panel can be dismissed with the ✕ Dismiss button', async ({ page }) => {
       await login(page)
-      await page.locator('button', { hasText: '🧪 Dry run all' }).click()
+      await page.getByRole('button', { name: '🧪 Dry run', exact: true }).click()
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })
 
       // The result panel dismiss button contains '✕' (distinct from the guide's 'Dismiss')
@@ -472,7 +479,7 @@ test.describe('Bot scanner', () => {
       await context.grantPermissions(['clipboard-read', 'clipboard-write'])
       await login(page)
 
-      await page.locator('button', { hasText: '🧪 Dry run all' }).click()
+      await page.getByRole('button', { name: '🧪 Dry run', exact: true }).click()
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })
 
       await page.getByText('@alice').click()
@@ -489,7 +496,7 @@ test.describe('Bot scanner', () => {
       await context.grantPermissions(['clipboard-read', 'clipboard-write'])
       await login(page)
 
-      await page.locator('button', { hasText: '🧪 Dry run all' }).click()
+      await page.getByRole('button', { name: '🧪 Dry run', exact: true }).click()
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })
 
       await page.getByText('@alice').click()
@@ -525,8 +532,9 @@ test.describe('Bot scanner', () => {
         db.close()
       }
 
+      await openHandlesMode(page)
       await page.locator('textarea[placeholder*="alice"]').fill('spambot')
-      await page.locator('button', { hasText: '🧪 Dry run handles' }).click()
+      await page.getByRole('button', { name: '🧪 Dry run', exact: true }).click()
       await expect(page.getByText('Dry Run Preview')).toBeVisible({ timeout: 15_000 })
       // ScanResultPanel renders "N would be silenced/limited" in the header when
       // at least one account's predicted_action === 'silenced' in dry-run mode.

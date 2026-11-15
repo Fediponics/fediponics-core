@@ -52,6 +52,7 @@ function result(overrides: Partial<ScanRunResult> = {}): ScanRunResult {
     preview: [entry()],
     ipqs_api_calls: 0,
     ipqs_cache_hits: 0,
+    scores_ref: 'run-1',
     ...overrides,
   }
 }
@@ -208,7 +209,6 @@ describe('ScanResultPanel — preview list', () => {
 
 describe('ScanResultPanel — take action', () => {
   it('performs a manual suspend after confirmation and reports it via onActionTaken', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
     vi.stubGlobal('fetch', fetchMock)
     const onActionTaken = vi.fn()
@@ -216,35 +216,37 @@ describe('ScanResultPanel — take action', () => {
     await userEvent.click(screen.getByText('75'))
 
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url]) => url === '/api/admin/accounts/a1/action')
       expect(call).toBeDefined()
-      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ type: 'suspend', username: 'suspicious1' })
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({
+        type: 'suspend', username: 'suspicious1', send_email_notification: true, scores_ref: 'run-1',
+      })
     })
     expect(onActionTaken).toHaveBeenCalledWith('a1')
   })
 
-  it('does not call the API when the confirm dialog is cancelled', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
-    const fetchMock = vi.fn()
+  it('does not call the action API when the modal is cancelled', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
     vi.stubGlobal('fetch', fetchMock)
     renderPanel()
     await userEvent.click(screen.getByText('75'))
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-    expect(fetchMock).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/admin/accounts/a1/action')).toBe(false)
   })
 
   it('updates the Current Status badge after silencing', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({})))
     renderPanel()
     await userEvent.click(screen.getByText('75'))
     await userEvent.click(screen.getByRole('button', { name: 'Silence' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Limit account' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Unsilence' })).toBeInTheDocument())
   })
 
   it('shows Approve/Reject for an unapproved account, and rejecting removes the row', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
     vi.stubGlobal('fetch', fetchMock)
     const onAccountRejected = vi.fn()
@@ -255,18 +257,39 @@ describe('ScanResultPanel — take action', () => {
     await userEvent.click(screen.getByText('75'))
 
     await userEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Reject signup' }))
     await waitFor(() => expect(onAccountRejected).toHaveBeenCalledWith('a1'))
     expect(screen.getByText('No eligible accounts found.')).toBeInTheDocument()
   })
 
-  it('shows a friendly error via alert when the action fails', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+  it.each([
+    ['Approve', null, '/api/admin/accounts/a1/approve'],
+    ['Reject', 'Reject signup', '/api/admin/accounts/a1/reject'],
+  ] as const)('sends %s with the dry run it was taken from, so its reasons are logged', async (button, confirm, url) => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}))
+    vi.stubGlobal('fetch', fetchMock)
+    renderPanel({
+      lastResult: result({ preview: [entry({ account_status: { suspended: false, silenced: false, disabled: false, approved: false, confirmed: false } })] }),
+    })
+    await userEvent.click(screen.getByText('75'))
+
+    await userEvent.click(screen.getByRole('button', { name: button }))
+    if (confirm) await userEvent.click(screen.getByRole('button', { name: confirm }))
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => u === url)
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ scores_ref: 'run-1' })
+    })
+  })
+
+  it('keeps the modal open with the error and the warning text when the action fails', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: 'boom' }, false)))
     renderPanel()
     await userEvent.click(screen.getByText('75'))
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled())
+    await userEvent.type(screen.getByRole('textbox', { name: /Custom warning/ }), 'Long warning')
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('boom'))
+    expect(screen.getByRole('textbox', { name: /Custom warning/ })).toHaveValue('Long warning')
   })
 })
 

@@ -300,7 +300,7 @@ describe('BotScannerTab — run now / dry run', () => {
 
   it('runs a dry run and shows the result panel', async () => {
     const fetchMock = defaultFetch({
-      'POST /api/scanner/run?dry_run=true': () => jsonResponse({
+      'POST /api/scanner/run?dry_run=true&scope=recent': () => jsonResponse({
         checked: 3, actioned: 0, dry_run: true, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0,
       } satisfies ScanRunResult),
     })
@@ -311,15 +311,89 @@ describe('BotScannerTab — run now / dry run', () => {
     })
     await screen.findByText('Bot Scanner')
 
-    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run all' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/scanner/run?dry_run=true', expect.objectContaining({ method: 'POST' })))
+    expect(screen.getByText(/Scores the 80 newest accounts inside the max-age window/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/scanner/run?dry_run=true&scope=recent', expect.objectContaining({ method: 'POST' })))
   })
 
-  it('disables the handles dry run button until handles are entered', async () => {
+  it('dry runs just the pending accounts from the advanced options', async () => {
+    const fetchMock = defaultFetch({
+      'POST /api/scanner/run?dry_run=true&scope=pending': () => jsonResponse({
+        checked: 1, actioned: 0, dry_run: true, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0,
+      } satisfies ScanRunResult),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.click(screen.getByRole('button', { name: /Advanced options/ }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Pending approval' }))
+    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/scanner/run?dry_run=true&scope=pending', expect.objectContaining({ method: 'POST' })))
+  })
+
+  it('narrows the dry run to accounts matching the search box', async () => {
+    const fetchMock = defaultFetch({
+      'POST /api/scanner/run?dry_run=true&scope=recent&match=203.0.113.0%2F24': () => jsonResponse({
+        checked: 1, actioned: 0, dry_run: true, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0,
+      } satisfies ScanRunResult),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    await screen.findByText('Bot Scanner')
+
+    expect(screen.queryByLabelText('Narrow to')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Advanced options/ }))
+    await userEvent.type(screen.getByLabelText('Narrow to'), '203.0.113.0/24')
+    expect(screen.getByText(/Scores the 80 newest accounts with an IP in 203\.0\.113\.0\/24, of any age/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/scanner/run?dry_run=true&scope=recent&match=203.0.113.0%2F24', expect.objectContaining({ method: 'POST' })))
+
+    // Hiding the advanced options drops the filter.
+    await userEvent.click(screen.getByRole('button', { name: /Hide advanced options/ }))
+    expect(screen.queryByLabelText('Narrow to')).not.toBeInTheDocument()
+    expect(screen.getByText(/Scores the 80 newest accounts inside the max-age window/)).toBeInTheDocument()
+  })
+
+  it('disables the dry run button while a filter is invalid', async () => {
     await renderTab(defaultConfig())
-    expect(screen.getByRole('button', { name: '🧪 Dry run handles' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: /Advanced options/ }))
+    await userEvent.type(screen.getByLabelText('Narrow to'), '10.0.0.0/33')
+    expect(screen.getByRole('alert')).toHaveTextContent('Not a valid IP address or CIDR range')
+    expect(screen.getByRole('button', { name: '🧪 Dry run' })).toBeDisabled()
+    await userEvent.clear(screen.getByLabelText('Narrow to'))
+    expect(screen.getByRole('button', { name: '🧪 Dry run' })).toBeEnabled()
+  })
+
+  it('still allows a handles dry run while a scan is in progress', async () => {
+    await renderTab({ ...defaultConfig(), is_scanning: true })
+    expect(screen.getByRole('button', { name: '🧪 Dry run' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: /Advanced options/ }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Specific handles' }))
     await userEvent.type(screen.getByPlaceholderText(/alice, bob/), 'alice')
-    expect(screen.getByRole('button', { name: '🧪 Dry run handles' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '🧪 Dry run' })).toBeEnabled()
+  })
+
+  it('names the time zone signup days are read in', async () => {
+    await renderTab({ ...defaultConfig(), timezone: 'Europe/Berlin' })
+    await userEvent.click(screen.getByRole('button', { name: /Advanced options/ }))
+    await userEvent.type(screen.getByLabelText('Signed up from'), '2026-11-01')
+    expect(screen.getByText('Days in Europe/Berlin')).toBeInTheDocument()
+  })
+
+  it('disables the dry run button in handles mode until handles are entered', async () => {
+    await renderTab(defaultConfig())
+    await userEvent.click(screen.getByRole('button', { name: /Advanced options/ }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Specific handles' }))
+    expect(screen.getByRole('button', { name: '🧪 Dry run' })).toBeDisabled()
+    await userEvent.type(screen.getByPlaceholderText(/alice, bob/), 'alice')
+    expect(screen.getByRole('button', { name: '🧪 Dry run' })).toBeEnabled()
   })
 })
 
@@ -454,8 +528,10 @@ describe('BotScannerTab — dry run handles', () => {
     })
     await screen.findByText('Bot Scanner')
 
+    await userEvent.click(screen.getByRole('button', { name: /Advanced options/ }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Specific handles' }))
     await userEvent.type(screen.getByPlaceholderText(/alice, bob/), 'alice, bob')
-    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run handles' }))
+    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run' }))
 
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url]) => url === '/api/scanner/run-handles')

@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, isFirstAppUser, deleteSessionById, createSession, deleteToken, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
+import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
@@ -23,7 +23,7 @@ export interface AuthHooks {
   // `newUser` is true when this sign-in created the app user.
   // Best-effort: a failure is reported and doesn't block the sign-in.
   onSignedIn?: (appUserId: string, info: { newUser: boolean }) => void | Promise<void>
-  validateSignup?: (state: string, usernameAtHost: string) => boolean | Promise<boolean>
+  validateSignup?: (state: string, usernameAtHost: string, instanceId: string) => boolean | Promise<boolean>
   // Must stay synchronous: called from inside a db.transaction() callback
   // (better-sqlite3 requirement) in deleteInstanceData below.
   onDeleteInstance?: (instanceId: string) => void
@@ -45,6 +45,9 @@ export interface AuthHooks {
   // Mastodon says this token's user no longer holds a staff role there.
   // They are signed out either way; SaaS also takes the instance off their account.
   onStaffRoleLost?: (lost: StaffRoleLost) => void | Promise<void>
+  // True refuses setting up a new instance on this host (SaaS: instance
+  // denylists). An instance already set up is never refused.
+  rejectInstance?: (hostname: string) => boolean
 }
 
 export interface StaffRoleLost { tokenId: string; appUserId: string | null; instanceId: string }
@@ -133,6 +136,15 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     return norm(a) === norm(b)
   }
   
+  // The rejectInstance hook stops setting up a new instance only, so a
+  // later list change can never lock out one already in use.
+  function rejectsNewInstance(instanceUrl: string): boolean {
+    if (!hooks.rejectInstance) return false
+    const existing = getInstanceByUrl(instanceUrl)
+    if (existing && isInstanceActivated(existing.id)) return false
+    return hooks.rejectInstance(new URL(instanceUrl).hostname)
+  }
+
   function fetchAndCacheActiveUsers(instanceId: string, instanceUrl: string): void {
     fetchActiveMonth(instanceUrl)
       .then(count => setInstanceActiveUsers(instanceId, count))
@@ -202,6 +214,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // Single-instance lock: only the configured host may sign in.
     if (INSTANCE_DOMAIN != null && parsedUrl.hostname !== INSTANCE_DOMAIN) {
       return { ok: false, status: 400, error: 'instance_not_allowed' }
+    }
+
+    // Before any DNS work or app registration with the host.
+    if (rejectsNewInstance(instanceUrl)) {
+      return { ok: false, status: 403, error: 'instance_blocked' }
     }
 
     const isTestInstance = ALLOW_TEST_INSTANCES.includes(instanceUrl)
@@ -447,7 +464,12 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       res.redirect(failTo('oauth_failed'))
       return
     }
-  
+    // Blocked after this flow started.
+    if (rejectsNewInstance(instance.instance_url)) {
+      res.redirect(failTo('instance_blocked'))
+      return
+    }
+
     // RFC 6749 §4.1.3 form-encoding, matching the revoke endpoint rather
     // than relying on Doorkeeper's non-spec JSON acceptance.
     const tokenRes = await instanceFetch(`${instance.instance_url}/oauth/token`, {
@@ -581,7 +603,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
         return
       }
       if (mode !== 'open' && mode !== 'closed') {
-        const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`)) ?? false
+        const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`, instance.id)) ?? false
         if (!valid) {
           if (!hooks.validateSignup) console.warn(`[auth] signup blocked: unrecognized signup_mode '${mode}' with no validateSignup hook`)
           res.redirect(`${FRONTEND_URL}/signin?error=invite_required`)
@@ -619,8 +641,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     )
 
     // Self-heal scanner state for the anointed user: (1) re-pin if the
-    // previous token row was deleted (ephemeral logout/downgrade clears
-    // preferred_token_id), (2) auto-elevate through /auth/elevate if the
+    // pin was cleared (logout/downgrade clear preferred_token_id),
+    // (2) auto-elevate through /auth/elevate if the
     // scanner needs admin:write/write:statuses and this token lacks it
     // (skipped when the callback was itself an elevation, to avoid
     // looping). Both require a non-empty handle so an empty
@@ -707,7 +729,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const sessionId = getSessionIdFromRequest(req)
     if (sessionId) {
       // Ephemeral mode: the token must not outlive the session, so it's
-      // always deleted here regardless of what else might reference it
+      // always erased here regardless of what else might reference it
       // (unlike the Store-mode branch below) — that's the whole point of
       // the setting. Not revoked at Mastodon (unlike /auth/downgrade): the
       // contract is "no stored credential here," not "no grant at Mastodon."
@@ -721,12 +743,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
         if (ephemeral) {
           // enabled is forced off in ephemeral mode, so stopScanner is
           // just cleanup, not an interruption.
-          deleteToken(session.token.id)
+          signOutToken(session.token.id)
           stopScanner(session.instance.id)
         } else if (!isTokenInUseByAnyFeature(session.instance.id, session.token.id)) {
           // Not in use means the scanner (if running) uses a different
           // token, so no stopScanner here — that would kill a live scan.
-          deleteToken(session.token.id)
+          signOutToken(session.token.id)
+        } else {
+          clearTokenProfile(session.token.id)
         }
         // Sweep sessions for every instance under the same app user — the
         // cookie is being cleared, so they'd be unreachable otherwise.
@@ -753,7 +777,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     db.transaction(() => {
       db.prepare('DELETE FROM sessions WHERE token_id = ?').run(token_id)
       db.prepare('DELETE FROM tokens WHERE id = ?').run(token_id)
-      // Clean up the role only if this was the last token for this app user
+      // Clean up the role only if this was the last token for this app user (signed-out rows count)
       if (app_user_id) {
         const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(app_user_id) as { cnt: number }).cnt
         if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(app_user_id)
@@ -837,10 +861,11 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
 
   // App owners and admins may delete any instance they're linked to. In SaaS
   // mode the instance is the customer's, so its Mastodon administrators may
-  // too: checked live. The sign-in answer is used only when the stored token
-  // can't be decrypted (access_token null) or the scheduled staff checks have
-  // been failing for a long streak, so a shut-down server's data can still be
-  // deleted. A single failed check, which the caller can cause, is not enough.
+  // too: checked live. A staff role confirmed in the last 30 days stands in only
+  // when the stored token can't be read (erased or undecryptable) or the
+  // scheduled staff checks have been failing for a long streak, so a shut-down
+  // server's data can still be deleted. A single failed check, which the caller
+  // can cause, is not enough.
   async function mayDeleteInstance(
     appUserId: string | null,
     token: { id: string; instance_id: string; instance_url: string; access_token: string | null; is_instance_admin: number | null },
@@ -849,13 +874,12 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!multiTenant) return 'forbidden'
     if (hooks.actsForCustomer) {
       if (!hooks.actsForCustomer(token.instance_id, appUserId)) return 'needs_authority'
-      // When Mastodon can't be asked, the role recorded at the last successful check decides, as above.
-      const storedRole = db.prepare('SELECT role FROM tokens WHERE id = ?').get(token.id) as { role: string | null } | undefined
-      const storedAnswer = storedRole?.role ? 'allowed' : 'forbidden'
-      if (!token.access_token) return storedAnswer
+      // When Mastodon can't be asked, a recent confirmation decides; older evidence means proving it again.
+      const recentlyStaff = hasRecentStaffEvidence(token.id)
+      if (!token.access_token) return recentlyStaff ? 'allowed' : 'sign_in_again'
       const staff = await checkStaffRole(token.instance_url, token.access_token)
       if (staff === 'token_rejected') return 'sign_in_again'
-      if (staff === 'unknown') return staffChecksFailingForLong(token.id) ? storedAnswer : 'try_again'
+      if (staff === 'unknown') return recentlyStaff && staffChecksFailingForLong(token.id) ? 'allowed' : 'try_again'
       if (staff === 'not_staff') {
         // Best-effort, as at sign-in: they are refused either way.
         try {

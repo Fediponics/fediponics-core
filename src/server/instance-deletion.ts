@@ -2,6 +2,7 @@ import * as Sentry from '@sentry/node'
 import db from './db/client.js'
 import { INSTANCE_FEATURE_TABLES } from './db/instance-tables.js'
 import { stopScanner } from './scanner.js'
+import { forgetDryRunScores } from './dry-run-scores.js'
 
 export interface InstanceDeletionHooks {
   // Must stay synchronous: called from inside a db.transaction() callback
@@ -40,6 +41,7 @@ export function createInstanceDeleter(hooks: InstanceDeletionHooks) {
     // Last, so it runs only once every delete above has succeeded. A live
     // interval timer would otherwise keep firing for the deleted instance.
     stopScanner(instance_id)
+    forgetDryRunScores(instance_id)
   })
 
   // Runs onInstanceDeleted once the deletion above has committed. Never

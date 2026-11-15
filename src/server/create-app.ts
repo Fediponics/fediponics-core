@@ -3,6 +3,7 @@ import express, { Request, Response, NextFunction, Router, RequestHandler } from
 import path from 'path'
 import helmet from 'helmet'
 import { rateLimit } from 'express-rate-limit'
+import { PUBLIC_PAGE_FETCH_LIMIT } from './public-fetch-limit.js'
 import { createAuthRouter, getSessionIdFromRequest, type AuthHooks } from './auth.js'
 import { upgradeLegacySessionCookie } from './session-cookie.js'
 import mastodonProxyRouter from './api/mastodon-proxy.js'
@@ -10,6 +11,7 @@ import appUsersRouter from './api/app-users.js'
 import { createAppAdminRouter } from './api/app-admin.js'
 import scannerRouter from './scanner-routes.js'
 import notificationRouter from './notification-routes.js'
+import warningPresetRouter from './warning-preset-routes.js'
 import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
@@ -36,6 +38,7 @@ import { startScanner, stopScanner, runScan, runScanByHandles, isScannerGlobally
 import { startOnboardingTick, enqueueOnboardingSignupFromWebhook } from './onboarding-scanner.js'
 import { startStaffReverifyTick } from './staff-reverify.js'
 import { startRetentionSweep, type RetentionTask } from './retention-sweep.js'
+import { escapeHtml } from '../shared/escape-html.js'
 import { notify } from './notifications/index.js'
 import { initEncryption } from './encryption.js'
 import { loadDisposableDomains, loadDisposableAltDomains } from './scanner-constants.js'
@@ -97,6 +100,7 @@ export interface CoreAppHooks {
   multiTenant?: AuthHooks['multiTenant']
   actsForCustomer?: AuthHooks['actsForCustomer']
   onStaffRoleLost?: AuthHooks['onStaffRoleLost']
+  rejectInstance?: AuthHooks['rejectInstance']
   // Extra signup modes PUT /api/app/settings accepts (e.g. 'invite_only').
   extraSignupModes?: string[]
 }
@@ -106,10 +110,6 @@ export interface CoreAppOptions {
   // harness, which fires many requests from one IP and would otherwise trip
   // the limiters; on in production.
   rateLimiting?: boolean
-}
-
-function escapeHtml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 // The 500 page's inline CSS, allowed by hash since style-src forbids 'unsafe-inline'.
@@ -327,8 +327,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     legacyHeaders: false,
   })
   const signupModeLimiter = limiter({
-    windowMs: 15 * 60 * 1000,
-    max: 300,
+    ...PUBLIC_PAGE_FETCH_LIMIT,
     standardHeaders: true,
     legacyHeaders: false,
   })
@@ -409,6 +408,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     multiTenant: hooks.multiTenant,
     actsForCustomer: hooks.actsForCustomer,
     onStaffRoleLost: hooks.onStaffRoleLost,
+    rejectInstance: hooks.rejectInstance,
   }))
   for (const r of hooks.authRouters ?? []) app.use('/auth', r)
 
@@ -430,6 +430,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
 
   app.use('/api/scanner', scannerRouter)
   app.use('/api/notifications', notificationRouter)
+  app.use('/api/warning-presets', warningPresetRouter)
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
   app.use('/api', mastodonProxyRouter)

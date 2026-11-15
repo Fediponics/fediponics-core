@@ -4,6 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import AccountsTab from './AccountsTab.tsx'
+import { invalidateWarningPresets } from '../lib/warningPresets.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 beforeEach(() => localStorage.clear())
@@ -223,8 +224,7 @@ describe('AccountsTab — URL syncing', () => {
 })
 
 describe('AccountsTab — moderation actions', () => {
-  it('confirms before performing a destructive action', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  it('asks in a modal before performing a destructive action', async () => {
     const fetchMock = defaultFetch({
       'GET /api/admin/accounts?limit=20': () => jsonResponse({ data: [acc()], nextMaxId: null }),
     })
@@ -233,13 +233,27 @@ describe('AccountsTab — moderation actions', () => {
     await screen.findByText('Alice')
 
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
-    expect(confirmSpy).toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toHaveTextContent('@alice')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/admin/accounts/a1/action')).toBe(false)
-    confirmSpy.mockRestore()
   })
 
-  it('suspends an account when confirmed', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  it("fills a preset's {display_name} with the account's display name", async () => {
+    invalidateWarningPresets()
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/admin/accounts?limit=20': () => jsonResponse({ data: [acc()], nextMaxId: null }),
+      'GET /api/warning-presets': () => jsonResponse({ presets: [{ id: 1, title: 'Hi', text: 'Hi {display_name}' }] }),
+    }))
+    renderTab()
+    await screen.findByText('Alice')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Warning preset' }), 'Hi')
+    expect(screen.getByRole('textbox', { name: /Custom warning/ })).toHaveValue('Hi Alice')
+  })
+
+  it('suspends an account with the custom warning when confirmed', async () => {
     const fetchMock = defaultFetch({
       'GET /api/admin/accounts?limit=20': () => jsonResponse({ data: [acc()], nextMaxId: null }),
       'POST /api/admin/accounts/a1/action': () => jsonResponse({}),
@@ -249,11 +263,53 @@ describe('AccountsTab — moderation actions', () => {
     await screen.findByText('Alice')
 
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /Custom warning/ }), 'Spam')
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url]) => url === '/api/admin/accounts/a1/action')
       expect(call).toBeDefined()
-      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ type: 'suspend', username: 'alice' })
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({
+        type: 'suspend', username: 'alice', text: 'Spam', send_email_notification: true,
+      })
     })
+  })
+
+  it('keeps the modal open on Escape while the action is running', async () => {
+    let finish: (v: unknown) => void = () => {}
+    const fetchMock = defaultFetch({
+      'GET /api/admin/accounts?limit=20': () => jsonResponse({ data: [acc()], nextMaxId: null }),
+      'POST /api/admin/accounts/a1/action': () => new Promise((r) => { finish = r }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderTab()
+    await screen.findByText('Alice')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+    finish(jsonResponse({}))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('says the action was applied when only the refresh afterwards fails', async () => {
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    let listCalls = 0
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/admin/accounts?limit=20': () => (++listCalls === 1
+        ? jsonResponse({ data: [acc()], nextMaxId: null })
+        : Promise.reject(new Error('network down'))),
+      'POST /api/admin/accounts/a1/action': () => jsonResponse({}),
+    }))
+    renderTab()
+    await screen.findByText('Alice')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(alertSpy).not.toHaveBeenCalledWith(expect.stringMatching(/^Action failed/))
+    alertSpy.mockRestore()
   })
 
   it('shows an Unsuspend button for suspended accounts and reverses the action', async () => {
@@ -262,11 +318,11 @@ describe('AccountsTab — moderation actions', () => {
       'POST /api/admin/accounts/a1/unsuspend': () => jsonResponse({}),
     })
     vi.stubGlobal('fetch', fetchMock)
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     renderTab()
     await screen.findByText('Alice')
 
     await userEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Unsuspend account' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/accounts/a1/unsuspend', expect.objectContaining({ method: 'POST' })))
   })
 

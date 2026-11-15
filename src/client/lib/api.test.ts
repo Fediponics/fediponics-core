@@ -226,6 +226,12 @@ describe('parseApiError / friendlyApiError', () => {
     expect(await parseApiError(new Response('Gateway timeout', { status: 504 }))).toBe('Gateway timeout')
   })
 
+  it('never shows a proxy\'s HTML error page as the message', async () => {
+    const html = '<!DOCTYPE html> <html><head><title>fediponics.com | 502: Bad gateway</title></head></html>'
+    expect(await parseApiError(new Response(html, { status: 502 })))
+      .toBe('The server returned an error (502). Please try again in a few minutes.')
+  })
+
   it('turns an elevation refusal into its explanation', async () => {
     expect(await parseApiError(new Response(JSON.stringify({ error: ELEVATION_REQUIRED, detail: 'Needs admin:write.' })))).toBe('Needs admin:write.')
     expect(await parseApiError(new Response(JSON.stringify({ error: ELEVATION_REQUIRED })))).toMatch(/needs write access/)

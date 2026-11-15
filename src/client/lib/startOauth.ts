@@ -6,6 +6,7 @@ const ERROR_MESSAGES = new Map(Object.entries({
   instance_not_allowed: 'This app only accepts sign-ins from its configured Mastodon instance.',
   instance_not_configured: 'Sign-in is disabled until the administrator configures INSTANCE_DOMAIN.',
   instance_already_configured: 'This app is already set up for a different Mastodon instance.',
+  instance_blocked: "This Mastodon server can't be connected to this app.",
 }))
 
 const FALLBACK = 'Could not start sign-in. Please try again.'

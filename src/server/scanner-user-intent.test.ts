@@ -169,7 +169,7 @@ describe('setScannerPreferredToken anoints scanner_user_handle', () => {
     expect(env.db.getScannerUserIntent(instanceId).scanner_user_handle).toBe('scanner-bot')
   })
 
-  it('clears scanner_user_handle on EXPLICIT unpin (asymmetry with deleteToken which preserves it)', async () => {
+  it('clears scanner_user_handle on EXPLICIT unpin (asymmetry with signOutToken which preserves it)', async () => {
     const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
     rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)

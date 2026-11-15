@@ -4,6 +4,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import ReportDetailTab from './ReportDetailTab.tsx'
+import { invalidateWarningPresets } from '../lib/warningPresets.ts'
 
 const { refreshTabBadges } = vi.hoisted(() => ({ refreshTabBadges: vi.fn() }))
 vi.mock('../lib/useTabBadges.ts', () => ({ refreshTabBadges }))
@@ -86,6 +87,7 @@ function routedFetch(opts: RoutedFetchOptions) {
       if (handled !== undefined) return handled
     }
     if (url === `/api/admin/reports/${opts.report.id}`) return jsonResponse(opts.report)
+    if (url === '/api/warning-presets') return jsonResponse({ presets: [] })
     if (url === `/api/admin/accounts/${opts.report.target_account.id}`) {
       return opts.target === null ? jsonResponse(null, false) : jsonResponse(opts.target ?? account())
     }
@@ -249,7 +251,9 @@ describe('ReportDetailTab — moderation actions', () => {
       extra: (url, init) => {
         if (url === '/api/admin/accounts/a1/action' && init?.method === 'POST') {
           const body = JSON.parse(init.body as string)
-          expect(body.type).toBe('silence')
+          // Spam reports don't email by default.
+          expect(body).toMatchObject({ type: 'silence', send_email_notification: false })
+          expect(body.text).toBeUndefined()
           return jsonResponse({})
         }
         if (url === '/api/admin/reports/7/resolve') return jsonResponse({})
@@ -263,7 +267,7 @@ describe('ReportDetailTab — moderation actions', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Limit' }))
     expect(screen.getByText(/Confirm moderation action against/)).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Limit account' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/accounts/a1/action', expect.objectContaining({ method: 'POST' })))
   })
 
@@ -284,9 +288,9 @@ describe('ReportDetailTab — moderation actions', () => {
     expect(screen.getByText('Account is already suspended')).toBeInTheDocument()
   })
 
-  it('shows a warning textarea and sends the warning text', async () => {
+  it('sends the warning text from the modal', async () => {
     const fetchMock = routedFetch({
-      report: report(),
+      report: report({ category: 'other' }),
       extra: (url, init) => {
         if (url === '/api/admin/accounts/a1/action' && init?.method === 'POST') {
           const body = JSON.parse(init.body as string)
@@ -302,33 +306,55 @@ describe('ReportDetailTab — moderation actions', () => {
     await screen.findByText('Report #7')
 
     await userEvent.click(screen.getByRole('button', { name: 'Send Warning…' }))
-    await userEvent.type(screen.getByPlaceholderText('Warning message to send to the user...'), 'Please stop')
-    await userEvent.click(screen.getByRole('button', { name: 'Send Warning' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /Custom warning/ }), 'Please stop')
+    await userEvent.click(screen.getByRole('button', { name: 'Send warning' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/accounts/a1/action', expect.objectContaining({ method: 'POST' })))
   })
 
-  it('disables the Send Warning button until text is entered', async () => {
-    vi.stubGlobal('fetch', routedFetch({ report: report() }))
+  it("fills a preset's {rules}, {report_category} and {display_name} from the report", async () => {
+    invalidateWarningPresets()
+    vi.stubGlobal('fetch', routedFetch({
+      report: report({ category: 'violation', rules: [{ id: 'r1', text: 'No spam' }, { id: 'r2', text: 'Be kind' }] }),
+      extra: (url) => (url === '/api/warning-presets'
+        ? jsonResponse({ presets: [{ id: 1, title: 'Rules', text: 'Hi {display_name}, reported for {report_category}:\n{rules}' }] })
+        : undefined),
+    }))
     renderTab()
     await screen.findByText('Report #7')
 
     await userEvent.click(screen.getByRole('button', { name: 'Send Warning…' }))
-    expect(screen.getByRole('button', { name: 'Send Warning' })).toBeDisabled()
-    await userEvent.type(screen.getByPlaceholderText('Warning message to send to the user...'), 'hi')
-    expect(screen.getByRole('button', { name: 'Send Warning' })).toBeEnabled()
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Warning preset' }), 'Rules')
+    expect(screen.getByRole('textbox', { name: /Custom warning/ }))
+      .toHaveValue('Hi Reported User, reported for breaking the server rules:\n- No spam\n- Be kind')
   })
 
-  it('cancels the warning form and clears the text', async () => {
+  it('keeps the modal and the warning text when sending fails', async () => {
+    vi.stubGlobal('fetch', routedFetch({
+      report: report({ category: 'other' }),
+      extra: (url) => (url === '/api/admin/accounts/a1/action' ? jsonResponse({ error: 'Mastodon is down' }, false, 503) : undefined),
+    }))
+    renderTab()
+    await screen.findByText('Report #7')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Send Warning…' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /Custom warning/ }), 'A long warning')
+    await userEvent.click(screen.getByRole('button', { name: 'Send warning' }))
+
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Mastodon is down'))
+    expect(screen.getByRole('textbox', { name: /Custom warning/ })).toHaveValue('A long warning')
+  })
+
+  it('cancels the warning modal and clears the text', async () => {
     vi.stubGlobal('fetch', routedFetch({ report: report() }))
     renderTab()
     await screen.findByText('Report #7')
 
     await userEvent.click(screen.getByRole('button', { name: 'Send Warning…' }))
-    await userEvent.type(screen.getByPlaceholderText('Warning message to send to the user...'), 'hi')
+    await userEvent.type(screen.getByRole('textbox', { name: /Custom warning/ }), 'hi')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.getByRole('button', { name: 'Send Warning…' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Send Warning…' }))
+    expect(screen.getByRole('textbox', { name: /Custom warning/ })).toHaveValue('')
   })
 
   it('shows an action error when the moderation request fails', async () => {
@@ -363,7 +389,7 @@ describe('ReportDetailTab — moderation actions', () => {
 
     refreshTabBadges.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Delete Posts' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete posts' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/statuses/s1', expect.objectContaining({ method: 'DELETE' })))
     await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledTimes(1))

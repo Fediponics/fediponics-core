@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express'
 import type { ActiveSession } from '../db/index.js'
-import { recordScannerAction } from '../db/index.js'
+import { recordScannerAction, type RecordScannerActionOptions } from '../db/index.js'
+import { getDryRunScore } from '../dry-run-scores.js'
 import { isCleared } from '../scanner-reversals.js'
 import { getScannerScoringHook } from '../scanner-hooks.js'
 import { assertAllowedMastodonMutation, ForbiddenMastodonActionError } from '../mastodon-guards.js'
@@ -276,6 +277,24 @@ async function lookupUsername(session: ActiveSession, accountId: string): Promis
   }
 }
 
+// The scores of the scan run an action was taken from, for the action log.
+// The ref only selects the run; the scores themselves are the server's own copy.
+function dryRunDetails(body: unknown, session: ActiveSession, accountId: string): Partial<RecordScannerActionOptions> {
+  const ref = (body as { scores_ref?: unknown } | undefined)?.scores_ref
+  if (typeof ref !== 'string' || !ref) return {}
+  const entry = getDryRunScore(session.instance.id, ref, accountId)
+  if (!entry) return {}
+  return {
+    score: entry.score,
+    rawScore: entry.raw_score,
+    reasons: entry.reasons,
+    ipCountry: entry.ip_country_code,
+    dns: entry.dns,
+    ipReputation: entry.ip_reputation,
+    emailReputation: entry.email_reputation,
+  }
+}
+
 const ACCOUNT_ACTION_MAP: Record<string, 'suspended' | 'silenced' | 'frozen' | 'sensitized'> = {
   suspend: 'suspended',
   silence: 'silenced',
@@ -291,6 +310,8 @@ router.post(
     const { type, ...rest } = req.body
     // Older clients still send `username`; never trusted or forwarded.
     delete rest.username
+    delete rest.from_dry_run
+    delete rest.scores_ref
     const dbAction = ACCOUNT_ACTION_MAP[type]
     const username = dbAction ? await lookupUsername(session, accountId) : null
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/action`, { type, ...rest })
@@ -303,6 +324,7 @@ router.post(
         username: username ?? (result as MastodonAccountResult)?.username ?? null,
         score: null,
         actorUsername: session.token.username,
+        ...dryRunDetails(req.body, session, accountId),
       })
     }
     return result
@@ -324,6 +346,7 @@ router.post(
       username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
+      ...dryRunDetails(req.body, session, accountId),
     })
     return result
   })
@@ -344,6 +367,7 @@ router.post(
       username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
+      ...dryRunDetails(req.body, session, accountId),
     })
     return result
   })
@@ -376,6 +400,7 @@ router.post(
       username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
+      ...dryRunDetails(req.body, session, accountId),
     })
     await notifyReversed(session, accountId, result)
     return result
@@ -397,6 +422,7 @@ router.post(
       username: username ?? (result as MastodonAccountResult)?.username ?? null,
       score: null,
       actorUsername: session.token.username,
+      ...dryRunDetails(req.body, session, accountId),
     })
     await notifyReversed(session, accountId, result)
     return result

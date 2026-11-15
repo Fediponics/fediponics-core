@@ -68,7 +68,7 @@ describe('AppStatsTab — summary table', () => {
 })
 
 describe('AppStatsTab — instance filter', () => {
-  it('lists instances and refetches stats scoped to the selected one', async () => {
+  it('searches instances by what is typed and refetches stats scoped to the picked one', async () => {
     const fetchMock = defaultFetch({
       '/api/app/instances': () => jsonResponse({ instances: [{ instance_id: '1', instance_url: 'https://mastodon.example' }] }),
     })
@@ -76,7 +76,11 @@ describe('AppStatsTab — instance filter', () => {
     render(<AppStatsTab />)
     await screen.findByText('Summary')
 
-    await userEvent.selectOptions(screen.getByRole('combobox'), '1')
+    // No full list up front: only matches for what's typed are fetched.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/app/instances'))).toBe(false)
+    await userEvent.type(screen.getByLabelText('Filter by instance'), 'mast')
+    await waitFor(() => expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain('/api/app/instances?search=mast&limit=20'))
+    await userEvent.click(await screen.findByRole('option', { name: 'mastodon.example' }))
     expect(await screen.findByText(/Showing stats for/)).toBeInTheDocument()
     expect(screen.getAllByText('mastodon.example').length).toBeGreaterThan(0)
     await waitFor(() => {

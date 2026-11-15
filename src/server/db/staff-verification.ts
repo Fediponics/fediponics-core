@@ -1,5 +1,5 @@
 import db, { dbClient } from './client.js'
-import { readCredential } from './tokens.js'
+import { readCredential, storedTokenSql } from './tokens.js'
 import { nowUnix } from './time.js'
 import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
 
@@ -23,7 +23,7 @@ export async function getTokensDueForStaffReverify(verifiedBefore: number, limit
     `SELECT t.id, t.access_token, t.username, i.instance_url, t.app_user_id, t.instance_id
      FROM tokens t
      JOIN instances i ON i.id = t.instance_id
-     WHERE t.access_token != '' AND (t.staff_verified_at IS NULL OR t.staff_verified_at < ?)
+     WHERE ${storedTokenSql('t')} AND (t.staff_verified_at IS NULL OR t.staff_verified_at < ?)
        AND (t.staff_check_next_at IS NULL OR t.staff_check_next_at <= ?)
        AND EXISTS (SELECT 1 FROM sessions s WHERE s.token_id = t.id AND s.last_used_at > ?)
      ORDER BY COALESCE(t.staff_verified_at, 0) ASC
@@ -35,6 +35,11 @@ export async function getTokensDueForStaffReverify(verifiedBefore: number, limit
     const accessToken = readCredential(r.access_token)
     return accessToken ? [{ ...r, stored_token: r.access_token, access_token: accessToken }] : []
   })
+}
+
+// For a check that confirms staff without the role details (checkStaffRole).
+export function markStaffConfirmed(tokenId: string, storedToken: string): void {
+  db.prepare('UPDATE tokens SET staff_verified_at = ? WHERE id = ? AND access_token = ?').run(nowUnix(), tokenId, storedToken)
 }
 
 // Also refreshes role fields, picking up admin/moderator changes.
@@ -54,6 +59,15 @@ export const PROLONGED_FAILURE_COUNT = 5
 export function staffChecksFailingForLong(tokenId: string): boolean {
   const row = db.prepare('SELECT staff_check_failures FROM tokens WHERE id = ?').get(tokenId) as { staff_check_failures: number } | undefined
   return (row?.staff_check_failures ?? 0) >= PROLONGED_FAILURE_COUNT
+}
+
+// How long a confirmed staff role stands in for a check that can't be made.
+export const STAFF_EVIDENCE_MAX_AGE_SECONDS = 30 * 86_400
+
+// Whether this token's staff role was confirmed (at sign-in or by a check) recently enough to rely on.
+export function hasRecentStaffEvidence(tokenId: string): boolean {
+  return !!db.prepare('SELECT 1 FROM tokens WHERE id = ? AND staff_verified_at >= ?')
+    .get(tokenId, nowUnix() - STAFF_EVIDENCE_MAX_AGE_SECONDS)
 }
 
 // Schedules the next attempt; returns the consecutive-failure count.

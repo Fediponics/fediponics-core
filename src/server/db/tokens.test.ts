@@ -76,8 +76,8 @@ describe('getLatestTokenForInstance', () => {
     ).run(db.newId(), instanceId, 'tok-latest', 'Bearer', 'read', 'bob', 2000)
 
     db.setScannerPreferredToken(instanceId, preferred)
-    // Simulate the preferred token being deleted (e.g., via logout)
-    db.deleteToken(preferred)
+    // Simulate the preferred token being signed out
+    db.signOutToken(preferred)
 
     const token = db.getLatestTokenForInstance(instanceId)
     expect(token!.username).toBe('bob')
@@ -226,7 +226,7 @@ describe('getTokensForInstance', () => {
   })
 })
 
-describe('deleteToken / downgradeToken clear onboarding_config too', () => {
+describe('signOutToken / downgradeToken clear onboarding_config too', () => {
   let db: Awaited<ReturnType<typeof getDb>>
   let instanceId: string
   let tokenId: string
@@ -245,14 +245,23 @@ describe('deleteToken / downgradeToken clear onboarding_config too', () => {
     await db.setOnboardingPreferredToken(instanceId, tokenId)
   })
 
-  it('deleteToken does not throw a FK violation when the token is pinned for onboarding, and clears the pin', async () => {
-    expect(() => db.deleteToken(tokenId)).not.toThrow()
+  it('signOutToken does not throw a FK violation when the token is pinned for onboarding, and clears the pin', async () => {
+    expect(() => db.signOutToken(tokenId)).not.toThrow()
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
   })
 
   it('downgradeToken clears the onboarding pin so sending falls back to another token', async () => {
     db.downgradeToken(tokenId)
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
+  })
+})
+
+describe('storedTokenSql', () => {
+  it('builds the check for the known aliases and refuses anything else', async () => {
+    const db = await getDb()
+    expect(db.storedTokenSql()).toBe("tokens.access_token != ''")
+    expect(db.storedTokenSql('t')).toBe("t.access_token != ''")
+    expect(() => db.storedTokenSql("t; DROP TABLE tokens; --" as 't')).toThrow('Unexpected tokens alias')
   })
 })
 
@@ -317,7 +326,7 @@ describe('isTokenInUseByAnyFeature', () => {
   })
 })
 
-describe('deleteToken / downgradeToken clear all pinned-token tables at once', () => {
+describe('signOutToken / downgradeToken clear all pinned-token tables at once', () => {
   it('clears the scanner and onboarding pins together when the same token is pinned in both', async () => {
     const db = await getDb()
     const raw = db.default
@@ -332,7 +341,7 @@ describe('deleteToken / downgradeToken clear all pinned-token tables at once', (
     db.setScannerPreferredToken(instanceId, tokenId)
     await db.setOnboardingPreferredToken(instanceId, tokenId)
 
-    expect(() => db.deleteToken(tokenId)).not.toThrow()
+    expect(() => db.signOutToken(tokenId)).not.toThrow()
     expect(db.getScannerPreferredTokenId(instanceId)).toBeNull()
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
   })
@@ -394,6 +403,22 @@ describe('disconnectToken', () => {
     // The other instance still has the user's token, so keeps its own.
     expect(prev(otherInstance)).toEqual({ prev_client_id: 'old-cid', prev_client_secret: 'old-secret' })
     expect(role(last.appUserId)).toBeDefined()
+  })
+
+  it('clears the registration when only signed-out people remain, but keeps the role a signed-out row holds', async () => {
+    const { db, addUser, credentials, role } = await setup()
+    const signedOut = addUser('admin')
+    db.signOutToken(signedOut.tokenId)
+    const last = addUser('user')
+    // The same person, signed out here but still holding the role through this row.
+    const raw = db.default
+    raw.prepare('UPDATE tokens SET app_user_id = ? WHERE id = ?').run(signedOut.appUserId, last.tokenId)
+
+    db.disconnectToken(last.tokenId)
+
+    expect(credentials().client_id).toBe('')
+    expect(role(signedOut.appUserId)).toBeDefined()
+    expect(raw.prepare('SELECT 1 FROM tokens WHERE id = ?').get(signedOut.tokenId)).toBeDefined()
   })
 
   it('does nothing for a token that is already gone', async () => {

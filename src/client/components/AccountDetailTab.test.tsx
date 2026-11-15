@@ -177,8 +177,7 @@ describe('AccountDetailTab — admin details', () => {
 })
 
 describe('AccountDetailTab — moderation actions', () => {
-  it('confirms before performing a destructive action and refetches on success', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  it('confirms in a modal before performing a destructive action and refetches on success', async () => {
     const fetchMock = defaultFetch({
       'POST /api/admin/accounts/a1/action': () => jsonResponse({}),
     })
@@ -187,26 +186,26 @@ describe('AccountDetailTab — moderation actions', () => {
     await screen.findByText('Alice')
 
     await userEvent.click(screen.getByRole('button', { name: 'Suspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Suspend account' }))
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url]) => url === '/api/admin/accounts/a1/action')
       expect(call).toBeDefined()
-      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ type: 'suspend', username: 'alice' })
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ type: 'suspend', username: 'alice', send_email_notification: true })
     })
   })
 
-  it('does not perform the action when the confirm dialog is cancelled', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
+  it('does not perform the action when the modal is cancelled', async () => {
     const fetchMock = defaultFetch()
     vi.stubGlobal('fetch', fetchMock)
     renderTab()
     await screen.findByText('Alice')
 
     await userEvent.click(screen.getByRole('button', { name: 'Silence' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/admin/accounts/a1/action')).toBe(false)
   })
 
   it('shows Unsuspend for a suspended account and reverses it', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const fetchMock = defaultFetch({
       'GET /api/admin/accounts/a1': () => jsonResponse(account({ suspended: true })),
       'POST /api/admin/accounts/a1/unsuspend': () => jsonResponse({}),
@@ -216,11 +215,11 @@ describe('AccountDetailTab — moderation actions', () => {
     await screen.findByText('Alice')
 
     await userEvent.click(screen.getByRole('button', { name: 'Unsuspend' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Unsuspend account' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/accounts/a1/unsuspend', expect.objectContaining({ method: 'POST' })))
   })
 
   it('shows Approve and Reject for pending local accounts', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const fetchMock = defaultFetch({
       'GET /api/admin/accounts/a1': () => jsonResponse(account({ approved: false })),
       'POST /api/admin/accounts/a1/approve': () => jsonResponse({}),

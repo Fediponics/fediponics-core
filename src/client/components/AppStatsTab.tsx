@@ -9,8 +9,18 @@ import {
   emptyRow, wrapMonth, YearNav, MonthNav, ChartControls, ChecksChart, ActionChart,
 } from './scanner/StatsCharts.tsx'
 import SignalBreakdownPanel from './scanner/SignalBreakdownPanel.tsx'
+import { SearchPicker, type PickerOption } from './SearchPicker.tsx'
 
 type InstanceOption = { instance_id: string; instance_url: string }
+
+const INSTANCE_SEARCH_LIMIT = 20
+
+async function searchInstances(query: string): Promise<PickerOption[]> {
+  const res = await apiFetch(`/api/app/instances?search=${encodeURIComponent(query)}&limit=${INSTANCE_SEARCH_LIMIT}`)
+  if (!res.ok) throw new Error(`status ${res.status}`)
+  const { instances } = await res.json() as { instances: InstanceOption[] }
+  return instances.map(i => ({ id: i.instance_id, label: new URL(i.instance_url).hostname }))
+}
 
 function instanceQuery(instanceId: string | null): string {
   return instanceId != null ? `&instance_id=${instanceId}` : ''
@@ -21,8 +31,8 @@ export default function AppStatsTab({ instanceHost }: { instanceHost?: string | 
   const currentYear = now.getFullYear()
   const currentMonth = now.getMonth() + 1
 
-  const [instances, setInstances] = useState<InstanceOption[]>([])
-  const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null)
+  const [selectedInstance, setSelectedInstance] = useState<PickerOption | null>(null)
+  const selectedInstanceId = selectedInstance?.id ?? null
 
   const [stats, setStats] = useState<ScannerStats | null>(null)
   const [statsHistory, setStatsHistory] = useState<ScannerStatsHistoryRow[] | null>(null)
@@ -63,12 +73,6 @@ export default function AppStatsTab({ instanceHost }: { instanceHost?: string | 
   }, [])
 
   useEffect(() => {
-    apiFetch('/api/app/instances?limit=500')
-      .then(r => r.ok ? r.json() : null)
-      .then(d => d && setInstances(d.instances))
-  }, [])
-
-  useEffect(() => {
     setStats(null)
     setStatsHistory(null)
     setDailyData([])
@@ -99,8 +103,7 @@ export default function AppStatsTab({ instanceHost }: { instanceHost?: string | 
   }
 
 
-  const selectedInstance = instances.find(i => i.instance_id === selectedInstanceId)
-  const selectedLabel = selectedInstance ? new URL(selectedInstance.instance_url).hostname : 'All instances'
+  const selectedLabel = selectedInstance?.label ?? 'All instances'
 
   if (!stats) return <div className="text-center py-12 text-gray-400">Loading…</div>
 
@@ -142,32 +145,14 @@ export default function AppStatsTab({ instanceHost }: { instanceHost?: string | 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-bold text-gray-900">App Statistics</h2>
         <div className="flex items-center gap-2">
-          <span className="text-xs text-gray-400">Filter by instance</span>
-          <div className="relative">
-            <select
-              value={selectedInstanceId ?? ''}
-              onChange={e => setSelectedInstanceId(e.target.value ? e.target.value : null)}
-              className="text-sm border border-gray-200 rounded-lg pl-3 pr-8 py-1.5 bg-white text-gray-700 appearance-none cursor-pointer hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-300"
-            >
-              <option value="">All instances</option>
-              {instances.map(inst => (
-                <option key={inst.instance_id} value={inst.instance_id}>
-                  {new URL(inst.instance_url).hostname}
-                </option>
-              ))}
-            </select>
-            <svg className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-            </svg>
-          </div>
-          {selectedInstanceId != null && (
-            <button
-              onClick={() => setSelectedInstanceId(null)}
-              className="text-xs text-indigo-600 hover:underline"
-            >
-              Clear
-            </button>
-          )}
+          <label htmlFor="app-stats-instance" className="text-xs text-gray-400">Filter by instance</label>
+          <SearchPicker
+            id="app-stats-instance"
+            value={selectedInstance}
+            onChange={setSelectedInstance}
+            search={searchInstances}
+            placeholder="All instances"
+          />
         </div>
       </div>
 

@@ -12,9 +12,8 @@ import { fetchLiveAccountStatuses, mergeLiveStatus } from './scanner/lastScanLiv
 import { CopyResultsButton } from './CopyResultsButton.tsx'
 import { formatScanResultMarkdown } from '../lib/scanResultMarkdown.ts'
 import { refreshTabBadges } from '../lib/useTabBadges.ts'
+import { useAccountActionConfirm } from './useAccountActionConfirm.tsx'
 
-type ActionType = 'silence' | 'disable' | 'suspend'
-type ReverseAction = 'unsuspend' | 'unsilence'
 type SortKey = 'signup' | 'score' | 'username'
 type SortDir = 'asc' | 'desc'
 
@@ -88,6 +87,8 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
   const [ipqsApiCalls, setIpqsApiCalls] = useState<number | null>(null)
   const [ipqsCacheHits, setIpqsCacheHits] = useState<number | null>(null)
   const [results, setResults] = useState<AccountScanResult[] | null>(null)
+  // From the live account fetch; for the warning presets' {display_name}.
+  const [displayNames, setDisplayNames] = useState<Map<string, string>>(new Map())
   const [loadError, setLoadError] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [page, setPage] = useState(0)
@@ -142,6 +143,7 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
       if (token !== loadTokenRef.current) return  // nosemgrep: ajinabraham.njsscan.crypto.timing_attack_node.node_timing_attack
       setLoadError(false)
       setResults(mergeLiveStatus(scanResults, liveById))
+      setDisplayNames(new Map([...liveById].map(([id, a]) => [id, a.account?.display_name ?? ''])))
     } catch (err) {
       if (token !== loadTokenRef.current) return  // nosemgrep: ajinabraham.njsscan.crypto.timing_attack_node.node_timing_attack
       console.warn('ReviewLogTab: load failed', err)
@@ -150,35 +152,6 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
   }, [])
 
   useEffect(() => { setPage(0); load() }, [load, refreshKey])
-
-  const performAction = async (accountId: string, type: ActionType, username: string | null) => {
-    if (!confirm(`Perform action "${type}" on @${username ?? accountId}?`)) return
-    setActionLoading(accountId)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/action`, { method: 'POST', json: { type, username } })
-      removeFromList(accountId)
-      navigate(`/${hostname}/accounts/${accountId}`)
-    } catch (err) {
-      alertApiError(err, 'Action failed')
-    } finally {
-      setActionLoading(null)
-    }
-  }
-
-  const reverseAction = async (accountId: string, action: ReverseAction, username: string | null) => {
-    const label = action === 'unsuspend' ? 'Unsuspend' : 'Unsilence'
-    if (!confirm(`${label} @${username ?? accountId}?`)) return
-    setActionLoading(accountId)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/${action}`, { method: 'POST', json: { username } })
-      removeFromList(accountId)
-      navigate(`/${hostname}/accounts/${accountId}`)
-    } catch (err) {
-      alertApiError(err, `${label} failed`)
-    } finally {
-      setActionLoading(null)
-    }
-  }
 
   const approve = async (accountId: string, username: string | null) => {
     setActionLoading(accountId)
@@ -193,18 +166,14 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
     }
   }
 
-  const reject = async (accountId: string, username: string | null) => {
-    if (!confirm(`Reject signup for @${username ?? accountId}? This will delete the pending account.`)) return
-    setActionLoading(accountId)
-    try {
-      await apiSend(`/api/admin/accounts/${accountId}/reject`, { method: 'POST', json: { username } })
+  const { ask, modal } = useAccountActionConfirm({
+    instanceHost: hostname,
+    onBusy: setActionLoading,
+    onDone: ({ action, accountId }) => {
       removeFromList(accountId)
-    } catch (err) {
-      alertApiError(err, 'Reject failed')
-    } finally {
-      setActionLoading(null)
-    }
-  }
+      if (action !== 'reject') navigate(`/${hostname}/accounts/${accountId}`)
+    },
+  })
 
   const toggleRow = (id: string) => {
     setExpanded((prev) => {
@@ -410,7 +379,7 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
                                       Approve
                                     </button>
                                     <button
-                                      onClick={() => reject(r.account_id, r.username)}
+                                      onClick={() => ask({ action: 'reject', accountId: r.account_id, username: r.username, displayName: displayNames.get(r.account_id) })}
                                       disabled={busy}
                                       className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50"
                                     >
@@ -420,14 +389,14 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
                                 )}
                                 {s.silenced
                                   ? <button
-                                      onClick={() => reverseAction(r.account_id, 'unsilence', r.username)}
+                                      onClick={() => ask({ action: 'unsilence', accountId: r.account_id, username: r.username, displayName: displayNames.get(r.account_id) })}
                                       disabled={busy}
                                       className="px-2.5 py-1 bg-orange-500 text-white text-xs font-medium rounded-lg hover:bg-orange-600 disabled:opacity-50"
                                     >
                                       Unsilence
                                     </button>
                                   : <button
-                                      onClick={() => performAction(r.account_id, 'silence', r.username)}
+                                      onClick={() => ask({ action: 'silence', accountId: r.account_id, username: r.username, displayName: displayNames.get(r.account_id) })}
                                       disabled={busy}
                                       className="px-2.5 py-1 bg-orange-50 text-orange-700 text-xs rounded-lg hover:bg-orange-100 disabled:opacity-50"
                                     >
@@ -437,7 +406,7 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
                                 {s.disabled
                                   ? <span className="px-2.5 py-1 bg-gray-500 text-white text-xs font-medium rounded-lg" title="Can only be unfrozen on the Mastodon account page">Frozen</span>
                                   : <button
-                                      onClick={() => performAction(r.account_id, 'disable', r.username)}
+                                      onClick={() => ask({ action: 'disable', accountId: r.account_id, username: r.username, displayName: displayNames.get(r.account_id) })}
                                       disabled={busy}
                                       className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs rounded-lg hover:bg-gray-200 disabled:opacity-50"
                                     >
@@ -446,14 +415,14 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
                                 }
                                 {s.suspended
                                   ? <button
-                                      onClick={() => reverseAction(r.account_id, 'unsuspend', r.username)}
+                                      onClick={() => ask({ action: 'unsuspend', accountId: r.account_id, username: r.username, displayName: displayNames.get(r.account_id) })}
                                       disabled={busy}
                                       className="px-2.5 py-1 bg-red-600 text-white text-xs font-medium rounded-lg hover:bg-red-700 disabled:opacity-50"
                                     >
                                       Unsuspend
                                     </button>
                                   : <button
-                                      onClick={() => performAction(r.account_id, 'suspend', r.username)}
+                                      onClick={() => ask({ action: 'suspend', accountId: r.account_id, username: r.username, displayName: displayNames.get(r.account_id) })}
                                       disabled={busy}
                                       className="px-2.5 py-1 bg-red-50 text-red-700 text-xs rounded-lg hover:bg-red-100 disabled:opacity-50"
                                     >
@@ -498,6 +467,7 @@ export default function ReviewLogTab({ instanceUrl }: Props) {
         </div>
         </div>
       )}
+      {modal}
     </div>
   )
 }

@@ -78,6 +78,43 @@ describe('useVersionCheck', () => {
       expect(result.current.updateAvailable).toBe(false)
     })
 
+    describe('installed after this page loaded', () => {
+      let entry: HTMLScriptElement
+      beforeEach(() => {
+        entry = document.head.appendChild(document.createElement('script'))
+        entry.type = 'module'
+        entry.src = '/assets/index-new.js'
+      })
+      afterEach(() => { entry.remove() })
+
+      function serveWorkerScript(manifestEntry: string) {
+        const fetchMock = vi.fn(async () => new Response(`precacheAndRoute([{url:"${manifestEntry}",revision:null}])`))
+        vi.stubGlobal('fetch', fetchMock)
+        return fetchMock
+      }
+
+      it('takes over silently when it precaches the build this page runs', async () => {
+        const fetchMock = serveWorkerScript('assets/index-new.js')
+        const { result } = await renderVersionCheck()
+        const waiting = Object.assign(worker(), { scriptURL: '/sw.js' })
+        registration.waiting = waiting
+        act(() => { swOptions.onNeedRefresh!() })
+        await waitFor(() => expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' }))
+        expect(fetchMock).toHaveBeenCalledWith('/sw.js', { cache: 'no-store' })
+        expect(result.current.updateAvailable).toBe(false)
+      })
+
+      it('prompts when it precaches a different build', async () => {
+        serveWorkerScript('assets/index-newer.js')
+        const { result } = await renderVersionCheck()
+        const waiting = Object.assign(worker(), { scriptURL: '/sw.js' })
+        registration.waiting = waiting
+        act(() => { swOptions.onNeedRefresh!() })
+        await waitFor(() => expect(result.current.updateAvailable).toBe(true))
+        expect(waiting.postMessage).not.toHaveBeenCalled()
+      })
+    })
+
     it('still prompts when a newer worker replaced the one waiting at load', async () => {
       registration.waiting = worker()
       const { result } = await renderVersionCheck()

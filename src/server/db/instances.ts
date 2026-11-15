@@ -3,6 +3,7 @@ import { encrypt, decrypt } from '../encryption.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
 import { escapeLikePattern } from './like-utils.js'
+import { ERASED_CREDENTIAL, storedTokenSql } from './tokens.js'
 import { ensureScannerConfigRow, resetSignalBaselineIfUnsaved } from './scanner-config.js'
 import { runInstanceCreatedHooks, runInstanceActivatedHooks } from '../instance-hooks.js'
 
@@ -41,6 +42,7 @@ export interface InstanceListItem {
   instance_id: string
   instance_url: string
   created_at: number
+  // Users holding a token; signed-out rows aren't counted.
   user_count: number
   scanner_enabled: boolean
   active_users: number | null
@@ -62,6 +64,8 @@ export interface InstanceDetail {
     app_user_id: string | null
     app_role: string | null
     created_at: number | null
+    // Signed out: no token stored, only the row linking them to their app user.
+    signed_out: boolean
   }[]
 }
 
@@ -102,7 +106,7 @@ export function listInstances(opts: { search?: string; limit?: number; offset?: 
   const { c: total } = db.prepare(`SELECT COUNT(*) as c FROM instances i ${where}`).get(...searchParam) as { c: number }
   const rows = db.prepare(`
     SELECT i.id AS instance_id, i.instance_url, i.created_at,
-           COUNT(t.id) AS user_count,
+           COUNT(CASE WHEN ${storedTokenSql('t')} THEN 1 END) AS user_count,
            COALESCE(s.enabled, 0) AS scanner_enabled,
            i.active_users
     FROM instances i
@@ -126,16 +130,16 @@ export function getInstanceDetail(instanceId: string): InstanceDetail | null {
   if (!inst) return null
   const users = db.prepare(`
     SELECT t.id AS token_id, t.username, t.display_name, t.role AS mastodon_role,
-           t.app_user_id, t.created_at, aur.role AS app_role
+           t.app_user_id, t.created_at, aur.role AS app_role, t.access_token = ? AS signed_out
     FROM tokens t
     LEFT JOIN app_user_roles aur ON aur.app_user_id = t.app_user_id
     WHERE t.instance_id = ?
     ORDER BY t.username
-  `).all(instanceId) as InstanceDetail['users']
+  `).all(ERASED_CREDENTIAL, instanceId) as (Omit<InstanceDetail['users'][number], 'signed_out'> & { signed_out: number })[]
   return {
     instance_id: inst.id, instance_url: inst.instance_url, created_at: inst.created_at,
     notes: inst.notes, active_users: inst.active_users, active_users_updated_at: inst.active_users_updated_at,
-    has_credentials: !!inst.client_id, users,
+    has_credentials: !!inst.client_id, users: users.map(u => ({ ...u, signed_out: u.signed_out === 1 })),
   }
 }
 
@@ -216,6 +220,12 @@ export function getAllInstanceUrls(): string[] {
     .map(r => r.instance_url)
 }
 
+// Instances set up: the ones isInstanceActivated is true for.
+export function getActivatedInstanceUrls(): string[] {
+  return (db.prepare('SELECT instance_url FROM instances WHERE activated_at IS NOT NULL').all() as { instance_url: string }[])
+    .map(r => r.instance_url)
+}
+
 export function insertInstance(instanceUrl: string, clientId: string, clientSecret: string, scope: string): Instance {
   const id = newId()
   setUpNewInstance(id, () => {
@@ -237,8 +247,13 @@ export function setUpNewInstance(id: string, insertRow: () => void): void {
 }
 
 export function isInstanceActivated(instanceId: string): boolean {
+  return getInstanceActivatedAt(instanceId) != null
+}
+
+// Unix seconds of the first sign-in that activated the instance; null if nobody has yet.
+export function getInstanceActivatedAt(instanceId: string): number | null {
   const row = db.prepare('SELECT activated_at FROM instances WHERE id = ?').get(instanceId) as { activated_at: number | null } | undefined
-  return row?.activated_at != null
+  return row?.activated_at ?? null
 }
 
 // True only for the sign-in that activates the instance for the first time.

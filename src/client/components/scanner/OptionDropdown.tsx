@@ -10,11 +10,19 @@ interface Props {
   // disabled with a lock icon, and lockedNote shows once below the list.
   isLocked?: (v: number) => boolean
   lockedNote?: ReactNode
+  // 'onColor' blends the closed button into a coloured or patterned background.
+  tone?: 'default' | 'onColor'
 }
+
+const BUTTON_TONE = {
+  default: 'border-gray-200 bg-white text-gray-900 focus:ring-indigo-500',
+  onColor: 'border-white/40 bg-black/25 backdrop-blur-sm text-white hover:bg-black/35 focus:ring-white/70',
+}
+const CHEVRON_TONE = { default: 'text-gray-400', onColor: 'text-white/80' }
 
 // Custom dropdown (not a native <select>) for a discrete numeric picker,
 // with optional per-option locking for plan-gated choices.
-export function OptionDropdown({ value, onChange, options, formatLabel, isLocked, lockedNote }: Props) {
+export function OptionDropdown({ value, onChange, options, formatLabel, isLocked, lockedNote, tone = 'default' }: Props) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const anyLocked = isLocked != null && options.some((v) => isLocked(v))
@@ -33,10 +41,10 @@ export function OptionDropdown({ value, onChange, options, formatLabel, isLocked
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-1.5 px-2 py-1 border border-gray-200 rounded-lg text-sm bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        className={`flex items-center gap-1.5 px-2 py-1 border rounded-lg text-sm focus:outline-none focus:ring-2 ${BUTTON_TONE[tone]}`}
       >
         {formatLabel(value)}
-        <span className="text-gray-400 text-xs">{open ? '▴' : '▾'}</span>
+        <span className={`${CHEVRON_TONE[tone]} text-xs`}>{open ? '▴' : '▾'}</span>
       </button>
       {open && (
         <div className="absolute z-20 mt-1 min-w-[9rem] bg-white border border-gray-200 rounded-lg shadow-lg overflow-hidden">
