@@ -37,6 +37,20 @@ describe('runRetentionSweep', () => {
     expect(count('domain_rdap_cache')).toBe(0)
   })
 
+  it('deletes expired sessions', async () => {
+    const instanceId = env.db.newId()
+    env.rawDb.prepare("INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, 'https://s.example', 'c', 's')").run(instanceId)
+    const tokenId = env.db.newId()
+    env.rawDb.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, 't', 'Bearer', 'read')").run(tokenId, instanceId)
+    await env.db.createSession(tokenId)
+    await env.db.createSession(tokenId)
+    env.rawDb.prepare('UPDATE sessions SET last_used_at = ?').run(Math.floor(Date.now() / 1000) - 40 * 86400)
+
+    await env.runRetentionSweep()
+
+    expect(count('sessions')).toBe(1)
+  })
+
   it('keeps rows that have not expired', async () => {
     await env.db.setIpqsCacheEntry('ip', '203.0.113.7', { fraud_score: 1 })
     await env.db.setSfsCacheEntry('a@example.com', 3)

@@ -25,6 +25,50 @@ describe('sessions', () => {
     ).run(tokenId, instanceId, 'tok123', 'Bearer', 'read')
   })
 
+  describe('pruneExpiredSessions', () => {
+    const DAY = 86400
+    const now = () => Math.floor(Date.now() / 1000)
+    const sessionAged = async (token: string, daysAgo: number) => {
+      const id = await db.createSession(token)
+      db.default.prepare('UPDATE sessions SET last_used_at = ? WHERE id = ?').run(now() - daysAgo * DAY, db.hashSessionId(id))
+      return id
+    }
+    const remaining = () => (db.default.prepare('SELECT id FROM sessions').all() as { id: string }[]).map(r => r.id)
+
+    it('deletes expired sessions but keeps each token\'s most recent one', async () => {
+      const live = await sessionAged(tokenId, 1)
+      await sessionAged(tokenId, 40)
+      await sessionAged(tokenId, 60)
+      await db.pruneExpiredSessions()
+      expect(remaining()).toEqual([db.hashSessionId(live)])
+    })
+
+    it('keeps the most recent session of a token whose sessions have all expired', async () => {
+      const latest = await sessionAged(tokenId, 35)
+      await sessionAged(tokenId, 90)
+      await db.pruneExpiredSessions()
+      expect(remaining()).toEqual([db.hashSessionId(latest)])
+    })
+
+    it('keeps exactly one of two expired sessions last used at the same moment', async () => {
+      await sessionAged(tokenId, 40)
+      await sessionAged(tokenId, 40)
+      await db.pruneExpiredSessions()
+      expect(remaining()).toHaveLength(1)
+    })
+
+    it('leaves every live session alone, and other tokens\' sessions to themselves', async () => {
+      const otherToken = db.newId()
+      db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope) SELECT ?, instance_id, 't2', 'Bearer', 'read' FROM tokens WHERE id = ?")
+        .run(otherToken, tokenId)
+      const a = await sessionAged(tokenId, 1)
+      const b = await sessionAged(tokenId, 29)
+      const other = await sessionAged(otherToken, 50)
+      await db.pruneExpiredSessions()
+      expect(remaining().sort()).toEqual([a, b, other].map(db.hashSessionId).sort())
+    })
+  })
+
   it('getSessionById refuses a session whose user is blocked on that instance', async () => {
     const rawDb = db.default
     rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('mallory', tokenId)

@@ -66,6 +66,21 @@ export async function deleteSessionById(sessionId: string): Promise<void> {
   await dbClient.run('DELETE FROM sessions WHERE id = ?', [hashSessionId(sessionId)])
 }
 
+// Expired sessions can't be used, but nothing else deletes them. Each token
+// keeps its most recent one: the admin user list and "last seen" read them.
+export async function pruneExpiredSessions(): Promise<void> {
+  await dbClient.run(`
+    DELETE FROM sessions
+    WHERE last_used_at <= ?
+      AND EXISTS (
+        SELECT 1 FROM sessions newer
+        WHERE newer.token_id = sessions.token_id
+          AND (newer.last_used_at > sessions.last_used_at
+            OR (newer.last_used_at = sessions.last_used_at AND newer.id > sessions.id))
+      )
+  `, [nowUnix() - SESSION_MAX_AGE_SECONDS])
+}
+
 // Read-only: unlike getSessionById, polling this doesn't keep a session alive.
 export async function isSessionLive(sessionId: string): Promise<boolean> {
   const row = await dbClient.get(
