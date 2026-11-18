@@ -121,6 +121,13 @@ describe('mastodonRequest', () => {
       .rejects.toThrow(`Mastodon POST ${PATH} → 403`)
   })
 
+  it('treats an unreachable instance as transient, like a timeout', async () => {
+    const m = await undiciFetchMock()
+    m.mockRejectedValue(new TypeError('fetch failed', { cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }))
+    const err = await mastodonRequest(INSTANCE, TOKEN, PATH, 'POST', { type: 'suspend' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ name: 'TimeoutError', message: `Could not reach example.social (UND_ERR_CONNECT_TIMEOUT): POST ${PATH}` })
+  })
+
   it('merges extraHeaders into the request headers', async () => {
     await mockFetch(200, {}, {})
     await mastodonRequest(INSTANCE, TOKEN, PATH, 'POST', { type: 'suspend' }, { 'Idempotency-Key': 'abc' })

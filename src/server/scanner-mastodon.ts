@@ -197,6 +197,8 @@ export async function mastodonRequest(
     if (err instanceof Error && err.name === 'TimeoutError') {
       throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: ${method} ${path}`), { name: 'TimeoutError' })
     }
+    const code = unreachableCode(err)
+    if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): ${method} ${path}`), { name: 'TimeoutError' })
     throw err
   }
 
@@ -297,6 +299,8 @@ export async function uploadMedia(
     if (err instanceof Error && err.name === 'TimeoutError') {
       throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: POST /api/v2/media`), { name: 'TimeoutError' })
     }
+    const code = unreachableCode(err)
+    if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): POST /api/v2/media`), { name: 'TimeoutError' })
     throw err
   }
   if (res.status === 429) throw new RateLimitError(res.headers.get('x-ratelimit-reset'))
