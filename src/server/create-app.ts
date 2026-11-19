@@ -566,8 +566,9 @@ export async function startServer(app: express.Express, options: StartServerOpti
     startOnboardingTick()
     startStaffReverifyTick(options.onStaffRoleLost)
     startRetentionSweep(options.retentionTasks)
-    // Tells PM2 (wait_ready: true) the process is actually listening, so it
-    // doesn't tear down the previous instance until this one is up.
+    // Tells PM2 (wait_ready: true) the process is actually listening, so a
+    // restart only counts as done once it is. With one forked process the
+    // old one is already stopped by then; Caddy holds requests meanwhile.
     process.send?.('ready')
   })
 
