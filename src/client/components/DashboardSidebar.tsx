@@ -6,6 +6,7 @@ import AccountSidebarInfo from 'saas_else_core/components/AccountSidebarInfo'
 import AdminLinks from 'saas_else_core/components/AdminLinks'
 import FooterLinks from 'saas_else_core/components/FooterLinks'
 import type { DashboardTabDef } from '../lib/appTabs.tsx'
+import type { TabBadge } from '../lib/useTabBadges.ts'
 
 
 export interface ScannerStatus { enabled: boolean; is_scanning: boolean }
@@ -22,7 +23,7 @@ function NavButton({ tab, active, onClick, scannerStatus, small, badge }: {
   onClick: () => void
   scannerStatus: ScannerStatus | null
   small?: boolean
-  badge?: string
+  badge?: TabBadge
 }) {
   return (
     <button
@@ -35,9 +36,10 @@ function NavButton({ tab, active, onClick, scannerStatus, small, badge }: {
     >
       <span>{tab.icon}</span>
       <span className="flex-1">{tab.label}</span>
+      {/* Keyed on pulse so the pop replays each time the underlying list changes. */}
       {badge && (
-        <span className={`min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-xs font-semibold text-center tabular-nums ${BADGE_TONES[tab.id] ?? 'bg-gray-200/80 text-gray-700'}`}>
-          {badge}
+        <span key={badge.pulse} className={`min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-xs font-semibold text-center tabular-nums ${badge.pulse > 0 ? 'motion-safe:animate-badge-pop' : ''} ${BADGE_TONES[tab.id] ?? 'bg-gray-200/80 text-gray-700'}`}>
+          {badge.label}
         </span>
       )}
       {tab.id === 'bot_scanner' && scannerStatus && (
@@ -81,7 +83,7 @@ interface DashboardSidebarProps {
   onCloseNav: () => void
   onHello?: (e: React.MouseEvent<HTMLElement>) => void
   // Count shown beside an instance tab, keyed by tab id.
-  tabBadges?: Record<string, string>
+  tabBadges?: Record<string, TabBadge>
 }
 
 export default function DashboardSidebar({

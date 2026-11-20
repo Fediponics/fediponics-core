@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import ReportsTab from './ReportsTab.tsx'
 
-const { refreshTabBadges } = vi.hoisted(() => ({ refreshTabBadges: vi.fn() }))
-vi.mock('../lib/useTabBadges.ts', () => ({ refreshTabBadges }))
+const { refreshTabBadges, reportsCountListeners } = vi.hoisted(() => ({
+  refreshTabBadges: vi.fn(),
+  reportsCountListeners: new Set<() => void>(),
+}))
+vi.mock('../lib/useTabBadges.ts', () => ({
+  refreshTabBadges,
+  onOpenReportsChanged: (listener: () => void) => {
+    reportsCountListeners.add(listener)
+    return () => reportsCountListeners.delete(listener)
+  },
+}))
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -246,7 +255,8 @@ describe('ReportsTab — resolve / reopen', () => {
     refreshTabBadges.mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Resolve' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/admin/reports/1/resolve', expect.objectContaining({ method: 'POST' })))
-    await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(refreshTabBadges).toHaveBeenCalledWith({ quiet: true }))
+    expect(refreshTabBadges).toHaveBeenCalledTimes(1)
   })
 
   it('tells the moderator when resolving fails, and leaves the report open', async () => {
@@ -345,5 +355,48 @@ describe('ReportsTab — pagination', () => {
     await userEvent.click(screen.getAllByRole('button', { name: 'Next →' })[0])
     expect(await screen.findByText('@other')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: '« First' })[0]).toBeInTheDocument()
+  })
+})
+
+describe('ReportsTab — sidebar report changes', () => {
+  it('drops a background reload that lands after a newer foreground load', async () => {
+    let releaseStale: (() => void) | undefined
+    let call = 0
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/admin/reports?limit=20': () => {
+        call += 1
+        if (call === 1) return jsonResponse({ data: [report({ id: '1' })], nextMaxId: null })
+        // The background reload: held until after the resolved view has loaded.
+        const stale = jsonResponse({ data: [report({ id: '9', target_account: { ...report().target_account, username: 'stale' } })], nextMaxId: null })
+        return new Promise(resolve => { releaseStale = () => resolve(stale) })
+      },
+      'GET /api/admin/reports?limit=20&resolved=true': () => jsonResponse({ data: [], nextMaxId: null }),
+    }))
+    renderTab()
+    await screen.findByText('Target User')
+
+    act(() => reportsCountListeners.forEach(l => l()))
+    await waitFor(() => expect(releaseStale).toBeDefined())
+    await userEvent.click(screen.getByRole('checkbox'))
+    expect(await screen.findByText('No resolved reports')).toBeInTheDocument()
+
+    await act(async () => { releaseStale!() })
+    expect(screen.queryByText('@stale')).not.toBeInTheDocument()
+    expect(screen.getByText('No resolved reports')).toBeInTheDocument()
+  })
+
+  it('reloads the current page in the background when the open reports change', async () => {
+    let data = [report({ id: '1' })]
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/admin/reports?limit=20': () => jsonResponse({ data, nextMaxId: null }),
+    }))
+    renderTab()
+    await screen.findByText('Target User')
+
+    data = [report({ id: '2', target_account: { ...report().target_account, username: 'newcomer' } })]
+    act(() => reportsCountListeners.forEach(l => l()))
+
+    expect(screen.queryByText('Loading reports...')).not.toBeInTheDocument()
+    expect(await screen.findByText('@newcomer')).toBeInTheDocument()
   })
 })

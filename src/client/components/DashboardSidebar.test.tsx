@@ -19,7 +19,11 @@ function tab(id: string, label = id, icon = '🔧', parentId?: string): Dashboar
 const settingsTab = tab('settings', 'Settings', '⚙️')
 
 function renderSidebar(props: Partial<ComponentProps<typeof DashboardSidebar>> = {}) {
-  return render(
+  return render(sidebarElement(props))
+}
+
+function sidebarElement(props: Partial<ComponentProps<typeof DashboardSidebar>> = {}) {
+  return (
     <MemoryRouter>
       <DashboardSidebar
         auth={auth()}
@@ -217,9 +221,22 @@ describe('DashboardSidebar — tab badges', () => {
   it('shows a badge beside the matching instance tab only', () => {
     renderSidebar({
       instanceTabs: [tab('review_log', 'Review Log', '🔍'), tab('reports', 'Reports', '🚩')],
-      tabBadges: { reports: '10+' },
+      tabBadges: { reports: { label: '10+', pulse: 0 } },
     })
     expect(screen.getByText('Reports').closest('button')).toHaveTextContent('10+')
     expect(screen.getByText('Review Log').closest('button')!.textContent).toBe('🔍Review Log')
+  })
+
+  it('animates a badge only once its list has changed', () => {
+    const { rerender } = renderSidebar({
+      instanceTabs: [tab('reports', 'Reports', '🚩')],
+      tabBadges: { reports: { label: '3', pulse: 0 } },
+    })
+    expect(screen.getByText('3')).not.toHaveClass('motion-safe:animate-badge-pop')
+    rerender(sidebarElement({
+      instanceTabs: [tab('reports', 'Reports', '🚩')],
+      tabBadges: { reports: { label: '3', pulse: 1 } },
+    }))
+    expect(screen.getByText('3')).toHaveClass('motion-safe:animate-badge-pop')
   })
 })
