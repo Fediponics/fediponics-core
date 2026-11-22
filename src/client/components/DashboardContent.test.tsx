@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useEffect } from 'react'
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { AuthStatus } from '../auth-types.ts'
 
@@ -17,6 +17,8 @@ vi.mock('saas_else_core/components/DashboardNotices', () => ({ default: () => nu
 vi.mock('saas_else_core/components/TermsNoticeBanner', () => ({ default: () => null }))
 vi.mock('saas_else_core/components/DashboardFooter', () => ({ default: () => null }))
 vi.mock('saas_else_core/components/OverviewBillboard', () => ({ default: () => null }))
+vi.mock('./timeline-scan/TimelineScanTab.tsx', () => ({ default: () => <p>timeline scan page</p> }))
+vi.mock('saas_else_core/components/FeatureUpsell', () => ({ default: ({ feature }: { feature: string }) => <p>upsell:{feature}</p> }))
 
 import DashboardContent from './DashboardContent.tsx'
 
@@ -56,5 +58,21 @@ describe('DashboardContent on an instance switch', () => {
     const { rerender } = render(content(auth('https://a.social')))
     rerender(content({ ...auth('https://a.social'), username: 'alice2' }))
     expect(mounts.appTab).toBe(1)
+  })
+})
+
+describe('DashboardContent plan gates', () => {
+  it('shows the upgrade page in place of Timeline Scan on a plan without it', () => {
+    render(content({ ...auth('https://a.social'), entitlements: { timelineScan: false } as AuthStatus['entitlements'] }, 'timeline_scan'))
+    expect(screen.getByText('upsell:timeline_scan')).toBeTruthy()
+    expect(screen.queryByText('timeline scan page')).toBeNull()
+  })
+
+  it('shows Timeline Scan on a plan with it, and where there are no plans', () => {
+    const { unmount } = render(content({ ...auth('https://a.social'), entitlements: { timelineScan: true } as AuthStatus['entitlements'] }, 'timeline_scan'))
+    expect(screen.getByText('timeline scan page')).toBeTruthy()
+    unmount()
+    render(content(auth('https://a.social'), 'timeline_scan'))
+    expect(screen.getByText('timeline scan page')).toBeTruthy()
   })
 })

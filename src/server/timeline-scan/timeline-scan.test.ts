@@ -1,0 +1,536 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RuleCondition } from '../../shared/timeline-scan-rules.js'
+
+process.env.DB_PATH = ':memory:'
+process.env.FEDIPONICS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')
+
+const INSTANCE_URL = 'https://home.example'
+
+async function load() {
+  vi.resetModules()
+  const { default: db } = await import('../db/index.js')
+  const { initEncryption } = await import('../encryption.js')
+  initEncryption()
+  db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run('inst1', INSTANCE_URL, 'cid', 'csec')
+  const store = await import('../db/timeline-scan.js')
+  let access = true
+  store.setTimelineScanAccessHook(() => access)
+  const setAccess = (on: boolean) => { access = on }
+  const processor = await import('./processor.js')
+  const supervisor = await import('./supervisor.js')
+  const tokens = await import('../db/tokens.js')
+  const { encrypt } = await import('../encryption.js')
+  let n = 0
+  // A sign-in token, as core's /auth/callback stores it, with a live session unless signedIn is false.
+  const signIn = (username: string, opts: { token?: string; scope?: string; signedIn?: boolean } = {}) => {
+    const id = `tok${++n}`
+    db.prepare('INSERT INTO tokens (id, instance_id, access_token, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, 'inst1', encrypt(opts.token ?? `${username}-token`), opts.scope ?? FULL, username, 1000 + n)
+    if (opts.signedIn !== false) db.prepare('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, unixepoch())').run(`s${id}`, id)
+    return id
+  }
+  const signOut = (tokenId: string) => db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+  return { db, store, processor, supervisor, tokens, signIn, signOut, setAccess }
+}
+
+const FULL = 'read:accounts read:statuses read:search write:reports admin:read admin:write'
+const READ_ONLY = 'read:accounts read:statuses admin:read'
+
+const spamRule: RuleCondition[][] = [[
+  { field: 'link_domain', operator: 'contains', value: 'share.google' },
+  { field: 'mentions_count', operator: '>', value: 2 },
+]]
+
+function spamStatus(id: string, accountId = 'acc1') {
+  return {
+    id,
+    url: `https://bad.example/@s/${id}`,
+    content: '<p>look <a href="https://share.google/x">share.google/x</a></p>',
+    mentions: [{}, {}, {}],
+    account: { id: accountId, acct: 's@bad.example' },
+  }
+}
+
+function sse(...events: [string, unknown][]): string {
+  return events.map(([event, data]) => `event: ${event}\ndata: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`).join(':thump\n\n')
+}
+
+describe('timeline scan store', () => {
+  let m: Awaited<ReturnType<typeof load>>
+  beforeEach(async () => { m = await load() })
+
+  it('runs as the chosen sign-in token only, and streams only enabled instances with access', () => {
+    m.signIn('latest')
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    // Never the latest token by default.
+    expect(m.store.getConnection('inst1')).toBeNull()
+    expect(m.store.listActiveStreams()).toEqual([])
+
+    const tok = m.signIn('spam-reports', { token: 'secret-token' })
+    expect(m.store.setTimelineScanAccount('inst1', tok)).toBeNull()
+    expect(m.store.getConnection('inst1')).toMatchObject({ accessToken: 'secret-token', tokenId: tok, username: 'spam-reports', canReport: true })
+    expect(m.store.listActiveStreams()).toEqual([{ instanceId: 'inst1', tokenId: tok, scope: 'all' }])
+    expect(m.store.getTimelineScanConfig('inst1').account_username).toBe('spam-reports')
+    m.setAccess(false)
+    expect(m.store.listActiveStreams()).toEqual([])
+    m.setAccess(true)
+    expect(m.store.listActiveStreams()).toHaveLength(1)
+
+    // Choosing another hands back the one it replaced; choosing none switches it off.
+    expect(m.store.setTimelineScanAccount('inst1', m.signIn('other'))).toBe(tok)
+    m.store.setTimelineScanAccount('inst1', null)
+    expect(m.store.getTimelineScanConfig('inst1')).toMatchObject({ enabled: false, account_username: null })
+  })
+
+  it('knows whether the token can file reports', () => {
+    m.store.setTimelineScanAccount('inst1', m.signIn('mod', { scope: READ_ONLY }))
+    expect(m.store.getConnection('inst1')?.canReport).toBe(false)
+    expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ username: 'mod', can_report: false, signed_in: true })
+  })
+
+  it('keeps its token at sign-out unless its own ephemeral mode is on', () => {
+    const tok = m.signIn('mod')
+    m.store.setTimelineScanAccount('inst1', tok)
+    expect(m.tokens.tokenKeepersForInstance('inst1').get(tok)).toEqual(['Timeline scan'])
+    m.store.setTimelineScanEphemeral('inst1', true)
+    expect(m.tokens.isTokenInUseByAnyFeature('inst1', tok)).toBe(false)
+  })
+
+  it('in ephemeral mode runs only while the account is signed in, and picks up its next sign-in', () => {
+    m.store.setTimelineScanEphemeral('inst1', true)
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const first = m.signIn('mod')
+    m.store.setTimelineScanAccount('inst1', first)
+    expect(m.store.getConnection('inst1')?.tokenId).toBe(first)
+    m.signOut(first)
+    expect(m.store.getConnection('inst1')).toBeNull()
+    expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ token_id: first, signed_in: false })
+
+    // Sign-out erased the token; signing in again brings it back without choosing again.
+    m.tokens.signOutToken(first)
+    expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ token_id: null, username: 'mod' })
+    const second = m.signIn('mod', { token: 'again' })
+    expect(m.store.getConnection('inst1')).toMatchObject({ tokenId: second, accessToken: 'again' })
+  })
+
+  it('in store mode doesn\'t pick up another sign-in once the chosen token is gone', () => {
+    const first = m.signIn('mod')
+    m.store.setTimelineScanAccount('inst1', first)
+    m.tokens.signOutToken(first)
+    m.signIn('mod')
+    expect(m.store.getConnection('inst1')).toBeNull()
+    expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ token_id: null, username: 'mod' })
+  })
+
+  it('skips erased and downgraded tokens', () => {
+    const tok = m.signIn('mod')
+    m.store.setTimelineScanAccount('inst1', tok)
+    m.db.prepare('UPDATE tokens SET scope = NULL WHERE id = ?').run(tok)
+    expect(m.store.getConnection('inst1')).toBeNull()
+    expect(m.store.isUsableTimelineScanToken('inst1', tok)).toBe(false)
+  })
+
+  it('signs out a released token nothing else needs, but not one someone is signed in with', () => {
+    const stored = (id: string) => m.db.prepare(`SELECT 1 FROM tokens WHERE id = ? AND ${m.tokens.storedTokenSql()}`).get(id) !== undefined
+    const tok = m.signIn('mod', { signedIn: false })
+    m.store.setTimelineScanAccount('inst1', tok)
+    m.store.releaseTimelineScanAccount('inst1')
+    expect(stored(tok)).toBe(false)
+
+    const live = m.signIn('mod2')
+    m.store.setTimelineScanAccount('inst1', live)
+    m.store.releaseTimelineScanAccount('inst1')
+    expect(stored(live)).toBe(true)
+  })
+
+  it('is off unless TIMELINE_SCAN_ENABLED=1, when no deployment sets its own rule', () => {
+    m.store.setTimelineScanAccessHook(null)
+    vi.stubEnv('TIMELINE_SCAN_ENABLED', '')
+    expect(m.store.hasTimelineScanAccess('inst1')).toBe(false)
+    vi.stubEnv('TIMELINE_SCAN_ENABLED', '1')
+    expect(m.store.hasTimelineScanAccess('inst1')).toBe(true)
+    vi.unstubAllEnvs()
+  })
+
+  it('lets go of the account once the instance loses access', () => {
+    const tok = m.signIn('mod', { signedIn: false })
+    m.store.setTimelineScanAccount('inst1', tok)
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    expect(m.store.releaseTimelineScanWithoutAccess()).toEqual([])
+    m.setAccess(false)
+    expect(m.store.releaseTimelineScanWithoutAccess()).toEqual(['inst1'])
+    expect(m.store.getTimelineScanConfig('inst1').enabled).toBe(false)
+    expect(m.store.getTimelineScanAccount('inst1').token_id).toBeNull()
+    expect(m.tokens.isTokenInUseByAnyFeature('inst1', tok)).toBe(false)
+  })
+
+  it('deletes everything for a deleted instance', async () => {
+    m.store.setTimelineScanAccount('inst1', m.signIn('r'))
+    const ruleId = m.store.createRule('inst1', { name: 'r', enabled: true, mode: 'review', groups: spamRule, report_comment: 'c', forward: false }, 'u1')
+    m.store.upsertPost({ instanceId: 'inst1', statusId: '1', statusUrl: null, accountId: 'a', accountAcct: 'a@b', text: 'x' },
+      [{ rule_id: ruleId, rule_name: 'r', matched_group: 0 }])
+    const { createInstanceDeleter } = await import('../instance-deletion.js')
+    createInstanceDeleter({}).deleteInstanceData('inst1', INSTANCE_URL)
+    for (const table of ['timeline_scan_config', 'timeline_scan_rules', 'timeline_scan_posts', 'timeline_scan_post_rules']) {
+      expect(m.db.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get()).toBe(0)
+    }
+  })
+
+  const rule = (id: string) => ({ rule_id: id, rule_name: `rule ${id}`, matched_group: 0 })
+  const post = (statusId: string, rules = [rule('r1')], text = `post ${statusId}`) => m.store.upsertPost({
+    instanceId: 'inst1', statusId, statusUrl: null, accountId: 'a', accountAcct: 'a@b', text,
+  }, rules)!
+
+  it('saves nothing for an instance that no longer exists', () => {
+    expect(m.store.upsertPost({
+      instanceId: 'gone', statusId: '1', statusUrl: null, accountId: 'a', accountAcct: 'a@b', text: 'x',
+    }, [rule('r1')])).toBeNull()
+    expect(m.db.prepare('SELECT COUNT(*) AS n FROM timeline_scan_posts').get()).toEqual({ n: 0 })
+  })
+  const posts = () => m.store.listPosts('inst1')
+  const ruleCount = () => (m.db.prepare('SELECT COUNT(*) AS n FROM timeline_scan_post_rules').get() as { n: number }).n
+
+  it('keeps one row per post, adding rules and the latest text as it is edited', () => {
+    expect(post('1').newRuleIds).toEqual(['r1'])
+    expect(post('1', [rule('r1'), rule('r2')], 'edited').newRuleIds).toEqual(['r2'])
+    expect(posts()).toMatchObject([{ status_id: '1', state: 'pending', text_snapshot: 'edited', rules: [rule('r1'), rule('r2')] }])
+    expect(posts()[0].edited_at).toEqual(expect.any(Number))
+  })
+
+  it('reopens a dismissed post only when a new rule matches it, without keeping its text otherwise', () => {
+    const { id } = post('1')
+    m.store.setPostState('inst1', id, { state: 'dismissed', decidedBy: 'u1' })
+    expect(posts()[0]).toMatchObject({ state: 'dismissed', text_snapshot: null, decided_by: 'u1', decided_at: expect.any(Number) })
+    expect(post('1', [rule('r1')], 'edit').state).toBe('dismissed')
+    expect(posts()[0].text_snapshot).toBeNull()
+    expect(post('1', [rule('r1'), rule('r2')], 'now spam').state).toBe('pending')
+    expect(posts()[0]).toMatchObject({ state: 'pending', text_snapshot: 'now spam', decided_by: null })
+  })
+
+  it('doesn\'t bring back text an edit arrives for after it was removed', () => {
+    const { id } = post('1')
+    m.store.setPostState('inst1', id, { state: 'reported', reportId: '9' })
+    post('1', [rule('r1')], 'edited while kept')
+    expect(posts()[0].text_snapshot).toBe('edited while kept')
+    m.db.prepare('UPDATE timeline_scan_posts SET text_snapshot = NULL WHERE id = ?').run(id)
+    post('1', [rule('r1')], 'edited after pruning')
+    expect(posts()[0]).toMatchObject({ state: 'reported', text_snapshot: null })
+  })
+
+  it('filters the review queue and dedupes reports per account', () => {
+    const a = post('1').id
+    const b = post('2').id
+    post('3')
+    m.store.setPostState('inst1', a, { state: 'reported', reportId: '9' })
+    m.store.setPostState('inst1', b, { state: 'dismissed' })
+    m.store.markStatusDeleted('inst1', '3')
+    expect(m.store.countPosts('inst1', 'review')).toBe(0)
+    expect(m.store.listPosts('inst1', { filter: 'reported' }).map((p) => p.status_id)).toEqual(['1'])
+    expect(m.store.accountReportedRecently('inst1', 'a')).toBe(true)
+    expect(m.store.accountReportedRecently('inst1', 'other')).toBe(false)
+    expect(m.store.statusReported('inst1', '1')).toBe(true)
+  })
+
+  it('drops a matched post\'s text when its author deletes it', () => {
+    post('1')
+    post('2')
+    m.store.markStatusDeleted('inst1', '1')
+    expect(posts().map((r) => [r.status_id, r.text_snapshot, r.status_deleted_at !== null]))
+      .toEqual([['2', 'post 2', false], ['1', null, true]])
+  })
+
+  it('prunes posts after 7 days, keeping reported ones without their text for the action log period', () => {
+    post('1')
+    m.store.setPostState('inst1', post('2').id, { state: 'reported', reportId: '9' })
+    const day = 86400
+    const created = (m.db.prepare('SELECT created_at FROM timeline_scan_posts LIMIT 1').get() as { created_at: number }).created_at
+    m.store.pruneTimelineScanPosts(created + 7 * day - 1)
+    expect(posts().map((r) => r.text_snapshot)).toEqual(['post 2', 'post 1'])
+    m.store.pruneTimelineScanPosts(created + 7 * day + 1)
+    expect(posts().map((r) => [r.status_id, r.text_snapshot])).toEqual([['2', null]])
+    expect(ruleCount()).toBe(1)
+    m.store.pruneTimelineScanPosts(created + 183 * day + 1)
+    expect(posts()).toEqual([])
+    expect(ruleCount()).toBe(0)
+  })
+
+  it('keeps only the newest posts that weren\'t reported', () => {
+    for (const id of ['1', '2', '3', '4']) post(id)
+    m.store.setPostState('inst1', post('5').id, { state: 'reported', reportId: '9' })
+    m.store.trimPosts('inst1', 2)
+    expect(posts().map((r) => r.status_id)).toEqual(['5', '4', '3'])
+    expect(ruleCount()).toBe(3)
+    m.store.trimPosts('inst1', 2)
+    expect(posts()).toHaveLength(3)
+  })
+
+  it('counts checked and matched posts per rule, keeping its counts over a save but dropping counts collected before it', () => {
+    const input = { name: 'r', enabled: true, mode: 'review' as const, groups: spamRule, report_comment: '', forward: false }
+    const id = m.store.createRule('inst1', input, 'u1')
+    const version = () => m.store.getRule('inst1', id)!.updated_at
+    const add = (checked: number, matched: number, v: number) =>
+      m.store.addRuleCounts('inst1', new Map([[id, { posts_checked: checked, posts_matched: matched, version: v }]]))
+    add(300, 9, version())
+    expect(m.store.getRule('inst1', id)).toMatchObject({ posts_checked: 300, posts_matched: 9 })
+
+    // A rename, or retyping a condition the same way, keeps the stored counts.
+    const before = version()
+    m.store.updateRule('inst1', id, { ...input, name: 'renamed', enabled: false })
+    m.store.updateRule('inst1', id, { ...input, groups: [[{ ...spamRule[0][0], value: 'Share.Google' }, spamRule[0][1]]] })
+    expect(m.store.getRule('inst1', id)).toMatchObject({ posts_checked: 300 })
+    // Counts buffered before a save are dropped, as the save may have set new counts; later ones land.
+    add(10, 0, before)
+    expect(m.store.getRule('inst1', id)).toMatchObject({ posts_checked: 300 })
+    add(10, 0, version())
+    expect(m.store.getRule('inst1', id)).toMatchObject({ posts_checked: 310 })
+    m.store.updateRule('inst1', id, { ...input, groups: [[{ field: 'has_poll', operator: '=', value: 1 }]] })
+    expect(m.store.getRule('inst1', id)).toMatchObject({ posts_checked: 0, posts_matched: 0 })
+  })
+
+  it('drops counts and posts seen from a stream on the scope before a change, and gives the rules a new version', () => {
+    const id = m.store.createRule('inst1', { name: 'r', enabled: true, mode: 'review', groups: spamRule, report_comment: '', forward: false }, 'u1')
+    const before = m.store.getRule('inst1', id)!.updated_at
+    m.store.setTimelineScanScope('inst1', 'remote')
+    const after = m.store.getRule('inst1', id)!.updated_at
+    expect(after).toBeGreaterThan(before)
+    m.store.addRuleCounts('inst1', new Map([[id, { posts_checked: 30, posts_matched: 1, version: before }]]))
+    m.store.addPostsSeen('inst1', 'all', 30)
+    expect(m.store.getRule('inst1', id)).toMatchObject({ posts_checked: 0 })
+    expect(m.store.getTimelineScanConfig('inst1').posts_seen).toBe(0)
+    m.store.addRuleCounts('inst1', new Map([[id, { posts_checked: 5, posts_matched: 0, version: after }]]))
+    m.store.addPostsSeen('inst1', 'remote', 5)
+    expect(m.store.getRule('inst1', id)).toMatchObject({ posts_checked: 5 })
+    expect(m.store.getTimelineScanConfig('inst1').posts_seen).toBe(5)
+  })
+
+  it('treats two saves in the same second as different versions', () => {
+    const input = { name: 'r', enabled: true, mode: 'review' as const, groups: spamRule, report_comment: '', forward: false }
+    const id = m.store.createRule('inst1', input, 'u1')
+    const opened = m.store.getRule('inst1', id)!.updated_at
+    m.store.updateRule('inst1', id, { ...input, name: 'by B' }, { expectedUpdatedAt: opened })
+    expect(m.store.updateRule('inst1', id, { ...input, name: 'by A' }, { expectedUpdatedAt: opened })).toMatchObject({ conflict: true })
+  })
+})
+
+describe('processStatus', () => {
+  let m: Awaited<ReturnType<typeof load>>
+  beforeEach(async () => { m = await load() })
+
+  function setup(mode: 'review' | 'report', extraRule = false, scope = FULL) {
+    m.store.setTimelineScanAccount('inst1', m.signIn('r', { scope }))
+    m.store.createRule('inst1', { name: 'share.google', enabled: true, mode, groups: spamRule, report_comment: 'auto-report: sharegoogle-spam', forward: false }, 'u1')
+    if (extraRule) {
+      m.store.createRule('inst1', { name: 'mentions', enabled: true, mode, groups: [[{ field: 'mentions_count', operator: '>', value: 1 }]], report_comment: 'auto-report: mentions', forward: true }, 'u1')
+    }
+    return { conn: m.store.getConnection('inst1')!, rules: m.store.listRules('inst1') }
+  }
+
+  const posts = () => m.store.listPosts('inst1')
+
+  it('saves dry-run matches for review without reporting', async () => {
+    const { conn, rules } = setup('review', true)
+    const fileReport = vi.fn()
+    const n = await m.processor.processStatus(conn, rules, spamStatus('1'), { fileReport, budget: new m.processor.ReportBudget() })
+    expect(n).toEqual(rules.map((r) => r.id))
+    expect(fileReport).not.toHaveBeenCalled()
+    expect(posts()).toMatchObject([{
+      state: 'pending', status_id: '1', account_acct: 's@bad.example', text_snapshot: 'look share.google/x',
+      rules: [{ rule_name: 'share.google', matched_group: 0 }, { rule_name: 'mentions', matched_group: 0 }],
+    }])
+  })
+
+  it('files one report per post, and one per account a day', async () => {
+    const { conn, rules } = setup('report', true)
+    const fileReport = vi.fn().mockResolvedValue({ id: 'r1' })
+    const opts = { fileReport, budget: new m.processor.ReportBudget() }
+    await m.processor.processStatus(conn, rules, spamStatus('1'), opts)
+    expect(fileReport).toHaveBeenCalledTimes(1)
+    expect(fileReport).toHaveBeenCalledWith(conn, {
+      account_id: 'acc1', status_ids: ['1'], comment: 'auto-report: sharegoogle-spam', category: 'spam', forward: false,
+    })
+    expect(posts()).toMatchObject([{ state: 'reported', report_id: 'r1', report_rule_id: rules[0].id, reported_at: expect.any(Number) }])
+
+    // An edit doesn't report again, and the same account isn't reported again for a day.
+    await m.processor.processStatus(conn, rules, spamStatus('1'), opts)
+    await m.processor.processStatus(conn, rules, spamStatus('2'), opts)
+    expect(fileReport).toHaveBeenCalledTimes(1)
+    expect(posts().map((p) => p.state)).toEqual(['duplicate', 'reported'])
+    await m.processor.processStatus(conn, rules, spamStatus('3', 'acc2'), opts)
+    expect(fileReport).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves a failed report for review, and stops at the hourly cap', async () => {
+    const { conn, rules } = setup('report')
+    const fileReport = vi.fn().mockRejectedValue(new Error('HTTP 422'))
+    await m.processor.processStatus(conn, rules, spamStatus('1'), { fileReport, budget: new m.processor.ReportBudget(() => 1) })
+    expect(posts()[0]).toMatchObject({ state: 'failed', error: 'HTTP 422' })
+    expect(m.store.countPosts('inst1', 'review')).toBe(1)
+
+    let limit = 1
+    const budget = new m.processor.ReportBudget(() => limit)
+    const ok = vi.fn().mockResolvedValue({ id: 'r' })
+    await m.processor.processStatus(conn, rules, spamStatus('2', 'a2'), { fileReport: ok, budget })
+    await m.processor.processStatus(conn, rules, spamStatus('3', 'a3'), { fileReport: ok, budget })
+    expect(ok).toHaveBeenCalledTimes(1)
+    expect(posts()[0]).toMatchObject({ state: 'failed', error: 'Hourly report limit (1) reached' })
+    // A raised limit applies to the next report at once.
+    limit = 2
+    await m.processor.processStatus(conn, rules, spamStatus('4', 'a4'), { fileReport: ok, budget })
+    expect(ok).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves a report for review when the token can\'t file reports', async () => {
+    const { conn, rules } = setup('report', false, READ_ONLY)
+    const fileReport = vi.fn()
+    await m.processor.processStatus(conn, rules, spamStatus('1'), { fileReport, budget: new m.processor.ReportBudget() })
+    expect(fileReport).not.toHaveBeenCalled()
+    expect(posts()[0]).toMatchObject({ state: 'failed', error: expect.stringContaining('@r\'s token has no permission to file reports') })
+  })
+})
+
+// A stream that sends nothing and stays open until the supervisor closes it.
+const idleStream = () => vi.fn(async (_b: string, _t: string, _scope: string, signal: AbortSignal) => (async function* () {
+  if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+  yield new Uint8Array()
+})())
+
+type OpenStream = (b: string, t: string, scope: string, signal: AbortSignal) => Promise<AsyncIterable<Uint8Array>>
+const deps = (openStream: OpenStream) => ({
+  streamingBaseUrl: async (u: string) => u, openStream, fileReport: vi.fn(), canStream: () => true, log: () => {},
+})
+
+describe('TimelineScanSupervisor', () => {
+  let m: Awaited<ReturnType<typeof load>>
+  beforeEach(async () => { m = await load() })
+
+  const choose = (token = 'tok') => m.store.setTimelineScanAccount('inst1', m.signIn('r', { token }))
+
+  it('streams enabled instances, records matches and deletes, and stops when switched off', async () => {
+    choose()
+    m.store.createRule('inst1', { name: 'r', enabled: true, mode: 'review', groups: spamRule, report_comment: 'c', forward: false }, 'u1')
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+
+    const body = sse(['update', spamStatus('1')], ['update', { id: '2', content: 'hi', account: { id: 'x' } }], ['delete', '1'])
+    const openStream = vi.fn(async (_base: string, _token: string, _scope: string, signal: AbortSignal) => (async function* () {
+      yield new TextEncoder().encode(body)
+      // Stay open like a live stream until the supervisor closes it.
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+    })())
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+    sup.sync()
+    const posts = () => m.store.listPosts('inst1')
+    await vi.waitFor(() => expect(posts()[0]?.status_deleted_at).toEqual(expect.any(Number)))
+    expect(openStream).toHaveBeenCalledWith(INSTANCE_URL, 'tok', 'all', expect.any(AbortSignal))
+    expect(posts()).toHaveLength(1)
+    expect(m.store.getTimelineScanConfig('inst1').stream_status).toBe('connected')
+
+    m.store.setTimelineScanEnabled('inst1', false, 'u1')
+    sup.sync()
+    expect(sup.instanceIds).toEqual([])
+    await vi.waitFor(() => expect(m.store.getTimelineScanConfig('inst1').stream_status).toBe('stopped'))
+    expect(m.store.getTimelineScanConfig('inst1').posts_seen).toBe(2)
+    expect(m.store.listRules('inst1')[0]).toMatchObject({ posts_checked: 2, posts_matched: 1 })
+    await sup.stop()
+  })
+
+  it('reconnects with the new token when another account is chosen', async () => {
+    choose('old')
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const openStream = idleStream()
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+    sup.sync()
+    await vi.waitFor(() => expect(openStream).toHaveBeenCalledTimes(1))
+    m.store.setTimelineScanAccount('inst1', m.signIn('r2', { token: 'new' }))
+    sup.sync()
+    await vi.waitFor(() => expect(openStream).toHaveBeenCalledTimes(2))
+    expect(openStream.mock.calls[1][1]).toBe('new')
+    await sup.stop()
+  })
+
+  it('stops when the chosen token is deleted at sign-out', async () => {
+    m.store.setTimelineScanEphemeral('inst1', true)
+    const tok = m.signIn('r')
+    m.store.setTimelineScanAccount('inst1', tok)
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(idleStream()))
+    sup.sync()
+    expect(sup.instanceIds).toEqual(['inst1'])
+    m.tokens.signOutToken(tok)
+    sup.sync()
+    expect(sup.instanceIds).toEqual([])
+    await sup.stop()
+  })
+
+  it('reconnects to the other stream when the scope changes', async () => {
+    choose()
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const openStream = idleStream()
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+    sup.sync()
+    await vi.waitFor(() => expect(openStream).toHaveBeenCalledTimes(1))
+    sup.sync()
+    m.store.setTimelineScanScope('inst1', 'remote')
+    sup.sync()
+    await vi.waitFor(() => expect(openStream).toHaveBeenCalledTimes(2))
+    expect(openStream.mock.calls.map((c) => c[2])).toEqual(['all', 'remote'])
+    // The replaced stream, ending after its replacement connected, leaves the status alone.
+    await vi.waitFor(() => expect(m.store.getTimelineScanConfig('inst1').stream_status).toBe('connected'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(m.store.getTimelineScanConfig('inst1').stream_status).toBe('connected')
+    await sup.stop()
+  })
+
+  it('stops when the plan stops allowing it or the instance loses access', async () => {
+    choose()
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    let subscribed = true
+    const sup = new m.supervisor.TimelineScanSupervisor({ ...deps(idleStream()), canStream: () => subscribed })
+    sup.sync()
+    expect(sup.instanceIds).toEqual(['inst1'])
+    subscribed = false
+    sup.sync()
+    expect(sup.instanceIds).toEqual([])
+    subscribed = true
+    sup.sync()
+    m.setAccess(false)
+    sup.sync()
+    expect(sup.instanceIds).toEqual([])
+    await sup.stop()
+  })
+
+  it('doesn\'t start with a token that can\'t be read', async () => {
+    choose()
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    // Malformed ciphertext, as after a key change: stored, but not readable.
+    m.db.prepare("UPDATE tokens SET access_token = substr(access_token, 1, length(access_token) - 4) || 'AAA='").run()
+    const openStream = idleStream()
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+    sup.sync()
+    expect(sup.instanceIds).toEqual([])
+    expect(openStream).not.toHaveBeenCalled()
+    await sup.stop()
+  })
+
+  it('shares one report budget per instance across replaced streams', async () => {
+    choose()
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(idleStream()))
+    sup.sync()
+    const first = m.supervisor.budgetFor('inst1')
+    m.store.setTimelineScanScope('inst1', 'remote')
+    sup.sync()
+    expect(m.supervisor.budgetFor('inst1')).toBe(first)
+    await sup.stop()
+  })
+
+  it('stops an instance\'s stream at once for deletion', async () => {
+    choose()
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(idleStream()))
+    sup.start()
+    expect(sup.instanceIds).toEqual(['inst1'])
+    await m.supervisor.stopTimelineScanStream('inst1')
+    expect(sup.instanceIds).toEqual([])
+    await sup.stop()
+  })
+})

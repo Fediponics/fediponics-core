@@ -24,6 +24,12 @@ export interface DashboardRenderProps {
 const INSTANCE_TABS: DashboardTabDef[] = [
   { id: 'overview', label: 'Overview', icon: '🏠' },
   { id: 'bot_scanner', label: 'Bot Scanner', icon: '🤖' },
+  // Experimental: only where the instance has access (see hasTimelineScanAccess).
+  {
+    id: 'timeline_scan', label: 'Timeline Scan', icon: '📡',
+    visible: (auth) => auth.timeline_scan === true,
+    status: (auth) => (auth.timeline_scan_active ? 'on' : 'off'),
+  },
   { id: 'review_log', label: 'Review Log', icon: '🔍' },
   { id: 'scanner_actions', label: 'Action Log', icon: '📋' },
   { id: 'scanner_stats', label: 'Stats', icon: '📈' },
@@ -51,9 +57,11 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const { '*': tabParam } = useParams()
   const { onHello, handleSseMessage } = useHelloEmoji()
 
-  const appTabs = [...CORE_APP_TABS, ...SAAS_APP_TABS]
-  const footerTabs = SAAS_FOOTER_TABS
-  const allTabs: DashboardTabDef[] = [...INSTANCE_TABS, ...appTabs, SETTINGS_TAB, ...footerTabs]
+  const isVisible = (t: DashboardTabDef) => !t.visible || t.visible(auth)
+  const instanceTabs = INSTANCE_TABS.filter(isVisible)
+  const appTabs = [...CORE_APP_TABS, ...SAAS_APP_TABS].filter(isVisible)
+  const footerTabs = SAAS_FOOTER_TABS.filter(isVisible)
+  const allTabs: DashboardTabDef[] = [...instanceTabs, ...appTabs, SETTINGS_TAB, ...footerTabs]
   const APP_ROUTE_IDS = new Set<string>([...appTabs.map(t => t.id), SETTINGS_TAB.id, ...footerTabs.map(t => t.id)])
 
   const segments = (tabParam ?? '').split('/')
@@ -80,6 +88,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   // Defaults true (conservative) until the first SSE message lands, so it
   // never understates what Sign out is about to do.
   const [tokenWillBeDeletedOnLogout, setTokenWillBeDeletedOnLogout] = useState(true)
+  const [tokenKeptFor, setTokenKeptFor] = useState<string[]>([])
   const wasScanningRef = useRef(false)
   const tabBadges = useTabBadges({
     enabled: !locked,
@@ -113,6 +122,9 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
       if (d._type === 'scanner_state' && typeof d.token_will_be_deleted_on_logout === 'boolean') {
         setTokenWillBeDeletedOnLogout(d.token_will_be_deleted_on_logout)
       }
+      if (d._type === 'scanner_state' && Array.isArray(d.token_kept_for)) {
+        setTokenKeptFor(d.token_kept_for.filter((x): x is string => typeof x === 'string'))
+      }
     }
     return () => es.close()
     // The server binds the stream to the session's instance when it opens, so reopen it on a switch.
@@ -123,13 +135,13 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
     return onRateLimitUpdate(setRateLimits)
   }, [locked, auth.instance_url])
 
-  const isCurrentAuthedHost = isAppRoute || !segments[0] || segments[0] === instanceHost || INSTANCE_TABS.some(t => t.id === segments[0])
+  const isCurrentAuthedHost = isAppRoute || !segments[0] || segments[0] === instanceHost || instanceTabs.some(t => t.id === segments[0])
   const activeTabDef = allTabs.find(t => t.id === activeTab)
   const showInstanceChrome = isCurrentAuthedHost && !!auth.instance_url && !!instanceColor &&
-    (INSTANCE_TABS.some(t => t.id === activeTab) || !!activeTabDef?.showInstanceChrome)
+    (instanceTabs.some(t => t.id === activeTab) || !!activeTabDef?.showInstanceChrome)
 
   const setActiveTab = (tab: string) => {
-    if (instanceHost && INSTANCE_TABS.some(t => t.id === tab)) {
+    if (instanceHost && instanceTabs.some(t => t.id === tab)) {
       navigate(`/${instanceHost}/${tab}`, { replace: false })
     } else {
       navigate(`/${tab}`, { replace: false })
@@ -143,9 +155,9 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   }
 
   const showAdmin = isAdminOrOwner(auth.app_role) && appTabs.length > 0
-  const sidebarInstanceTabs = locked ? [] : INSTANCE_TABS
+  const sidebarInstanceTabs = locked ? [] : instanceTabs
 
-  if (locked && INSTANCE_TABS.some(t => t.id === activeTab)) {
+  if (locked && instanceTabs.some(t => t.id === activeTab)) {
     return <Navigate to={`/${inactiveHome}`} replace />
   }
 
@@ -159,6 +171,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
         onToggleNav={() => setNavOpen(o => !o)}
         ephemeralTokenMode={ephemeralTokenMode}
         tokenWillBeDeletedOnLogout={tokenWillBeDeletedOnLogout}
+        tokenKeptFor={tokenKeptFor}
       />
       <div className="flex flex-1 min-h-0">
         <DashboardSidebar

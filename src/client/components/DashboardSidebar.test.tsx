@@ -184,6 +184,17 @@ describe('DashboardSidebar — admin flyout', () => {
 })
 
 describe('DashboardSidebar — footer & rate limits', () => {
+  it('shows a status dot for a tab that reports one', () => {
+    renderSidebar({ footerTabs: [
+      { ...tab('feature_on', 'Feature On', '📡'), status: () => 'on' },
+      { ...tab('feature_off', 'Feature Off', '📡'), status: () => 'off' },
+      tab('plain', 'Plain', '❓'),
+    ] })
+    expect(screen.getByText('Feature On').closest('button')!.querySelector('.bg-green-500')).not.toBeNull()
+    expect(screen.getByText('Feature Off').closest('button')!.querySelector('.bg-gray-300')).not.toBeNull()
+    expect(screen.getByText('Plain').closest('button')!.querySelector('.rounded-full')).toBeNull()
+  })
+
   it('renders footer tabs and the settings tab', () => {
     renderSidebar({ footerTabs: [tab('help', 'Help', '❓')] })
     expect(screen.getByText('Help')).toBeInTheDocument()

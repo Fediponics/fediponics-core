@@ -17,13 +17,18 @@ const BADGE_TONES: Record<string, string> = {
   reports: 'bg-red-100 text-red-700',
 }
 
-function NavButton({ tab, active, onClick, scannerStatus, small, badge }: {
+function StatusDot({ on }: { on: boolean }) {
+  return <span className={`inline-flex rounded-full h-2 w-2 ${on ? 'bg-green-500' : 'bg-gray-300'}`} />
+}
+
+function NavButton({ tab, active, onClick, scannerStatus, small, badge, status }: {
   tab: DashboardTabDef
   active: boolean
   onClick: () => void
   scannerStatus: ScannerStatus | null
   small?: boolean
   badge?: TabBadge
+  status?: 'on' | 'off' | null
 }) {
   return (
     <button
@@ -48,12 +53,9 @@ function NavButton({ tab, active, onClick, scannerStatus, small, badge }: {
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500" />
           </span>
-        ) : scannerStatus.enabled ? (
-          <span className="inline-flex rounded-full h-2 w-2 bg-green-500" />
-        ) : (
-          <span className="inline-flex rounded-full h-2 w-2 bg-gray-300" />
-        )
+        ) : <StatusDot on={scannerStatus.enabled} />
       )}
+      {status && <StatusDot on={status === 'on'} />}
     </button>
   )
 }
@@ -146,7 +148,7 @@ export default function DashboardSidebar({
           <div key={tab.id}>
             <NavButton
               tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
-              scannerStatus={scannerStatus} badge={tabBadges?.[tab.id]}
+              scannerStatus={scannerStatus} badge={tabBadges?.[tab.id]} status={tab.status?.(auth)}
             />
             {/* Child tabs (parentId) only surface once you're inside the
                 parent feature — indented and styled as a sub-page, not a
@@ -231,7 +233,7 @@ export default function DashboardSidebar({
           {footerTabs.map(tab => (
             <NavButton
               key={tab.id} tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
-              scannerStatus={scannerStatus} small
+              scannerStatus={scannerStatus} status={tab.status?.(auth)} small
             />
           ))}
           <NavButton

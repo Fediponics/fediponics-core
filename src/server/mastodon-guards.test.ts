@@ -37,8 +37,16 @@ describe('assertAllowedMastodonMutation', () => {
       ['/api/v1/admin/measures', undefined],
       ['/api/v1/admin/accounts/123/action', { type: 'suspend' }],
       ['/api/v1/statuses', { status: 'welcome' }],
+      ['/api/v1/reports', { account_id: '1', category: 'spam' }],
     ] as [string, unknown][])('allows POST %s', (path, body) => {
       expect(() => assertAllowedMastodonMutation('POST', path, body)).not.toThrow()
+    })
+
+    it('blocks a report without an allowed category', () => {
+      expect(() => assertAllowedMastodonMutation('POST', '/api/v1/reports', { account_id: '1', category: 'legal' }))
+        .toThrow(ForbiddenMastodonActionError)
+      expect(() => assertAllowedMastodonMutation('POST', '/api/v1/reports', { account_id: '1' }))
+        .toThrow(ForbiddenMastodonActionError)
     })
 
     it('blocks POST to an unlisted path', () => {

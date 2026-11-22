@@ -25,6 +25,13 @@ import { migration as migration023 } from './023-scanner-signal-baseline.js'
 import { migration as migration024 } from './024-delete-phantom-admin-reversals.js'
 import { migration as migration025 } from './025-monthly-totals-points.js'
 import { migration as migration026 } from './026-account-warning-presets.js'
+import { migration as migration027 } from './027-timeline-scan.js'
+import { migration as migration028 } from './028-timeline-scan-scope-default.js'
+import { migration as migration029 } from './029-timeline-scan-report-limit.js'
+import { migration as migration030 } from './030-timeline-scan-review-mode.js'
+import { migration as migration031 } from './031-timeline-scan-test-posts.js'
+import { migration as migration032 } from './032-timeline-scan-post-rules-compact.js'
+import { migration as migration033 } from './033-timeline-scan-posts-compact.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -53,4 +60,11 @@ export const migrations: IMigration[] = [
   migration024,
   migration025,
   migration026,
+  migration027,
+  migration028,
+  migration029,
+  migration030,
+  migration031,
+  migration032,
+  migration033,
 ]

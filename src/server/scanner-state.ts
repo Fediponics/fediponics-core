@@ -1,4 +1,4 @@
-import { getOrCreateScannerConfig, getInstanceById, getInstanceSetting, countOrphanTokensForInstance, isTokenInUseByAnyFeature, getProtectedTokenIdsForInstance } from './db/index.js'
+import { getOrCreateScannerConfig, getInstanceById, getInstanceSetting, countOrphanTokensForInstance, isTokenInUseByAnyFeature, tokenKeepersForInstance } from './db/index.js'
 import { getAppSetting } from './db/app-settings.js'
 import { broadcastConfig } from './scanner-sse.js'
 import { getScannerEntitlements, applyCustomListEntitlement, effectiveIntervalMinutes } from './entitlements-hooks.js'
@@ -99,7 +99,7 @@ export function willDeleteTokenOnLogout(instanceId: string, tokenId: string): bo
 // For a single known session's own response (initial SSE write, GET
 // /config, a POST /config's own JSON reply).
 export function withTokenFate(payload: ReturnType<typeof buildScannerStatePayload>, instanceId: string, tokenId: string) {
-  return { ...payload, token_will_be_deleted_on_logout: willDeleteTokenOnLogout(instanceId, tokenId) }
+  return { ...payload, ...tokenFateEnricher(instanceId, payload.ephemeral_token_mode)(tokenId) }
 }
 
 // For broadcastConfig's enrichForClient: each connected client supplies its
@@ -110,11 +110,14 @@ export function withTokenFate(payload: ReturnType<typeof buildScannerStatePayloa
 // it happens once per broadcast (not once per client) while still running
 // inside broadcastConfig's own try/catch — this function itself must stay
 // DB-free so a query failure can't escape before broadcastConfig is entered.
+// token_kept_for names the features keeping the token, for the Sign out tooltip.
 function tokenFateEnricher(instanceId: string, ephemeralTokenMode: boolean) {
-  let protectedIds: Set<string> | null = null
+  let keepers: Map<string, string[]> | null = null
   return (tokenId: string) => {
-    if (!ephemeralTokenMode && !protectedIds) protectedIds = getProtectedTokenIdsForInstance(instanceId)
-    return { token_will_be_deleted_on_logout: ephemeralTokenMode || !protectedIds!.has(tokenId) }
+    if (ephemeralTokenMode) return { token_will_be_deleted_on_logout: true, token_kept_for: [] as string[] }
+    keepers ??= tokenKeepersForInstance(instanceId)
+    const keptFor = keepers.get(tokenId) ?? []
+    return { token_will_be_deleted_on_logout: keptFor.length === 0, token_kept_for: keptFor }
   }
 }
 

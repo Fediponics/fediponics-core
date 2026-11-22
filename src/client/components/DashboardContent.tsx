@@ -11,6 +11,7 @@ import BotScannerTab from './BotScannerTab.tsx'
 import BotScannerApiAccessTab from './BotScannerApiAccessTab.tsx'
 import OnboardingTab from './OnboardingTab.tsx'
 import OnboardingActivityTab from './OnboardingActivityTab.tsx'
+import TimelineScanTab from './timeline-scan/TimelineScanTab.tsx'
 import FeatureUpsell, { type UpsellFeature } from 'saas_else_core/components/FeatureUpsell'
 import SettingsTab from 'saas_else_core/components/SettingsTab'
 import ScannerActionsTab from './ScannerActionsTab.tsx'
@@ -37,7 +38,7 @@ function GatedTab({ locked, feature, children }: { locked: boolean; feature: Ups
 }
 
 const CORE_RENDERED_IDS = new Set([
-  'overview', 'bot_scanner', 'onboarding', 'onboarding_activity', 'review_log', 'scanner_actions', 'scanner_stats', 'accounts', 'warning_presets', 'federation',
+  'overview', 'bot_scanner', 'timeline_scan', 'onboarding', 'onboarding_activity', 'review_log', 'scanner_actions', 'scanner_stats', 'accounts', 'warning_presets', 'federation',
   'email_domain_blocks', 'ip_blocks', 'reports', 'settings',
   'app_settings', 'app_users', 'app_stats', 'cache',
 ])
@@ -92,6 +93,11 @@ export default function DashboardContent({
         {isCurrentAuthedHost && activeTab === 'federation' && <FederationTab />}
         {isCurrentAuthedHost && activeTab === 'email_domain_blocks' && <EmailDomainBlocksTab />}
         {isCurrentAuthedHost && activeTab === 'ip_blocks' && <IpBlocksTab />}
+        {isCurrentAuthedHost && activeTab === 'timeline_scan' && (
+          <GatedTab locked={auth.entitlements?.timelineScan === false} feature="timeline_scan">
+            <TimelineScanTab />
+          </GatedTab>
+        )}
         {isCurrentAuthedHost && activeTab === 'bot_scanner' && (
           botScannerApiAccess
             ? <BotScannerApiAccessTab instanceUrl={auth.instance_url ?? ''} />

@@ -752,7 +752,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
 
   const ungated = () => env.setEntitlementsHook(() => ({
     scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-      externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+      externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
   }))
 
   it('drops a custom list field when the caller\'s plan does not include custom lists', async () => {
@@ -804,7 +804,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves misc_signals.mxCustomProviders normally when the caller\'s plan includes custom lists', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -979,7 +979,7 @@ describe('Plan entitlement gates on POST/GET /api/scanner/config', () => {
   it('saves a caller-added commercial keyword list (and a custom word override) normally when entitled', async () => {
     env.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     const { cookie, instanceId } = await env.seedSession()
     const res = await request(env.app)
@@ -1340,6 +1340,7 @@ describe('Token management routes', () => {
     const lastCall = (fakeRes.write as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as string
     const payload = JSON.parse(lastCall.replace(/^data: /, ''))
     expect(payload.token_will_be_deleted_on_logout).toBe(false)
+    expect(payload.token_kept_for).toEqual(['Bot scanner'])
   })
 
   // Regression: two admins on the same instance must each see THEIR OWN

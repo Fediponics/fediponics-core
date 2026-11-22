@@ -378,7 +378,7 @@ describe('POST /webhooks/:instanceId', () => {
       await env.db.setOnboardingEnabled(instanceId, true)
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: false,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify(fullPayload()))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -392,7 +392,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('does not trigger a scan when the caller\'s plan does not include webhook-driven scanning', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -405,7 +405,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('still triggers a scan when webhookScanningEnabled is true', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)

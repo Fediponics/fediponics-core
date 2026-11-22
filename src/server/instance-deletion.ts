@@ -3,6 +3,7 @@ import db from './db/client.js'
 import { INSTANCE_FEATURE_TABLES } from './db/instance-tables.js'
 import { stopScanner } from './scanner.js'
 import { forgetDryRunScores } from './dry-run-scores.js'
+import { stopTimelineScanStream } from './timeline-scan/supervisor.js'
 
 export interface InstanceDeletionHooks {
   // Must stay synchronous: called from inside a db.transaction() callback
@@ -54,11 +55,13 @@ export function createInstanceDeleter(hooks: InstanceDeletionHooks) {
   // an action the user explicitly confirmed is the better trade; hook
   // implementations should enforce their own timeouts.
   const afterInstanceDeleted = async (instance_id: string) => {
+    const streamStopped = stopTimelineScanStream(instance_id)
     try {
       await hooks.onInstanceDeleted?.(instance_id)
     } catch (err) {
       Sentry.captureException(err)
     }
+    await streamStopped
   }
 
   return { deleteInstanceData, afterInstanceDeleted }

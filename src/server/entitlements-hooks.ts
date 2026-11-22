@@ -31,6 +31,9 @@ export interface ScannerEntitlements {
   // Whether notify() may dispatch to the instance's channels. Sends happen
   // off the scanner and webhook paths, which never pass the /api gate.
   notificationsEnabled: boolean
+  // Whether timeline scan may stream. Like the scheduled scanner, false
+  // pauses it without turning it off.
+  timelineScanEnabled: boolean
 }
 
 const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
@@ -42,6 +45,7 @@ const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
   externalScanApiEnabled: true,
   scheduledScanningEnabled: true,
   notificationsEnabled: true,
+  timelineScanEnabled: true,
 }
 
 let resolver: ((instanceId: string) => ScannerEntitlements) | null = null

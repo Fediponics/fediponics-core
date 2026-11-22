@@ -146,6 +146,7 @@ describe('runOnboardingTick', () => {
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false,
       customListsEnabled: false, onboardingEnabled: false, externalScanApiEnabled: false, scheduledScanningEnabled: false, notificationsEnabled: false,
+      timelineScanEnabled: false,
     }))
     clearEntitlementsCache()
     try {

@@ -230,6 +230,7 @@ describe('POST /bot-scanner/run — entitlement gate', () => {
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true,
       customListsEnabled: true, onboardingEnabled: true, externalScanApiEnabled: false, scheduledScanningEnabled: true, notificationsEnabled: true,
+      timelineScanEnabled: true,
     }))
     vi.stubGlobal('fetch', scriptedFetch([
       { match: 'verify_credentials', status: 200, body: { username: 'u', role: { permissions: '1' } } },

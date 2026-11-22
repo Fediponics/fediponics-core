@@ -271,7 +271,7 @@ describe('notify()', () => {
     await db.addNotificationChannel(instanceId, 'slack', 'on', 'https://hooks.slack.com/services/ON')
     hooks.setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: true, customListsEnabled: true,
-      onboardingEnabled: false, externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: false,
+      onboardingEnabled: false, externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: false, timelineScanEnabled: true,
     }))
 
     fetchMock(undici).mockResolvedValue(new Response('ok', { status: 200 }))

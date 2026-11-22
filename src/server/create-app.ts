@@ -15,6 +15,9 @@ import warningPresetRouter from './warning-preset-routes.js'
 import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
+import { timelineScanRouter } from './timeline-scan-routes.js'
+import { getConnection, getTimelineScanConfig, hasTimelineScanAccess } from './db/timeline-scan.js'
+import { TimelineScanSupervisor } from './timeline-scan/supervisor.js'
 import {
   getSessionById,
   getOrCreateScannerConfig,
@@ -396,6 +399,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       scope: session.token.scope,
       app_role: getAppRole(session),
       instance_color: session.token.color,
+      ...timelineScanAuthStatus(session.instance.id),
       ...hooks.authStatusExtra?.(session),
     })
   })
@@ -434,6 +438,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use('/api/warning-presets', warningPresetRouter)
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
+  app.use('/api', timelineScanRouter)
   app.use('/api', mastodonProxyRouter)
   app.use('/api', appUsersRouter)
   app.use('/api', createAppAdminRouter(hooks.extraSignupModes))
@@ -546,6 +551,17 @@ export function reconcileSingleInstance(multiTenant: boolean): void {
   }
 }
 
+// /auth/status fields for the Timeline Scan tab: whether it shows, and its green dot
+// (switched on, allowed by the plan, with an account it can run as now).
+function timelineScanAuthStatus(instanceId: string): { timeline_scan: boolean; timeline_scan_active: boolean } {
+  const access = hasTimelineScanAccess(instanceId)
+  return {
+    timeline_scan: access,
+    timeline_scan_active: access && getScannerEntitlements(instanceId).timelineScanEnabled
+      && getTimelineScanConfig(instanceId).enabled && getConnection(instanceId) !== null,
+  }
+}
+
 // Initialise encryption, run at-rest migration, start listening, boot
 // per-instance scanners, wire graceful shutdown. Shared by OSS and SaaS.
 export async function startServer(app: express.Express, options: StartServerOptions = {}): Promise<void> {
@@ -566,6 +582,8 @@ export async function startServer(app: express.Express, options: StartServerOpti
     startOnboardingTick()
     startStaffReverifyTick(options.onStaffRoleLost)
     startRetentionSweep(options.retentionTasks)
+    // Unless TIMELINE_SCAN_WORKER=1 hands it to the separate worker process.
+    if (process.env.TIMELINE_SCAN_WORKER !== '1') new TimelineScanSupervisor().start()
     // Tells PM2 (wait_ready: true) the process is actually listening, so a
     // restart only counts as done once it is. With one forked process the
     // old one is already stopped by then; Caddy holds requests meanwhile.

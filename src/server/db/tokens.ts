@@ -141,9 +141,15 @@ export function getTokensForInstance(instanceId: string): TokenSummary[] {
 // "latest" fallback token (see getProtectedTokenIdsForInstance). One list
 // drives clearPreferredTokenReferences and getProtectedTokenIdsForInstance,
 // so a new pinnable feature needs only one new entry here.
-interface PinnableFeature {
+export interface PinnableFeature {
   table: string
+  // Names the feature where sign-out explains why a token is kept.
+  label: string
   isActive(instanceId: string): boolean
+  // False when the feature uses only its pin, never the latest token.
+  fallsBackToLatest?: boolean
+  // False when the feature's own setting lets sign-out delete its token.
+  keepsToken?(instanceId: string): boolean
 }
 
 function isEnabledColumnSet(table: string, instanceId: string): boolean {
@@ -151,10 +157,17 @@ function isEnabledColumnSet(table: string, instanceId: string): boolean {
   return Boolean(row?.enabled)
 }
 
-const PINNABLE_FEATURES: ReadonlyArray<PinnableFeature> = [
-  { table: 'bot_scanner_config', isActive: (id) => isEnabledColumnSet('bot_scanner_config', id) },
-  { table: 'onboarding_config', isActive: (id) => isEnabledColumnSet('onboarding_config', id) },
+const PINNABLE_FEATURES: PinnableFeature[] = [
+  { table: 'bot_scanner_config', label: 'Bot scanner', isActive: (id) => isEnabledColumnSet('bot_scanner_config', id) },
+  { table: 'onboarding_config', label: 'Onboarding', isActive: (id) => isEnabledColumnSet('onboarding_config', id) },
 ]
+
+// For features outside core. Its table needs a preferred_token_id column.
+export function registerPinnableFeature(feature: PinnableFeature): void {
+  const i = PINNABLE_FEATURES.findIndex((f) => f.table === feature.table)
+  if (i === -1) PINNABLE_FEATURES.push(feature)
+  else PINNABLE_FEATURES[i] = feature
+}
 
 // Pins reference tokens by FK, so a pin to another instance's token would
 // block that token's (and that instance's) deletion.
@@ -177,18 +190,29 @@ function clearPreferredTokenReferences(tokenId: string): void {
 // preferred_token_id globally, since a feature can only ever pin a token
 // belonging to its own instance.
 export function getProtectedTokenIdsForInstance(instanceId: string): Set<string> {
-  const ids = new Set<string>()
+  return new Set(tokenKeepersForInstance(instanceId).keys())
+}
+
+// The same, with the labels of the features keeping each token.
+export function tokenKeepersForInstance(instanceId: string): Map<string, string[]> {
+  const keepers = new Map<string, string[]>()
+  const keep = (tokenId: string, label: string) => {
+    const labels = keepers.get(tokenId) ?? []
+    if (!labels.includes(label)) labels.push(label)
+    keepers.set(tokenId, labels)
+  }
   for (const feature of PINNABLE_FEATURES) {
+    if (feature.keepsToken && !feature.keepsToken(instanceId)) continue
     const row = db.prepare(`SELECT preferred_token_id FROM ${feature.table} WHERE instance_id = ?`)
       .get(instanceId) as { preferred_token_id: string | null } | undefined
     const preferredId = row?.preferred_token_id ?? null
-    if (preferredId) ids.add(preferredId)
-    if (feature.isActive(instanceId)) {
+    if (preferredId) keep(preferredId, feature.label)
+    if (feature.fallsBackToLatest !== false && feature.isActive(instanceId)) {
       const resolved = resolvePreferredOrLatestTokenId(instanceId, preferredId)
-      if (resolved) ids.add(resolved)
+      if (resolved) keep(resolved, feature.label)
     }
   }
-  return ids
+  return keepers
 }
 
 // True when deleting this token would break a live feature (auth.ts's
@@ -196,6 +220,21 @@ export function getProtectedTokenIdsForInstance(instanceId: string): Set<string>
 // getProtectedTokenIdsForInstance's caller optimizes for).
 export function isTokenInUseByAnyFeature(instanceId: string, tokenId: string): boolean {
   return getProtectedTokenIdsForInstance(instanceId).has(tokenId)
+}
+
+// Whether someone is signed in with this token now.
+export function tokenHasLiveSession(tokenId: string): boolean {
+  return db.prepare('SELECT 1 FROM sessions WHERE token_id = ? AND last_used_at > ?')
+    .get(tokenId, nowUnix() - SESSION_MAX_AGE_SECONDS) !== undefined
+}
+
+// For a feature letting go of a token: signs it out if nothing else keeps it
+// and nobody is signed in with it, as logout would have. True if signed out.
+export function signOutTokenIfUnneeded(instanceId: string, tokenId: string): boolean {
+  if (isTokenInUseByAnyFeature(instanceId, tokenId) || tokenHasLiveSession(tokenId)) return false
+  if (!tokenBelongsToInstance(tokenId, instanceId)) return false
+  signOutToken(tokenId)
+  return true
 }
 
 // Every sign-out drops the display name and role, even when a feature keeps

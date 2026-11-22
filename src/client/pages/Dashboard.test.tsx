@@ -18,7 +18,10 @@ vi.mock('saas_else_core/components/BackgroundDecoration', () => ({ default: () =
 vi.mock('saas_else_core/lib/useHelloEmoji', () => ({ useHelloEmoji: () => ({}) }))
 vi.mock('saas_else_core/lib/appTabs', () => ({
   appTabs: [],
-  footerTabs: [{ id: 'pricing', label: 'Pricing', icon: '💰', homeWhenInactive: true }],
+  footerTabs: [
+    { id: 'pricing', label: 'Pricing', icon: '💰', homeWhenInactive: true },
+    { id: 'secret', label: 'Secret', icon: '🔒', visible: (auth: AuthStatus) => auth.username === 'bob' },
+  ],
   renderAppTab: () => null,
 }))
 
@@ -55,6 +58,18 @@ function renderAt(path: string, overrides: Partial<AuthStatus> = {}) {
 }
 
 const fetchedUrls = () => fetchMock.mock.calls.map(c => String((c as unknown[])[0]))
+
+describe('Dashboard tab visibility', () => {
+  it('treats a tab whose visible() is false as if it did not exist', () => {
+    renderAt('/secret')
+    expect(screen.getByText('content:overview')).toBeTruthy()
+  })
+
+  it('routes to the tab when visible() is true', () => {
+    renderAt('/secret', { username: 'bob' })
+    expect(screen.getByText('content:secret')).toBeTruthy()
+  })
+})
 
 describe('Dashboard with an inactive subscription', () => {
   it('sends the default tab to the inactive home tab', () => {

@@ -6,6 +6,13 @@ export const INSTANCE_FEATURE_TABLES = [
   'onboarding_post_sends', 'onboarding_posts', 'onboarding_signup_queue', 'onboarding_config',
   'scanner_actions', 'scanner_action_monthly_totals', 'account_scan_results', 'scanner_run_stats', 'scanner_daily_stats',
   'notification_channels', 'account_warning_presets',
+  'timeline_scan_posts', 'timeline_scan_rules', 'timeline_scan_config',
+] as const
+
+// Instance rows keyed through a parent table rather than by `instance_id`.
+// Deleted with their parent (ON DELETE CASCADE); exported with the tables above.
+export const INSTANCE_CHILD_TABLES = [
+  { table: 'timeline_scan_post_rules', key: 'post_id', parent: 'timeline_scan_posts' },
 ] as const
 
 // Everything above, plus the tables instance deletion removes at its own
