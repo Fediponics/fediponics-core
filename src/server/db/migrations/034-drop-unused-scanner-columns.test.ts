@@ -29,6 +29,40 @@ describe('migration 034: drop unused scanner columns', () => {
     expect(columns(db)).toContain('suspicious_tlds_custom')
   })
 
+  it('keeps the rows, keys and defaults of the columns it keeps', () => {
+    const db = new Database(':memory:')
+    migrate(db, migrations, { targetVersion: 33 })
+    db.exec("INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES ('i', 'https://a.example', 'c', 's')")
+    db.exec("INSERT INTO bot_scanner_config (instance_id, suspend_threshold, timezone, signal_baseline) VALUES ('i', 90, 'UTC', 'b')")
+    const before = columns(db)
+    migrate(db, migrations, { targetVersion: 34 })
+
+    const after = columns(db)
+    expect(after).toHaveLength(before.length - 53)
+    expect(after).toEqual(before.filter((c) => after.includes(c)))
+    expect(db.prepare('SELECT instance_id, suspend_threshold, timezone, signal_baseline, public_scanner_profile, scanner_needs_admin_write FROM bot_scanner_config').get())
+      .toEqual({ instance_id: 'i', suspend_threshold: 90, timezone: 'UTC', signal_baseline: 'b', public_scanner_profile: 0, scanner_needs_admin_write: 1 })
+    expect(db.prepare("SELECT \"table\", \"from\" FROM pragma_foreign_key_list('bot_scanner_config') ORDER BY \"from\"").all())
+      .toEqual([{ table: 'instances', from: 'instance_id' }, { table: 'tokens', from: 'preferred_token_id' }])
+    expect(db.prepare("SELECT pk FROM pragma_table_info('bot_scanner_config') WHERE name = 'instance_id'").pluck().get()).toBe(1)
+    expect(() => db.exec("INSERT INTO bot_scanner_config (instance_id) VALUES ('i')")).toThrow(/UNIQUE/)
+  })
+
+  it('clears a dangling token reference and drops a config whose instance is gone, rather than failing', () => {
+    const db = new Database(':memory:')
+    migrate(db, migrations, { targetVersion: 33 })
+    db.exec("INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES ('i', 'https://a.example', 'c', 's')")
+    db.pragma('foreign_keys = OFF')
+    db.exec("INSERT INTO bot_scanner_config (instance_id, preferred_token_id, suspend_threshold) VALUES ('i', 'gone', 90)")
+    db.exec("INSERT INTO bot_scanner_config (instance_id) VALUES ('deleted')")
+    db.pragma('foreign_keys = ON')
+    migrate(db, migrations, { targetVersion: 34 })
+
+    expect(db.prepare('SELECT instance_id, preferred_token_id, suspend_threshold FROM bot_scanner_config').all())
+      .toEqual([{ instance_id: 'i', preferred_token_id: null, suspend_threshold: 90 }])
+    expect(db.prepare('SELECT * FROM pragma_foreign_key_check').all()).toEqual([])
+  })
+
   it('brings the table and columns back on the way down', () => {
     const db = new Database(':memory:')
     migrate(db, migrations, { targetVersion: 34 })
