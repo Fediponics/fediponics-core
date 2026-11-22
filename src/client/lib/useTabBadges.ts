@@ -46,7 +46,10 @@ export function refreshTabBadges({ quiet = false }: { quiet?: boolean } = {}): v
 
 const SET_COUNT_EVENT = 'tab-badges:set-count'
 
-export type CountBadgeId = 'review_log' | 'timeline_scan'
+export type CountBadgeId = 'timeline_scan'
+
+// While a page has sent a count this recently, the sidebar doesn't fetch its own.
+const PAGE_COUNT_FRESH_MS = 30_000
 
 // For a page that already has a badged count: updates that badge alone, without refetching.
 export function setTabBadgeCount(id: CountBadgeId, count: number): void {
@@ -81,6 +84,8 @@ export function useTabBadges({ enabled, reportsEnabled, timelineScanEnabled = fa
   const countedFor = useRef(instanceUrl)
   // Last successful fetch result per tab, to tell real changes from first counts.
   const fingerprints = useRef<Record<string, string>>({})
+  // When a page last sent the Timeline Scan count with setTabBadgeCount().
+  const pageCountAt = useRef(0)
 
   useEffect(() => {
     if (!enabled) return
@@ -89,7 +94,8 @@ export function useTabBadges({ enabled, reportsEnabled, timelineScanEnabled = fa
     const onVisible = () => { if (!document.hidden) bump() }
     const onSetCount = (e: Event) => {
       const { id, count } = (e as CustomEvent<{ id: CountBadgeId; count: number }>).detail
-      if (id === 'timeline_scan' && !timelineScanEnabled) return
+      if (!timelineScanEnabled) return
+      pageCountAt.current = Date.now()
       const prevFingerprint = fingerprints.current[id]
       const changed = prevFingerprint !== undefined && prevFingerprint !== String(count)
       fingerprints.current[id] = String(count)
@@ -116,9 +122,12 @@ export function useTabBadges({ enabled, reportsEnabled, timelineScanEnabled = fa
     if (countedFor.current !== instanceUrl) {
       countedFor.current = instanceUrl
       fingerprints.current = {}
+      pageCountAt.current = 0
       setBadges({})
     }
     let cancelled = false
+    const startedAt = Date.now()
+    const fetchTimelineScan = timelineScanEnabled && startedAt - pageCountAt.current >= PAGE_COUNT_FRESH_MS
     const settle = <T,>(p: Promise<T | null>) => p.catch((err) => {
       console.warn('useTabBadges: count fetch failed', err)
       return null
@@ -126,9 +135,11 @@ export function useTabBadges({ enabled, reportsEnabled, timelineScanEnabled = fa
     void Promise.all([
       settle(fetchPendingReviewCount()),
       reportsEnabled ? settle(fetchOpenReportIds()) : Promise.resolve(null),
-      timelineScanEnabled ? settle(fetchTimelineScanReviewCount()) : Promise.resolve(null),
-    ]).then(([reviewLog, reportIds, timelineScan]) => {
+      fetchTimelineScan ? settle(fetchTimelineScanReviewCount()) : Promise.resolve(null),
+    ]).then(([reviewLog, reportIds, fetchedTimelineScan]) => {
       if (cancelled) return
+      // A page count sent while this fetch was in flight is newer, so keep it.
+      const timelineScan = pageCountAt.current >= startedAt ? null : fetchedTimelineScan
       const changed = new Set<string>()
       const note = (id: string, fingerprint: string | null) => {
         if (fingerprint == null) return

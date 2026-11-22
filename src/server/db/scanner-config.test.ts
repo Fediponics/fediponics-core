@@ -580,7 +580,7 @@ describe('scanner config', () => {
       ['timezone string in suspend_threshold', 'suspend_threshold', 'America/New_York'],
       ['timezone string in freeze_threshold', 'freeze_threshold', 'America/New_York'],
       ['timezone string in silence_threshold', 'silence_threshold', 'America/New_York'],
-      ['text in a score column', 'suspicious_tlds_score', 'oops'],
+      ['text in max_account_age_days', 'max_account_age_days', 'oops'],
       ['text in interval_minutes', 'interval_minutes', 'five'],
     ])('nulls out %s', async (_desc, column, value) => {
       await writeRawInt(column, value)
@@ -591,11 +591,11 @@ describe('scanner config', () => {
 
     it('preserves valid integer values', async () => {
       await writeRawInt('suspend_threshold', 95)
-      await writeRawInt('suspicious_tlds_score', 30)
+      await writeRawInt('max_account_age_days', 30)
       const { sweepCorruptScannerIntegers } = await import('./schema.js')
       sweepCorruptScannerIntegers()
       expect(await readRaw('suspend_threshold')).toBe(95)
-      expect(await readRaw('suspicious_tlds_score')).toBe(30)
+      expect(await readRaw('max_account_age_days')).toBe(30)
     })
 
     it('leaves NULL columns untouched', async () => {

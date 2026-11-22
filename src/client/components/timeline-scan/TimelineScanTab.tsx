@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { apiFetch, apiSend, alertApiError, parseApiError } from '../../lib/api.ts'
 import { AUTH_REFRESH_EVENT } from '../../lib/useAuthState.ts'
 import { setTabBadgeCount } from '../../lib/useTabBadges.ts'
@@ -158,8 +158,6 @@ export default function TimelineScanTab() {
   const [testResult, setTestResult] = useState<TestResult | null>(null)
   const [testing, setTesting] = useState<'timeline' | 'search' | null>(null)
 
-  const lastReviewCount = useRef<number | null>(null)
-
   const load = useCallback(async () => {
     const res = await apiFetch('/api/timeline-scan')
     if (!res.ok) { setLoadError(await parseApiError(res)); return }
@@ -170,9 +168,8 @@ export default function TimelineScanTab() {
     setRules(data.rules)
     setReviewCount(data.review_count)
     setAtMatchLimit(data.at_match_limit)
-    // Keep the sidebar badge in step with the queue this page polls.
-    if (lastReviewCount.current !== data.review_count) setTabBadgeCount('timeline_scan', data.review_count)
-    lastReviewCount.current = data.review_count
+    // Every load, so the sidebar skips its own fetch and can't keep an older count.
+    setTabBadgeCount('timeline_scan', data.review_count)
     // Open on Setup until there's an account and a rule to review anything from.
     setView((v) => v ?? (!data.account.token_id || data.rules.length === 0 ? 'setup' : 'review'))
   }, [])

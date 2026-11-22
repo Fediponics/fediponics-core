@@ -32,6 +32,7 @@ import { migration as migration030 } from './030-timeline-scan-review-mode.js'
 import { migration as migration031 } from './031-timeline-scan-test-posts.js'
 import { migration as migration032 } from './032-timeline-scan-post-rules-compact.js'
 import { migration as migration033 } from './033-timeline-scan-posts-compact.js'
+import { migration as migration034 } from './034-drop-unused-scanner-columns.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -67,4 +68,5 @@ export const migrations: IMigration[] = [
   migration031,
   migration032,
   migration033,
+  migration034,
 ]

@@ -32,19 +32,45 @@ export interface StreamStatus {
   }
 }
 
-const ANCHOR_RE = /<a\s[^>]*>/gi
+const ANCHOR_RE = /<a\s[^>]*>(?:([\s\S]*?)<\/a>)?/gi
 const HREF_RE = /\bhref\s*=\s*"([^"]*)"/i
 const CLASS_RE = /\bclass\s*=\s*"([^"]*)"/i
 
-// Hrefs of real links in the post body: Mastodon marks mention and hashtag
-// links with those classes.
-export function linkHrefs(html: string): string[] {
+// A URL compared the way Mastodon's compareUrls does: origin, path and query.
+function urlKey(url: string): string | null {
+  try {
+    const u = new URL(url)
+    return `${u.origin}${u.pathname}${u.search}`
+  } catch {
+    return null
+  }
+}
+
+// Mentioned accounts' profile URLs, from the status's mentions list.
+function mentionUrls(mentions: unknown): string[] {
+  if (!Array.isArray(mentions)) return []
+  return mentions.flatMap((m) => {
+    const url = (m as { url?: unknown } | null)?.url
+    return typeof url === 'string' ? [url] : []
+  })
+}
+
+// Hrefs of real links in the post body. Mention and hashtag links are skipped
+// by class, or (Lemmy sends mentions as plain links) by reading "@…" and
+// pointing at a mentioned account. The text check stops a remote actor URL
+// from hiding an ordinary link.
+export function linkHrefs(html: string, mentioned: string[] = []): string[] {
+  const mentionKeys = new Set(mentioned.map(urlKey).filter((k): k is string => k !== null))
   const hrefs = new Set<string>()
-  for (const tag of html.match(ANCHOR_RE) ?? []) {
+  for (const [anchor, inner] of html.matchAll(ANCHOR_RE)) {
+    const tag = anchor.slice(0, anchor.indexOf('>') + 1)
     const cls = CLASS_RE.exec(tag)?.[1] ?? ''
     if (/\b(mention|hashtag)\b/.test(cls)) continue
-    const href = HREF_RE.exec(tag)?.[1]
-    if (href) hrefs.add(href.replace(/&amp;/g, '&'))
+    const href = HREF_RE.exec(tag)?.[1]?.replace(/&amp;/g, '&')
+    if (!href) continue
+    const key = urlKey(href)
+    if (key !== null && mentionKeys.has(key) && (inner ?? '').replace(/<[^>]+>/g, '').trim().startsWith('@')) continue
+    hrefs.add(href)
   }
   return [...hrefs]
 }
@@ -64,7 +90,7 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 
 export function extractPostFacts(status: StreamStatus, now = Date.now()): PostFacts {
   const content = status.content ?? ''
-  const hrefs = linkHrefs(content)
+  const hrefs = linkHrefs(content, mentionUrls(status.mentions))
   const domains = new Set(hrefs.map(hostOf).filter((h): h is string => h !== null))
   const cardHost = status.card?.url ? hostOf(status.card.url) : null
   if (cardHost) domains.add(cardHost)

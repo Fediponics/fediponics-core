@@ -1570,7 +1570,7 @@ describe('POST /api/scanner/preview', () => {
     const res = await request(env.app)
       .post('/api/scanner/preview')
       .set('Cookie', cookie).set('x-requested-with', 'test')
-      .send({ suspicious_tlds_score: 55 })
+      .send({ max_account_age_days: 30 })
     expect(res.status).toBe(200)
     expect(res.body).toHaveProperty('preview')
     expect(res.body.dry_run).toBe(true)

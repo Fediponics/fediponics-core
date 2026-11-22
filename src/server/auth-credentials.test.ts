@@ -240,7 +240,6 @@ describe('DELETE /auth/credentials/instance', () => {
 
     rawDb.prepare("INSERT INTO scanner_actions (instance_id, account_id, action) VALUES (?, 'a1', 'suspend')").run(instanceId)
     rawDb.prepare("INSERT INTO account_scan_results (instance_id, account_id, scan_run_id, score, raw_score, predicted_action) VALUES (?, 'a1', 1, 90, 90, 'suspend')").run(instanceId)
-    rawDb.prepare('INSERT INTO scanner_run_stats (instance_id) VALUES (?)').run(instanceId)
     rawDb.prepare("INSERT INTO scanner_daily_stats (instance_id, date) VALUES (?, '2026-01-01')").run(instanceId)
     rawDb.prepare("INSERT INTO notification_channels (instance_id, kind, label, webhook_url) VALUES (?, 'slack', 'l', 'u')").run(instanceId)
     // Both configs pin the token, as a running scanner and onboarding do.

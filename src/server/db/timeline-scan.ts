@@ -597,8 +597,12 @@ function nthNewestUnreported(instanceId: string, n: number): number | undefined 
 }
 
 // True at or over the cap, so new matches push the oldest out at the next trim.
+// All posts minus reported ones: both counts come from indexes alone, which matters as the page polls this.
 export function atMatchLimit(instanceId: string, keep = TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE): boolean {
-  return nthNewestUnreported(instanceId, keep - 1) !== undefined
+  return (db.prepare(
+    `SELECT (SELECT COUNT(*) FROM timeline_scan_posts WHERE instance_id = @instanceId)
+          - (SELECT COUNT(*) FROM timeline_scan_posts WHERE instance_id = @instanceId AND state = 'reported') AS n`
+  ).get({ instanceId }) as { n: number }).n >= keep
 }
 
 // Keeps only the newest posts that weren't reported, so a broad rule can't fill the disk.

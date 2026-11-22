@@ -53,6 +53,17 @@ describe('linkHrefs', () => {
     const html = `${mention(2)} <a href="https://example.com/tags/x" class="mention hashtag" rel="tag">#x</a> <a href="https://share.google/abc?a=1&amp;b=2" rel="nofollow">share.google/abc</a>`
     expect(linkHrefs(html)).toEqual(['https://share.google/abc?a=1&b=2'])
   })
+
+  it('skips unclassed links to a mentioned account, ignoring host case and fragment', () => {
+    const html = '<a href="https://Lemmy.World/u/bob#top">@bob@lemmy.world</a> <a href="https://lemmy.world/u/alice">alice</a>'
+    expect(linkHrefs(html, ['https://lemmy.world/u/bob'])).toEqual(['https://lemmy.world/u/alice'])
+  })
+
+  it('keeps a link to a mentioned account unless its text reads as a mention', () => {
+    const html = '<a href="https://shop.example/buy">buy now</a> <a href="https://shop.example/buy"><span>@</span>buy</a>'
+    expect(linkHrefs(html, ['https://shop.example/buy'])).toEqual(['https://shop.example/buy'])
+    expect(linkHrefs('<a href="https://shop.example/buy"><span>@</span>buy</a>', ['https://shop.example/buy'])).toEqual([])
+  })
 })
 
 describe('extractPostFacts', () => {
@@ -78,6 +89,21 @@ describe('extractPostFacts', () => {
     })
     // Mentions are stripped from the text rules match against.
     expect(facts.text).toBe('cw buy now link')
+  })
+
+  it('leaves Lemmy-style mention links out of link domains and the link count', () => {
+    const content = '<p><a href="https://lemmy.world/u/bob">@bob@lemmy.world</a> see <a href="https://shop.example/x">x</a></p>'
+    const facts = extractPostFacts(status({ content, mentions: [{ url: 'https://lemmy.world/u/bob' }] }), NOW)
+    expect(facts).toMatchObject({ link_domains: ['shop.example'], links_count: 1, mentions_count: 1 })
+    // Without a matching mention, a profile link is a real link.
+    expect(extractPostFacts(status({ content }), NOW).link_domains).toEqual(['lemmy.world', 'shop.example'])
+  })
+
+  it('ignores malformed mentions', () => {
+    const content = '<a href="https://lemmy.world/u/bob">bob</a>'
+    for (const mentions of [[null, 5, {}, { url: 7 }, { url: 'not a url' }], 'x' as unknown as unknown[]]) {
+      expect(extractPostFacts(status({ content, mentions }), NOW).link_domains).toEqual(['lemmy.world'])
+    }
   })
 
   it('treats missing or odd account values as unknown, so no condition on them matches', () => {

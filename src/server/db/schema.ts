@@ -21,10 +21,6 @@ export const SCANNER_JSON_SHAPE_SWEEPS: ReadonlyArray<readonly [column: string, 
   ['last_run_warnings', 'string[]'],
   ['commercial_keyword_lists', 'object[]'],
   ['custom_keyword_groups', 'object[]'],
-  ['ipqs_email_fraud_bands', 'object[]'],
-  ['ipqs_ip_fraud_bands', 'object[]'],
-  ['ipqs_ip_country_entries', 'object[]'],
-  ['unconfirmed_email_bands', 'object[]'],
   ['username_signals', 'object'],
   ['email_signals', 'object'],
   ['account_signals', 'object'],
@@ -76,12 +72,6 @@ sweepCorruptScannerJson()
 export const SCANNER_INTEGER_COLUMN_SWEEPS: ReadonlyArray<string> = [
   'silence_threshold', 'freeze_threshold', 'suspend_threshold',
   'interval_minutes', 'max_account_age_days',
-  'suspicious_tlds_score', 'common_tlds_score', 'subdomain_score',
-  'night_signup_score', 'language_check_score', 'no_avatar_score', 'empty_bio_score',
-  'no_header_score', 'no_posts_score', 'payment_domains_score',
-  'commercial_domains_score', 'ipqs_email_honeypot_score', 'ipqs_email_spam_trap_score',
-  'ipqs_email_disposable_score', 'ipqs_email_recent_abuse_score', 'ipqs_email_leaked_score',
-  'ipqs_ip_bot_score', 'ipqs_ip_proxy_score', 'ipqs_ip_vpn_score', 'ipqs_ip_recent_abuse_score',
 ]
 
 export function sweepCorruptScannerIntegers(): void {

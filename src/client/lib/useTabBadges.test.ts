@@ -88,6 +88,28 @@ describe('useTabBadges', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps a page count over a timeline scan fetch that started before it', async () => {
+    let resolveCount: (r: Response) => void = () => {}
+    fetchMock.mockImplementation((url: string) => url.startsWith('/api/timeline-scan/review-count')
+      ? new Promise<Response>((r) => { resolveCount = r })
+      : defaultFetch(url))
+    const { result } = renderHook(() => useTabBadges({ enabled: true, reportsEnabled: true, timelineScanEnabled: true }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    act(() => setTabBadgeCount('timeline_scan', 4))
+    await act(async () => { resolveCount(new Response(JSON.stringify({ count: 5 }))) })
+    await waitFor(() => expect(result.current.reports?.label).toBe('10+'))
+    expect(result.current.timeline_scan?.label).toBe('4')
+  })
+
+  it('skips its own timeline scan fetch while a page is sending the count', async () => {
+    renderHook(() => useTabBadges({ enabled: true, reportsEnabled: true, timelineScanEnabled: true }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    act(() => setTabBadgeCount('timeline_scan', 4))
+    act(() => refreshTabBadges())
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5))
+    expect(fetchedUrls().filter(u => u.startsWith('/api/timeline-scan/review-count'))).toHaveLength(1)
+  })
+
   it('ignores a timeline scan count when timeline scan is not enabled', async () => {
     const { result } = render()
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
