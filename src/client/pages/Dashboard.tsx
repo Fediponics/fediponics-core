@@ -24,17 +24,17 @@ export interface DashboardRenderProps {
 const INSTANCE_TABS: DashboardTabDef[] = [
   { id: 'overview', label: 'Overview', icon: '🏠' },
   { id: 'bot_scanner', label: 'Bot Scanner', icon: '🤖' },
+  { id: 'review_log', label: 'Review Log', icon: '🔍' },
+  { id: 'scanner_actions', label: 'Action Log', icon: '📋' },
+  { id: 'scanner_stats', label: 'Stats', icon: '📈' },
+  { id: 'onboarding', label: 'Onboarding', icon: '👋' },
+  { id: 'onboarding_activity', label: 'Activity', icon: '📬', parentId: 'onboarding' },
   // Experimental: only where the instance has access (see hasTimelineScanAccess).
   {
     id: 'timeline_scan', label: 'Timeline Scan', icon: '📡',
     visible: (auth) => auth.timeline_scan === true,
     status: (auth) => (auth.timeline_scan_active ? 'on' : 'off'),
   },
-  { id: 'review_log', label: 'Review Log', icon: '🔍' },
-  { id: 'scanner_actions', label: 'Action Log', icon: '📋' },
-  { id: 'scanner_stats', label: 'Stats', icon: '📈' },
-  { id: 'onboarding', label: 'Onboarding', icon: '👋' },
-  { id: 'onboarding_activity', label: 'Activity', icon: '📬', parentId: 'onboarding' },
   { id: 'accounts', label: 'Accounts', icon: '👤' },
   { id: 'warning_presets', label: 'Warning Presets', icon: '📝', parentId: 'accounts' },
   { id: 'federation', label: 'Federation', icon: '🔗' },
@@ -93,6 +93,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const tabBadges = useTabBadges({
     enabled: !locked,
     reportsEnabled: auth.entitlements?.reports !== false,
+    timelineScanEnabled: auth.timeline_scan === true && auth.entitlements?.timelineScan !== false,
     instanceUrl: auth.instance_url ?? null,
   })
 

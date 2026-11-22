@@ -250,4 +250,39 @@ describe('DashboardSidebar — tab badges', () => {
     }))
     expect(screen.getByText('3')).toHaveClass('motion-safe:animate-badge-pop')
   })
+
+  it('tints the badge by status instead of adding a dot', () => {
+    renderSidebar({
+      instanceTabs: [
+        { ...tab('timeline_scan', 'On', '📡'), status: () => 'on' },
+        { ...tab('reports', 'Off', '🚩'), status: () => 'off' },
+      ],
+      tabBadges: { timeline_scan: { label: '99+', pulse: 0 }, reports: { label: '2', pulse: 0 } },
+    })
+    expect(screen.getByText('99+')).toHaveClass('bg-yellow-100')
+    expect(screen.getByText('2')).toHaveClass('bg-gray-200/80')
+    expect(screen.getByText('On').closest('button')!.querySelector('.bg-green-500')).toBeNull()
+    expect(screen.getByText('Off').closest('button')!.querySelector('.bg-gray-300')).toBeNull()
+  })
+
+  it('still shows on/off for a badged tab without a tone of its own', () => {
+    renderSidebar({
+      instanceTabs: [
+        { ...tab('feature_on', 'On', '📡'), status: () => 'on' },
+        { ...tab('feature_off', 'Off', '📡'), status: () => 'off' },
+      ],
+      tabBadges: { feature_on: { label: '4', pulse: 0 }, feature_off: { label: '5', pulse: 0 } },
+    })
+    expect(screen.getByText('4')).toHaveClass('bg-green-100')
+    expect(screen.getByText('5')).toHaveClass('bg-gray-200/80')
+  })
+
+  it('keeps the label clear of the badge on one line', () => {
+    renderSidebar({
+      instanceTabs: [tab('timeline_scan', 'Timeline Scan', '📡'), tab('accounts', 'Accounts', '👤')],
+      tabBadges: { timeline_scan: { label: '99+', pulse: 0 } },
+    })
+    expect(screen.getByText('Timeline Scan')).toHaveClass('whitespace-nowrap', 'truncate', 'pr-6')
+    expect(screen.getByText('Accounts')).not.toHaveClass('pr-6')
+  })
 })

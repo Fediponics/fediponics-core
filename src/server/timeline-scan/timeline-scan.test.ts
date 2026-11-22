@@ -264,6 +264,17 @@ describe('timeline scan store', () => {
     expect(posts()).toHaveLength(3)
   })
 
+  it('is at the match limit once the posts that weren\'t reported fill it', () => {
+    post('1')
+    m.store.setPostState('inst1', post('2').id, { state: 'reported', reportId: '9' })
+    expect(m.store.atMatchLimit('inst1', 2)).toBe(false)
+    post('3')
+    expect(m.store.atMatchLimit('inst1', 2)).toBe(true)
+    post('4')
+    expect(m.store.atMatchLimit('inst1', 2)).toBe(true)
+    expect(m.store.atMatchLimit('inst2', 2)).toBe(false)
+  })
+
   it('counts checked and matched posts per rule, keeping its counts over a save but dropping counts collected before it', () => {
     const input = { name: 'r', enabled: true, mode: 'review' as const, groups: spamRule, report_comment: '', forward: false }
     const id = m.store.createRule('inst1', input, 'u1')

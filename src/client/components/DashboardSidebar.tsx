@@ -15,6 +15,15 @@ export interface RateLimitInfo { limit: number; remaining: number; reset: string
 const BADGE_TONES: Record<string, string> = {
   review_log: 'bg-yellow-100 text-yellow-700',
   reports: 'bg-red-100 text-red-700',
+  timeline_scan: 'bg-yellow-100 text-yellow-700',
+}
+
+const NEUTRAL_BADGE = 'bg-gray-200/80 text-gray-700'
+
+// With a badge, a tab's on/off status tints the badge instead of adding a dot.
+function badgeTone(tabId: string, status: 'on' | 'off' | null | undefined): string {
+  if (status === 'off') return NEUTRAL_BADGE
+  return BADGE_TONES[tabId] ?? (status === 'on' ? 'bg-green-100 text-green-700' : NEUTRAL_BADGE)
 }
 
 function StatusDot({ on }: { on: boolean }) {
@@ -33,17 +42,19 @@ function NavButton({ tab, active, onClick, scannerStatus, small, badge, status }
   return (
     <button
       onClick={onClick}
-      className={`flex items-center gap-2 px-3 rounded-lg font-medium transition-all text-left w-full ${
+      className={`relative flex items-center gap-2 px-3 rounded-lg font-medium transition-all text-left w-full ${
         small ? 'py-1.5 text-xs' : 'py-2 text-sm gap-2.5'
       } ${
         active ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow'
       }`}
     >
       <span>{tab.icon}</span>
-      <span className="flex-1">{tab.label}</span>
-      {/* Keyed on pulse so the pop replays each time the underlying list changes. */}
+      {/* With a badge, the label keeps clear of it, cut short rather than covered if it can't fit. */}
+      <span className={`flex-1 min-w-0 whitespace-nowrap ${badge ? 'truncate pr-6' : ''}`}>{tab.label}</span>
+      {/* Keyed on pulse so the pop replays each time the underlying list changes.
+          Floats into the button's right padding so a long label stays on one line. */}
       {badge && (
-        <span key={badge.pulse} className={`min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-xs font-semibold text-center tabular-nums ${badge.pulse > 0 ? 'motion-safe:animate-badge-pop' : ''} ${BADGE_TONES[tab.id] ?? 'bg-gray-200/80 text-gray-700'}`}>
+        <span key={badge.pulse} title={status ? `Turned ${status}` : undefined} className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-xs font-semibold text-center tabular-nums ${badge.pulse > 0 ? 'motion-safe:animate-badge-pop' : ''} ${badgeTone(tab.id, status)}`}>
           {badge.label}
         </span>
       )}
@@ -55,7 +66,7 @@ function NavButton({ tab, active, onClick, scannerStatus, small, badge, status }
           </span>
         ) : <StatusDot on={scannerStatus.enabled} />
       )}
-      {status && <StatusDot on={status === 'on'} />}
+      {status && !badge && <StatusDot on={status === 'on'} />}
     </button>
   )
 }

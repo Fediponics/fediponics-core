@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { BADGE_POLL_MS, formatReportsBadge, onOpenReportsChanged, refreshTabBadges, useTabBadges, type TabBadge } from './useTabBadges.ts'
+import {
+  BADGE_POLL_MS, REPORTS_BADGE_CAP, formatCountBadge, onOpenReportsChanged, refreshTabBadges, setTabBadgeCount, useTabBadges, type TabBadge,
+} from './useTabBadges.ts'
 
 function json(body: unknown, status = 200) {
   return Promise.resolve(new Response(JSON.stringify(body), { status }))
@@ -35,9 +37,13 @@ const fetchedUrls = () =>fetchMock.mock.calls.map(c => String(c[0]))
 const render = (opts: { enabled?: boolean; reportsEnabled?: boolean } = {}) =>
   renderHook(() => useTabBadges({ enabled: opts.enabled ?? true, reportsEnabled: opts.reportsEnabled ?? true }))
 
-describe('formatReportsBadge', () => {
-  it.each([[0, undefined], [1, '1'], [10, '10'], [11, '10+']])('%i → %s', (n, expected) => {
-    expect(formatReportsBadge(n)).toBe(expected)
+describe('formatCountBadge', () => {
+  it.each([[0, undefined], [1, '1'], [99, '99'], [100, '99+'], [4970, '99+']])('%i → %s', (n, expected) => {
+    expect(formatCountBadge(n)).toBe(expected)
+  })
+
+  it.each([[10, '10'], [11, '10+']])('%i → %s with the reports cap', (n, expected) => {
+    expect(formatCountBadge(n, REPORTS_BADGE_CAP)).toBe(expected)
   })
 })
 
@@ -52,6 +58,41 @@ describe('useTabBadges', () => {
     const { result } = render({ reportsEnabled: false })
     await waitFor(() => expect(labels(result.current)).toEqual({ review_log: '3' }))
     expect(fetchedUrls().some(u => u.startsWith('/api/admin/reports'))).toBe(false)
+  })
+
+  it('counts the timeline scan review queue only when timeline scan is enabled, capped at 99+', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url.startsWith('/api/timeline-scan/review-count') ? json({ count: 4970 }) : defaultFetch(url))
+    const { result } = renderHook(() => useTabBadges({ enabled: true, reportsEnabled: true, timelineScanEnabled: true }))
+    await waitFor(() => expect(labels(result.current)).toEqual({ review_log: '3', reports: '10+', timeline_scan: '99+' }))
+  })
+
+  it('caps the review log badge at 99+', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url.startsWith('/api/scanner/scan-results/pending-count') ? json({ count: 1234 }) : defaultFetch(url))
+    const { result } = render()
+    await waitFor(() => expect(result.current.review_log?.label).toBe('99+'))
+  })
+
+  it('sets a count badge directly, pulsing it only on a change and refetching nothing', async () => {
+    const { result } = renderHook(() => useTabBadges({ enabled: true, reportsEnabled: true, timelineScanEnabled: true }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await act(() => Promise.resolve())
+    act(() => setTabBadgeCount('timeline_scan', 5))
+    expect(result.current.timeline_scan).toEqual({ label: '5', pulse: 0 })
+    act(() => setTabBadgeCount('timeline_scan', 6))
+    expect(result.current.timeline_scan).toEqual({ label: '6', pulse: 1 })
+    act(() => setTabBadgeCount('timeline_scan', 0))
+    expect(result.current.timeline_scan).toBeUndefined()
+    expect(result.current.reports?.label).toBe('10+')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('ignores a timeline scan count when timeline scan is not enabled', async () => {
+    const { result } = render()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    act(() => setTabBadgeCount('timeline_scan', 5))
+    expect(result.current.timeline_scan).toBeUndefined()
   })
 
   it('makes no calls when disabled', () => {

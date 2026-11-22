@@ -3,14 +3,23 @@ import { apiFetch } from './api.ts'
 
 // Reports have no total in Mastodon's API, so fetch one past the cap and show "10+".
 export const REPORTS_BADGE_CAP = 10
+// Keeps a big count's badge narrow enough to fit beside the label.
+export const COUNT_BADGE_CAP = 99
 
-export function formatReportsBadge(count: number): string | undefined {
+export function formatCountBadge(count: number, cap = COUNT_BADGE_CAP): string | undefined {
   if (count <= 0) return undefined
-  return count > REPORTS_BADGE_CAP ? `${REPORTS_BADGE_CAP}+` : String(count)
+  return count > cap ? `${cap}+` : String(count)
 }
 
 async function fetchPendingReviewCount(): Promise<number | null> {
   const res = await apiFetch('/api/scanner/scan-results/pending-count', { silent: true })
+  if (!res.ok) return null
+  const { count } = await res.json() as { count?: number }
+  return typeof count === 'number' ? count : null
+}
+
+async function fetchTimelineScanReviewCount(): Promise<number | null> {
+  const res = await apiFetch('/api/timeline-scan/review-count', { silent: true })
   if (!res.ok) return null
   const { count } = await res.json() as { count?: number }
   return typeof count === 'number' ? count : null
@@ -35,6 +44,15 @@ export function refreshTabBadges({ quiet = false }: { quiet?: boolean } = {}): v
   window.dispatchEvent(new CustomEvent(REFRESH_EVENT, { detail: { quiet } }))
 }
 
+const SET_COUNT_EVENT = 'tab-badges:set-count'
+
+export type CountBadgeId = 'review_log' | 'timeline_scan'
+
+// For a page that already has a badged count: updates that badge alone, without refetching.
+export function setTabBadgeCount(id: CountBadgeId, count: number): void {
+  window.dispatchEvent(new CustomEvent(SET_COUNT_EVENT, { detail: { id, count } }))
+}
+
 const REPORTS_CHANGED_EVENT = 'tab-badges:reports-changed'
 
 // Fires when a recount finds a different set of open reports than the last one.
@@ -46,13 +64,16 @@ export function onOpenReportsChanged(listener: () => void): () => void {
 // `pulse` counts how often the badge changed since its first count, so the sidebar can animate it.
 export interface TabBadge { label: string; pulse: number }
 
-// Sidebar counts for Review Log signups awaiting approval and open Reports,
-// keyed by tab id. Refreshed on refreshTabBadges(), when the page becomes
-// visible, and every BADGE_POLL_MS. A failed fetch keeps the last known count,
-// but never across a switch to another instance.
-export function useTabBadges({ enabled, reportsEnabled, instanceUrl = null }: {
+// Sidebar counts for Review Log signups awaiting approval, open Reports and
+// Timeline Scan posts awaiting review, keyed by tab id. Refreshed on
+// refreshTabBadges(), when the page becomes visible, and every BADGE_POLL_MS,
+// or set directly with setTabBadgeCount().
+// A failed fetch keeps the last known count, but never across a switch to
+// another instance.
+export function useTabBadges({ enabled, reportsEnabled, timelineScanEnabled = false, instanceUrl = null }: {
   enabled: boolean
   reportsEnabled: boolean
+  timelineScanEnabled?: boolean
   instanceUrl?: string | null
 }): Record<string, TabBadge> {
   const [badges, setBadges] = useState<Record<string, TabBadge>>({})
@@ -66,15 +87,29 @@ export function useTabBadges({ enabled, reportsEnabled, instanceUrl = null }: {
     const bump = (quiet = false) => setRefresh(r => ({ n: r.n + 1, quiet }))
     const onRefresh = (e: Event) => bump((e as CustomEvent<{ quiet?: boolean }>).detail?.quiet === true)
     const onVisible = () => { if (!document.hidden) bump() }
+    const onSetCount = (e: Event) => {
+      const { id, count } = (e as CustomEvent<{ id: CountBadgeId; count: number }>).detail
+      if (id === 'timeline_scan' && !timelineScanEnabled) return
+      const prevFingerprint = fingerprints.current[id]
+      const changed = prevFingerprint !== undefined && prevFingerprint !== String(count)
+      fingerprints.current[id] = String(count)
+      setBadges((prev) => {
+        const { [id]: old, ...next } = prev
+        const label = formatCountBadge(count)
+        return label ? { ...next, [id]: { label, pulse: (old?.pulse ?? 0) + (changed ? 1 : 0) } } : next
+      })
+    }
     const timer = setInterval(onVisible, BADGE_POLL_MS)
     window.addEventListener(REFRESH_EVENT, onRefresh)
+    window.addEventListener(SET_COUNT_EVENT, onSetCount)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       clearInterval(timer)
       window.removeEventListener(REFRESH_EVENT, onRefresh)
+      window.removeEventListener(SET_COUNT_EVENT, onSetCount)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [enabled])
+  }, [enabled, timelineScanEnabled])
 
   useEffect(() => {
     if (!enabled) { fingerprints.current = {}; setBadges({}); return }
@@ -91,7 +126,8 @@ export function useTabBadges({ enabled, reportsEnabled, instanceUrl = null }: {
     void Promise.all([
       settle(fetchPendingReviewCount()),
       reportsEnabled ? settle(fetchOpenReportIds()) : Promise.resolve(null),
-    ]).then(([reviewLog, reportIds]) => {
+      timelineScanEnabled ? settle(fetchTimelineScanReviewCount()) : Promise.resolve(null),
+    ]).then(([reviewLog, reportIds, timelineScan]) => {
       if (cancelled) return
       const changed = new Set<string>()
       const note = (id: string, fingerprint: string | null) => {
@@ -102,19 +138,21 @@ export function useTabBadges({ enabled, reportsEnabled, instanceUrl = null }: {
       }
       note('review_log', reviewLog == null ? null : String(reviewLog))
       note('reports', reportIds == null ? null : reportIds.join(','))
+      note('timeline_scan', timelineScan == null ? null : String(timelineScan))
       if (changed.has('reports') && !refresh.quiet) window.dispatchEvent(new Event(REPORTS_CHANGED_EVENT))
       setBadges((prev) => {
         const next: Record<string, TabBadge> = {}
         const put = (id: string, label: string | undefined) => {
           if (label) next[id] = { label, pulse: (prev[id]?.pulse ?? 0) + (changed.has(id) ? 1 : 0) }
         }
-        put('review_log', reviewLog == null ? prev.review_log?.label : reviewLog > 0 ? String(reviewLog) : undefined)
-        put('reports', !reportsEnabled ? undefined : reportIds == null ? prev.reports?.label : formatReportsBadge(reportIds.length))
+        put('review_log', reviewLog == null ? prev.review_log?.label : formatCountBadge(reviewLog))
+        put('reports', !reportsEnabled ? undefined : reportIds == null ? prev.reports?.label : formatCountBadge(reportIds.length, REPORTS_BADGE_CAP))
+        put('timeline_scan', !timelineScanEnabled ? undefined : timelineScan == null ? prev.timeline_scan?.label : formatCountBadge(timelineScan))
         return next
       })
     })
     return () => { cancelled = true }
-  }, [enabled, reportsEnabled, refresh, instanceUrl])
+  }, [enabled, reportsEnabled, timelineScanEnabled, refresh, instanceUrl])
 
   return badges
 }

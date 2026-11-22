@@ -501,7 +501,7 @@ describe('timeline scan routes', () => {
     it('dismisses a post from the review queue, removing its text', async () => {
       const id = addPost('20', 'r1')
       addPost('21', 'r1')
-      expect((await send(user, 'get', '/api/timeline-scan')).body.review_count).toBe(2)
+      expect((await send(user, 'get', '/api/timeline-scan')).body).toMatchObject({ review_count: 2, at_match_limit: false })
 
       const dismissed = await send(user, 'post', `/api/timeline-scan/posts/${id}/dismiss`)
       expect(dismissed.body).toMatchObject({ state: 'dismissed', text_snapshot: null, decided_by: user.appUserId, decided_by_label: expect.any(String) })
@@ -509,6 +509,7 @@ describe('timeline scan routes', () => {
       expect((await send(user, 'post', `/api/timeline-scan/posts/${id}/report`)).body.error).toMatch(/already dismissed/)
 
       expect((await send(user, 'get', '/api/timeline-scan')).body.review_count).toBe(1)
+      expect((await send(user, 'get', '/api/timeline-scan/review-count')).body).toEqual({ count: 1 })
       expect((await send(user, 'get', '/api/timeline-scan/posts?filter=review')).body.map((p: { status_id: string }) => p.status_id)).toEqual(['21'])
       expect((await send(user, 'get', '/api/timeline-scan/posts?filter=dismissed')).body.map((p: { status_id: string }) => p.status_id)).toEqual(['20'])
     })

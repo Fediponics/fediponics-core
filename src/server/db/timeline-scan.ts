@@ -589,12 +589,22 @@ export function pruneTimelineScanPosts(now = nowUnix()): void {
   for (const { instance_id } of instances) trimPosts(instance_id)
 }
 
+// The id of the nth newest post that wasn't reported (0 is the newest): the posts trimPosts caps.
+function nthNewestUnreported(instanceId: string, n: number): number | undefined {
+  return (db.prepare(
+    "SELECT id FROM timeline_scan_posts WHERE instance_id = ? AND state != 'reported' ORDER BY id DESC LIMIT 1 OFFSET ?"
+  ).get(instanceId, n) as { id: number } | undefined)?.id
+}
+
+// True at or over the cap, so new matches push the oldest out at the next trim.
+export function atMatchLimit(instanceId: string, keep = TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE): boolean {
+  return nthNewestUnreported(instanceId, keep - 1) !== undefined
+}
+
 // Keeps only the newest posts that weren't reported, so a broad rule can't fill the disk.
 export function trimPosts(instanceId: string, keep = TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE): void {
-  const cutoff = db.prepare(
-    "SELECT id FROM timeline_scan_posts WHERE instance_id = ? AND state != 'reported' ORDER BY id DESC LIMIT 1 OFFSET ?"
-  ).get(instanceId, keep) as { id: number } | undefined
-  if (cutoff) deletePosts("instance_id = @instanceId AND state != 'reported' AND id <= @cutoff", { instanceId, cutoff: cutoff.id })
+  const cutoff = nthNewestUnreported(instanceId, keep)
+  if (cutoff !== undefined) deletePosts("instance_id = @instanceId AND state != 'reported' AND id <= @cutoff", { instanceId, cutoff })
 }
 
 // Keeps reported posts: they record the reports filed and back the 24-hour dedupe.

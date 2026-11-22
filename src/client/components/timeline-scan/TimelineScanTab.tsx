@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch, apiSend, alertApiError, parseApiError } from '../../lib/api.ts'
 import { AUTH_REFRESH_EVENT } from '../../lib/useAuthState.ts'
+import { setTabBadgeCount } from '../../lib/useTabBadges.ts'
 import {
   BROAD_RULE_MIN_CHECKED, BROAD_RULE_SHARE, RAISED_REPORT_LIMITS, RAISED_REPORT_LIMIT_HOURS, REPORTS_PER_HOUR, SCAN_SCOPES, SCAN_SCOPE_LABEL,
   isBroadRule, sharePercent, type RuleStats, type ScanScope, type TimelineScanRule,
@@ -146,6 +147,7 @@ export default function TimelineScanTab() {
   const [rulesNotice, setRulesNotice] = useState<string | null>(null)
   const [rules, setRules] = useState<Rule[]>([])
   const [reviewCount, setReviewCount] = useState(0)
+  const [atMatchLimit, setAtMatchLimit] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [view, setView] = useState<View | null>(null)
   const [filter, setFilter] = useState<Filter>('review')
@@ -156,15 +158,21 @@ export default function TimelineScanTab() {
   const [testResult, setTestResult] = useState<TestResult | null>(null)
   const [testing, setTesting] = useState<'timeline' | 'search' | null>(null)
 
+  const lastReviewCount = useRef<number | null>(null)
+
   const load = useCallback(async () => {
     const res = await apiFetch('/api/timeline-scan')
     if (!res.ok) { setLoadError(await parseApiError(res)); return }
-    const data = await res.json() as Settings & { rules: Rule[]; review_count: number }
+    const data = await res.json() as Settings & { rules: Rule[]; review_count: number; at_match_limit: boolean }
     setConfig(data.config)
     setAccount(data.account)
     setCanRaiseLimit(data.can_raise_report_limit)
     setRules(data.rules)
     setReviewCount(data.review_count)
+    setAtMatchLimit(data.at_match_limit)
+    // Keep the sidebar badge in step with the queue this page polls.
+    if (lastReviewCount.current !== data.review_count) setTabBadgeCount('timeline_scan', data.review_count)
+    lastReviewCount.current = data.review_count
     // Open on Setup until there's an account and a rule to review anything from.
     setView((v) => v ?? (!data.account.token_id || data.rules.length === 0 ? 'setup' : 'review'))
   }, [])
@@ -432,6 +440,15 @@ export default function TimelineScanTab() {
             as the record of the report, without the post's text after {TIMELINE_SCAN_MATCH_RETENTION_DAYS} days. A post's text is removed when it's
             dismissed or its author deletes it.
           </p>
+          {atMatchLimit && (
+            <div role="alert" className="bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 mb-3 text-sm text-amber-900">
+              <span className="font-semibold">Matched posts are at the {TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE.toLocaleString()} limit.</span>{' '}
+              Reviewed or not, the oldest are removed to make room for new matches. Reported posts don't count toward the limit.
+              Narrow the rules under{' '}
+              <button type="button" onClick={() => setView('setup')} className="font-medium underline hover:text-amber-950">Setup</button>{' '}
+              so they match fewer posts.
+            </div>
+          )}
           {posts === null ? (
             <div className="text-center py-16 text-gray-400 text-sm">Loading…</div>
           ) : posts.length === 0 ? (

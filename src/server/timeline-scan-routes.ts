@@ -16,7 +16,7 @@ import {
   hasTimelineScanAccess,
   getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope, setTimelineScanEphemeral, setTimelineScanAccount,
   getTimelineScanAccount, isUsableTimelineScanToken, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
-  listPosts, countPosts, getPost, setPostState, statusReported, accountReportedRecently, clearPosts, upsertPost, TEXT_SNAPSHOT_MAX,
+  listPosts, countPosts, atMatchLimit, getPost, setPostState, statusReported, accountReportedRecently, clearPosts, upsertPost, TEXT_SNAPSHOT_MAX,
   type RuleInput, type PostEntry, type PostFilter,
 } from './db/timeline-scan.js'
 import { nowUnix } from './db/time.js'
@@ -125,7 +125,15 @@ timelineScanRouter.get('/timeline-scan', (req: Request, res: Response) => {
   res.json({
     ...settings(s), rules: listRules(s.instance.id), limits: RULE_LIMITS,
     review_count: countPosts(s.instance.id, 'review'),
+    at_match_limit: atMatchLimit(s.instance.id),
   })
+})
+
+// Posts waiting for review, for the sidebar badge.
+timelineScanRouter.get('/timeline-scan/review-count', (req: Request, res: Response) => {
+  const s = req.session!
+  if (!allowed(s.instance.id, res)) return
+  res.json({ count: countPosts(s.instance.id, 'review') })
 })
 
 timelineScanRouter.put('/timeline-scan/enabled', (req: Request, res: Response) => {
