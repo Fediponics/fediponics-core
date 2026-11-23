@@ -252,6 +252,21 @@ describe('app-admin routes', () => {
       expect(res.status).toBe(200)
       expect(res.body.total).toBe(0)
     })
+
+    it('marks timeline scan running only when it can run, not just when switched on', async () => {
+      const { cookie, instanceId, tokenId } = await seedAdminSession(env)
+      const ts = await import('../db/timeline-scan.js')
+      ts.setTimelineScanAccount(instanceId, tokenId)
+      ts.setTimelineScanEnabled(instanceId, true, null)
+      const row = async () => (await request(env.app).get('/api/app/instances').set('Cookie', cookie)).body.instances
+        .find((i: { instance_id: string }) => i.instance_id === instanceId)
+
+      ts.setTimelineScanAccessHook(() => false)
+      expect(await row()).toMatchObject({ timeline_scan_enabled: true, timeline_scan_running: false })
+      ts.setTimelineScanAccessHook(() => true)
+      expect(await row()).toMatchObject({ timeline_scan_enabled: true, timeline_scan_running: true })
+      ts.setTimelineScanAccessHook(null)
+    })
   })
 
   describe('App-wide scanner stats routes', () => {

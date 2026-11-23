@@ -16,7 +16,8 @@ import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
 import { timelineScanRouter } from './timeline-scan-routes.js'
-import { getConnection, getTimelineScanConfig, hasTimelineScanAccess } from './db/timeline-scan.js'
+import { hasTimelineScanAccess } from './db/timeline-scan.js'
+import { timelineScanRunnable } from './timeline-scan/runnable.js'
 import { TimelineScanSupervisor } from './timeline-scan/supervisor.js'
 import {
   getSessionById,
@@ -551,15 +552,9 @@ export function reconcileSingleInstance(multiTenant: boolean): void {
   }
 }
 
-// /auth/status fields for the Timeline Scan tab: whether it shows, and its green dot
-// (switched on, allowed by the plan, with an account it can run as now).
+// /auth/status fields for the Timeline Scan tab: whether it shows, and its green dot.
 function timelineScanAuthStatus(instanceId: string): { timeline_scan: boolean; timeline_scan_active: boolean } {
-  const access = hasTimelineScanAccess(instanceId)
-  return {
-    timeline_scan: access,
-    timeline_scan_active: access && getScannerEntitlements(instanceId).timelineScanEnabled
-      && getTimelineScanConfig(instanceId).enabled && getConnection(instanceId) !== null,
-  }
+  return { timeline_scan: hasTimelineScanAccess(instanceId), timeline_scan_active: timelineScanRunnable(instanceId) }
 }
 
 // Initialise encryption, run at-rest migration, start listening, boot

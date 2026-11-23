@@ -41,6 +41,7 @@ const INSTANCE_TABS: DashboardTabDef[] = [
   { id: 'email_domain_blocks', label: 'Email Blocks', icon: '✉️' },
   { id: 'ip_blocks', label: 'IP Blocks', icon: '🛡️' },
   { id: 'reports', label: 'Reports', icon: '🚩' },
+  { id: 'appeals', label: 'Appeals', icon: '⚖️', parentId: 'reports', href: (auth) => `${auth.instance_url}/admin/disputes/appeals` },
 ]
 
 const SETTINGS_TAB: DashboardTabDef = { id: 'settings', label: 'Settings', icon: '⚙️' }
@@ -61,7 +62,8 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const instanceTabs = INSTANCE_TABS.filter(isVisible)
   const appTabs = [...CORE_APP_TABS, ...SAAS_APP_TABS].filter(isVisible)
   const footerTabs = SAAS_FOOTER_TABS.filter(isVisible)
-  const allTabs: DashboardTabDef[] = [...instanceTabs, ...appTabs, SETTINGS_TAB, ...footerTabs]
+  // External links have no route of their own.
+  const allTabs: DashboardTabDef[] = [...instanceTabs, ...appTabs, SETTINGS_TAB, ...footerTabs].filter(t => !t.href)
   const APP_ROUTE_IDS = new Set<string>([...appTabs.map(t => t.id), SETTINGS_TAB.id, ...footerTabs.map(t => t.id)])
 
   const segments = (tabParam ?? '').split('/')
@@ -166,7 +168,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
     <div id={DASHBOARD_ROOT_ID} className="h-screen flex flex-col relative" style={{ backgroundColor: '#f3f4f6', isolation: 'isolate' }}>
       <BackgroundDecoration />
       <DashboardHeader
-        onNavigateHome={() => navigate('/')}
+        onNavigateHome={() => (instanceHost ? selectTab('overview') : navigate('/'))}
         onLogout={handleLogout}
         isCurrentAuthedHost={isCurrentAuthedHost}
         onToggleNav={() => setNavOpen(o => !o)}

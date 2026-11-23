@@ -545,3 +545,198 @@ describe('TimelineScanSupervisor', () => {
     await sup.stop()
   })
 })
+
+describe('timeline scan daily totals', () => {
+  let m: Awaited<ReturnType<typeof load>>
+  beforeEach(async () => { m = await load() })
+
+  const today = () => m.store.sumDailyStats('inst1', 1)
+  const post = (statusId: string, acct = 's@bad.example') => m.store.upsertPost(
+    { instanceId: 'inst1', statusId, statusUrl: null, accountId: `a${statusId}`, accountAcct: acct, text: 't' },
+    [{ rule_id: 'r1', rule_name: 'r', matched_group: 0 }],
+  )!
+
+  it('counts a match once, however often the post is edited', () => {
+    post('1')
+    post('1')
+    post('2')
+    expect(today().posts_matched).toBe(2)
+    // A post filed from a test run wasn't a stream match.
+    m.store.upsertPost({ instanceId: 'inst1', statusId: '3', statusUrl: null, accountId: 'a3', accountAcct: 'x', text: 't' }, [], { countMatch: false })
+    expect(today().posts_matched).toBe(2)
+  })
+
+  it('counts automatic and manual reports apart, and dismissals', () => {
+    m.store.setPostState('inst1', post('1').id, { state: 'reported', reportId: 'x', reportRuleId: 'r1' })
+    m.store.setPostState('inst1', post('2').id, { state: 'reported', reportId: 'y', decidedBy: 'u1' })
+    m.store.setPostState('inst1', post('3').id, { state: 'reported', reportId: 'z' })
+    m.store.setPostState('inst1', post('4').id, { state: 'dismissed', decidedBy: 'u1' })
+    m.store.setPostState('inst1', post('5').id, { state: 'failed', error: 'e' })
+    expect(today()).toMatchObject({ reports_auto: 1, reports_manual: 2, dismissed: 1 })
+  })
+
+  it('sums over a window of UTC days, and across instances by day', () => {
+    const now = Date.UTC(2026, 10, 22, 12) / 1000
+    m.db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run('inst2', 'https://b.example', 'c', 's')
+    m.store.addDailyStats('inst1', { posts_seen: 10 }, now)
+    m.store.addDailyStats('inst1', { posts_seen: 5, reports_auto: 1 }, now - 86400)
+    m.store.addDailyStats('inst1', { posts_seen: 100 }, now - 7 * 86400)
+    m.store.addDailyStats('inst2', { posts_seen: 1 }, now)
+    expect(m.store.sumDailyStats('inst1', 7, now)).toMatchObject({ posts_seen: 15, reports_auto: 1 })
+    expect(m.store.sumDailyStats('inst1', 30, now).posts_seen).toBe(115)
+    expect(m.store.dailyStatsAllInstances(2, now)).toMatchObject([
+      { date: '2026-11-21', instances: 1, posts_seen: 5 },
+      { date: '2026-11-22', instances: 2, posts_seen: 11 },
+    ])
+    // Quiet days are there as zeros, so a chart keeps its spacing.
+    expect(m.store.dailyStatsAllInstances(9, now).map((d) => d.posts_seen)).toEqual([0, 100, 0, 0, 0, 0, 0, 5, 11])
+  })
+
+  it('records nothing for an instance that no longer exists', () => {
+    m.store.addDailyStats('gone', { posts_seen: 3 })
+    expect(m.db.prepare('SELECT COUNT(*) FROM timeline_scan_daily_stats').pluck().get()).toBe(0)
+  })
+
+  it('groups reports by the server they went to', () => {
+    m.store.setPostState('inst1', post('1', 'a@Spam.example').id, { state: 'reported', reportId: 'x', reportRuleId: 'r1' })
+    m.store.setPostState('inst1', post('2', 'b@spam.example').id, { state: 'reported', reportId: 'y', decidedBy: 'u1' })
+    m.store.setPostState('inst1', post('3', 'local').id, { state: 'reported', reportId: 'z', reportRuleId: 'r1' })
+    m.store.setPostState('inst1', post('4', 'c@other.example').id, { state: 'dismissed', decidedBy: 'u1' })
+    m.store.setPostState('inst1', post('5', '').id, { state: 'reported', reportId: 'w', decidedBy: 'u1' })
+    expect(m.store.reportsByDestination(30)).toEqual([
+      { kind: 'remote', domain: 'spam.example', reports_auto: 1, reports_manual: 1, instances: 1 },
+      { kind: 'local', domain: null, reports_auto: 1, reports_manual: 0, instances: 1 },
+      { kind: 'unknown', domain: null, reports_auto: 0, reports_manual: 1, instances: 1 },
+    ])
+  })
+
+  it('counts a state change once, and nothing for a post that is gone', () => {
+    const p = post('1')
+    m.store.setPostState('inst1', p.id, { state: 'dismissed', decidedBy: 'u1' })
+    m.store.setPostState('inst1', p.id, { state: 'dismissed', decidedBy: 'u1' })
+    m.store.setPostState('inst1', 9999, { state: 'reported', reportId: 'x' })
+    expect(today()).toMatchObject({ posts_matched: 1, dismissed: 1, reports_manual: 0 })
+  })
+
+  it('counts a dismissed post back in review as a new match', () => {
+    const p = post('1')
+    m.store.setPostState('inst1', p.id, { state: 'dismissed', decidedBy: 'u1' })
+    m.store.upsertPost(
+      { instanceId: 'inst1', statusId: '1', statusUrl: null, accountId: 'a1', accountAcct: 's@bad.example', text: 'edited' },
+      [{ rule_id: 'r2', rule_name: 'other', matched_group: 0 }],
+    )
+    m.store.setPostState('inst1', p.id, { state: 'dismissed', decidedBy: 'u1' })
+    expect(today()).toMatchObject({ posts_matched: 2, dismissed: 2 })
+  })
+
+  it('lists every switched-on instance\'s status in one go', () => {
+    m.db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run('inst2', 'https://b.example', 'c', 's')
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    m.store.setTimelineScanEnabled('inst2', true, 'u1')
+    post('1')
+    m.store.setPostState('inst1', post('2').id, { state: 'dismissed', decidedBy: 'u1' })
+    m.store.addDailyStats('inst1', { posts_seen: 9 })
+    const rows = m.store.listTimelineScanStatus()
+    expect(rows.map((r) => [r.config.instance_id, r.instance_url, r.review_count, r.at_match_limit, r.stats_7d.posts_seen])).toEqual([
+      ['inst1', INSTANCE_URL, 1, false, 9],
+      ['inst2', 'https://b.example', 0, false, 0],
+    ])
+    expect(rows[0].stats_7d).toMatchObject({ posts_matched: 2, dismissed: 1 })
+  })
+
+  it('works out each instance\'s account state in one go', () => {
+    m.db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run('inst2', 'https://b.example', 'c', 's')
+    m.store.setTimelineScanAccount('inst1', m.signIn('r'))
+    m.store.setTimelineScanEnabled('inst2', true, 'u1')
+    expect(Object.fromEntries(m.store.timelineScanAccountStates(['inst1', 'inst2', 'nope'])))
+      .toEqual({ inst1: 'ok', inst2: 'no_account', nope: 'no_account' })
+  })
+
+  it('prunes daily totals after 400 days', () => {
+    const now = Date.UTC(2026, 10, 22, 12) / 1000
+    m.store.addDailyStats('inst1', { posts_seen: 1 }, now - 401 * 86400)
+    m.store.addDailyStats('inst1', { posts_seen: 2 }, now - 399 * 86400)
+    m.store.pruneTimelineScanDailyStats(now)
+    expect(m.db.prepare('SELECT posts_seen FROM timeline_scan_daily_stats').pluck().all()).toEqual([2])
+  })
+
+  it('tells what became of each rule\'s recent matches', () => {
+    m.store.setPostState('inst1', post('1').id, { state: 'dismissed', decidedBy: 'u1' })
+    m.store.setPostState('inst1', post('2').id, { state: 'reported', reportId: 'x', reportRuleId: 'r1' })
+    post('3')
+    m.store.setPostState('inst1', post('4').id, { state: 'duplicate' })
+    expect(m.store.ruleOutcomes('inst1', 7)).toEqual([{ rule_id: 'r1', matched: 4, reported: 1, duplicate: 1, dismissed: 1, pending: 1 }])
+  })
+
+  it('counts posts skipped at the hourly report limit', async () => {
+    m.store.setTimelineScanAccount('inst1', m.signIn('r'))
+    m.store.createRule('inst1', { name: 'r', enabled: true, mode: 'report', groups: spamRule, report_comment: 'c', forward: false }, 'u1')
+    const conn = m.store.getConnection('inst1')!
+    const opts = { fileReport: vi.fn().mockResolvedValue({ id: 'r' }), budget: new m.processor.ReportBudget(() => 1) }
+    const rules = m.store.listRules('inst1')
+    await m.processor.processStatus(conn, rules, spamStatus('1', 'a1'), opts)
+    await m.processor.processStatus(conn, rules, spamStatus('2', 'a2'), opts)
+    expect(today()).toMatchObject({ posts_matched: 2, reports_auto: 1, report_limit_hits: 1 })
+  })
+
+  it('has the supervisor count posts seen and check in for its streams', async () => {
+    m.store.setTimelineScanAccount('inst1', m.signIn('r'))
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const body = sse(['update', { id: '1', content: 'hi', account: { id: 'x' } }], ['update', { id: '2', content: 'yo', account: { id: 'y' } }])
+    const openStream = vi.fn(async (_b: string, _t: string, _s: string, signal: AbortSignal) => (async function* () {
+      yield new TextEncoder().encode(body)
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+    })())
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+    sup.sync()
+    expect(m.store.getTimelineScanConfig('inst1').stream_heartbeat_at).toEqual(expect.any(Number))
+    await vi.waitFor(() => expect(m.store.getTimelineScanConfig('inst1').stream_status).toBe('connected'))
+    // Ten connected seconds pass before the next sync flushes them.
+    const start = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start + 10_500)
+    sup.sync()
+    expect(today().connected_seconds).toBe(10)
+    clock.mockRestore()
+    expect(m.store.getTimelineScanConfig('inst1').stream_posts_per_minute).toEqual(expect.any(Number))
+    await sup.stop()
+    expect(today().posts_seen).toBe(2)
+    // A stopped stream has no current rate.
+    expect(m.store.getTimelineScanConfig('inst1').stream_posts_per_minute).toBeNull()
+  })
+})
+
+describe('timelineScanBlocker', () => {
+  let m: Awaited<ReturnType<typeof load>>
+  beforeEach(async () => { m = await load() })
+
+  it('names the first reason timeline scan can\'t run, or null when it can', async () => {
+    const { timelineScanBlocker, timelineScanRunnable } = await import('./runnable.js')
+    const { setEntitlementsHook, getScannerEntitlements } = await import('../entitlements-hooks.js')
+    expect(timelineScanBlocker('inst1')).toBe('off')
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    m.setAccess(false)
+    expect(timelineScanBlocker('inst1')).toBe('no_access')
+    m.setAccess(true)
+    expect(timelineScanBlocker('inst1')).toBe('no_account')
+    const token = m.signIn('r', { signedIn: false })
+    m.store.setTimelineScanAccount('inst1', token)
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    m.store.setTimelineScanEphemeral('inst1', true)
+    expect(timelineScanBlocker('inst1')).toBe('not_signed_in')
+    m.store.setTimelineScanEphemeral('inst1', false)
+    expect(timelineScanRunnable('inst1')).toBe(true)
+    // One that won't decrypt passes the read-only check, but not the runnable one.
+    const stored = m.db.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(token)
+    m.db.prepare('UPDATE tokens SET access_token = ? WHERE id = ?').run('enc:v1:not-ciphertext', token)
+    expect(timelineScanBlocker('inst1')).toBeNull()
+    expect(timelineScanRunnable('inst1')).toBe(false)
+    m.db.prepare('UPDATE tokens SET access_token = ? WHERE id = ?').run(stored, token)
+    // Chosen, but the token was erased: they need to sign in again.
+    m.db.prepare("UPDATE tokens SET access_token = ? WHERE id = ?").run(m.tokens.ERASED_CREDENTIAL, token)
+    expect(timelineScanBlocker('inst1')).toBe('token_gone')
+    const defaults = getScannerEntitlements('inst1')
+    setEntitlementsHook(() => ({ ...defaults, timelineScanEnabled: false }))
+    expect(timelineScanBlocker('inst1')).toBe('plan')
+    setEntitlementsHook(null)
+  })
+})

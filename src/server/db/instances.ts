@@ -45,6 +45,7 @@ export interface InstanceListItem {
   // Users holding a token; signed-out rows aren't counted.
   user_count: number
   scanner_enabled: boolean
+  timeline_scan_enabled: boolean
   active_users: number | null
 }
 
@@ -88,7 +89,7 @@ export function getInstanceStats(): InstanceStats {
   `).get() as InstanceStats
 }
 
-export function listInstances(opts: { search?: string; limit?: number; offset?: number; sort?: 'active_users' | 'scanner' } = {}): { instances: InstanceListItem[]; total: number } {
+export function listInstances(opts: { search?: string; limit?: number; offset?: number; sort?: 'active_users' | 'scanner' | 'timeline_scan' } = {}): { instances: InstanceListItem[]; total: number } {
   const { search, limit = 50, offset = 0, sort } = opts
   // LOWER() on both sides rather than relying on SQLite's default
   // case-insensitive LIKE — that default doesn't hold on Postgres, whose
@@ -102,22 +103,28 @@ export function listInstances(opts: { search?: string; limit?: number; offset?: 
     ? 'ORDER BY (i.active_users IS NULL), i.active_users DESC, i.created_at DESC'
     : sort === 'scanner'
     ? 'ORDER BY COALESCE(s.enabled, 0) DESC, i.created_at DESC'
+    : sort === 'timeline_scan'
+    ? 'ORDER BY COALESCE(ts.enabled, 0) DESC, i.created_at DESC'
     : 'ORDER BY i.created_at DESC'
   const { c: total } = db.prepare(`SELECT COUNT(*) as c FROM instances i ${where}`).get(...searchParam) as { c: number }
   const rows = db.prepare(`
     SELECT i.id AS instance_id, i.instance_url, i.created_at,
            COUNT(CASE WHEN ${storedTokenSql('t')} THEN 1 END) AS user_count,
            COALESCE(s.enabled, 0) AS scanner_enabled,
+           COALESCE(ts.enabled, 0) AS timeline_scan_enabled,
            i.active_users
     FROM instances i
     LEFT JOIN tokens t ON t.instance_id = i.id
     LEFT JOIN bot_scanner_config s ON s.instance_id = i.id
+    LEFT JOIN timeline_scan_config ts ON ts.instance_id = i.id
     ${where}
     GROUP BY i.id
     ${orderBy}
     LIMIT ? OFFSET ?
-  `).all(...searchParam, limit, offset) as (Omit<InstanceListItem, 'scanner_enabled'> & { scanner_enabled: number })[]
-  const instances: InstanceListItem[] = rows.map(r => ({ ...r, scanner_enabled: r.scanner_enabled === 1 }))
+  `).all(...searchParam, limit, offset) as (Omit<InstanceListItem, 'scanner_enabled' | 'timeline_scan_enabled'> & { scanner_enabled: number; timeline_scan_enabled: number })[]
+  const instances: InstanceListItem[] = rows.map(r => ({
+    ...r, scanner_enabled: r.scanner_enabled === 1, timeline_scan_enabled: r.timeline_scan_enabled === 1,
+  }))
   return { instances, total }
 }
 

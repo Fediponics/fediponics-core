@@ -167,32 +167,24 @@ export default function DashboardSidebar({
                 sub-link above. */}
             {instanceTabs
               .filter((child) => child.parentId === tab.id && (activeTab === tab.id || activeTab === child.id))
-              .map((child) => (
-                <button
-                  key={child.id}
-                  onClick={() => onSelectTab(child.id)}
-                  className={`flex items-center gap-2 pl-9 pr-3 py-1.5 rounded-lg text-xs font-medium transition-all text-left w-full mt-0.5 ${
-                    activeTab === child.id ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/30 text-gray-500 hover:bg-white/70 hover:text-gray-800'
-                  }`}
-                >
-                  <span>{child.icon}</span>
-                  <span>{child.label}</span>
-                </button>
-              ))}
+              .map((child) => {
+                const className = `flex items-center gap-2 pl-9 pr-3 py-1.5 rounded-lg text-xs font-medium transition-all text-left w-full mt-0.5 ${
+                  activeTab === child.id ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/30 text-gray-500 hover:bg-white/70 hover:text-gray-800'
+                }`
+                return child.href ? (
+                  <a key={child.id} href={child.href(auth)} target="_blank" rel="noopener noreferrer" className={className}>
+                    <span>{child.icon}</span>
+                    <span>{child.label} ↗</span>
+                  </a>
+                ) : (
+                  <button key={child.id} onClick={() => onSelectTab(child.id)} className={className}>
+                    <span>{child.icon}</span>
+                    <span>{child.label}</span>
+                  </button>
+                )
+              })}
           </div>
         ))}
-        {/* Hidden with the instance tabs while the subscription is inactive. */}
-        {auth.subscription_active !== false && (
-          <a
-            href={`${auth.instance_url}/admin/disputes/appeals`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all text-left bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow"
-          >
-            <span>⚖️</span>
-            Appeals ↗
-          </a>
-        )}
 
         {showAdmin && (
           <div className="mt-3 pt-3 border-t border-gray-100">

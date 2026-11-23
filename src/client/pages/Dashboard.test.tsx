@@ -6,7 +6,9 @@ import Dashboard from 'saas_else_core/pages/Dashboard'
 import type { AuthStatus } from '../auth-types.ts'
 import type { DashboardTabDef } from '../lib/appTabs.tsx'
 
-vi.mock('../components/DashboardHeader.tsx', () => ({ default: () => null }))
+vi.mock('../components/DashboardHeader.tsx', () => ({
+  default: ({ onNavigateHome }: { onNavigateHome: () => void }) => <button onClick={onNavigateHome}>logo</button>,
+}))
 vi.mock('../components/DashboardSidebar.tsx', () => ({
   default: ({ instanceTabs }: { instanceTabs: DashboardTabDef[] }) =>
     <nav data-testid="sidebar">{instanceTabs.map(t => t.id).join(',')}</nav>,
@@ -68,6 +70,22 @@ describe('Dashboard tab visibility', () => {
   it('routes to the tab when visible() is true', () => {
     renderAt('/secret', { username: 'bob' })
     expect(screen.getByText('content:secret')).toBeTruthy()
+  })
+})
+
+describe('Dashboard header logo', () => {
+  it('goes to the overview tab', () => {
+    renderAt('/mastodon.example/bot_scanner')
+    expect(screen.getByText('content:bot_scanner')).toBeTruthy()
+    act(() => screen.getByText('logo').click())
+    expect(screen.getByText('content:overview')).toBeTruthy()
+  })
+})
+
+describe('Dashboard external-link tabs', () => {
+  it('gives them no route of their own', () => {
+    renderAt('/mastodon.example/appeals')
+    expect(screen.getByText('content:overview')).toBeTruthy()
   })
 })
 

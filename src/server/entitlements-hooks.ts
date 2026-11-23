@@ -49,6 +49,8 @@ const DEFAULT_SCANNER_ENTITLEMENTS: ScannerEntitlements = {
 }
 
 let resolver: ((instanceId: string) => ScannerEntitlements) | null = null
+// Optional: answers for many instances in one go, for views that list them.
+let batchResolver: ((instanceIds: string[]) => Map<string, ScannerEntitlements>) | null = null
 
 // Collapses redundant per-instance lookups (a scan cycle calls this 3+
 // times) into the sqlite resolver. Sized above the Scanner Health dashboard's
@@ -59,8 +61,13 @@ let resolver: ((instanceId: string) => ScannerEntitlements) | null = null
 const CACHE_TTL_MS = 15_000
 const cache = new Map<string, { value: ScannerEntitlements; expiresAt: number }>()
 
-export function setEntitlementsHook(fn: ((instanceId: string) => ScannerEntitlements) | null): void {
+// The batch resolver must agree with the single one; clearing the single one clears both.
+export function setEntitlementsHook(
+  fn: ((instanceId: string) => ScannerEntitlements) | null,
+  batch: ((instanceIds: string[]) => Map<string, ScannerEntitlements>) | null = null,
+): void {
   resolver = fn
+  batchResolver = fn ? batch : null
   cache.clear()
 }
 
@@ -86,6 +93,31 @@ export function getScannerEntitlements(instanceId: string): ScannerEntitlements 
   const value = resolver(instanceId)
   cache.set(instanceId, { value, expiresAt: now + CACHE_TTL_MS })
   return value
+}
+
+// getScannerEntitlements for many instances: cache hits as usual, and the misses
+// in one batch call when the deployment provides one.
+export function getScannerEntitlementsMany(instanceIds: string[]): Map<string, ScannerEntitlements> {
+  const result = new Map<string, ScannerEntitlements>()
+  if (!resolver) {
+    for (const id of instanceIds) result.set(id, DEFAULT_SCANNER_ENTITLEMENTS)
+    return result
+  }
+  const now = Date.now()
+  const misses: string[] = []
+  for (const id of instanceIds) {
+    const cached = cache.get(id)
+    if (cached && cached.expiresAt > now) result.set(id, cached.value)
+    else misses.push(id)
+  }
+  if (misses.length === 0) return result
+  const fetched = batchResolver ? batchResolver(misses) : new Map(misses.map((id) => [id, resolver!(id)]))
+  for (const id of misses) {
+    const value = fetched.get(id) ?? resolver(id)
+    cache.set(id, { value, expiresAt: now + CACHE_TTL_MS })
+    result.set(id, value)
+  }
+  return result
 }
 
 // Strips custom keyword/list overrides from a config when the caller's plan

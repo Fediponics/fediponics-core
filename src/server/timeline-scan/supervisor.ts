@@ -1,6 +1,7 @@
 import type { ScanScope, TimelineScanRule } from '../../shared/timeline-scan-rules.js'
 import {
-  addPostsSeen, addRuleCounts, getConnection, getReportLimit, listActiveStreams, listRules, markStatusDeleted, setStreamStatus, trimPosts,
+  addDailyStats, addPostsSeen, addRuleCounts, getConnection, getReportLimit, listActiveStreams, listRules, markStatusDeleted, setStreamRate,
+  setStreamStatus, touchStreamHeartbeat, trimPosts,
   type RuleCounts,
 } from '../db/timeline-scan.js'
 import { getScannerEntitlements } from '../entitlements-hooks.js'
@@ -10,6 +11,9 @@ import type { StreamStatus } from './post-facts.js'
 import { clearSamples } from './samples.js'
 
 export const SYNC_INTERVAL_MS = 30_000
+// A heartbeat older than this means no supervisor holds the stream any more.
+export const HEARTBEAT_STALE_SECONDS = (SYNC_INTERVAL_MS / 1000) * 4
+const RATE_WINDOW_MS = 5 * 60_000
 // Mastodon sends a heartbeat every 15s; a minute of silence means the connection is dead.
 export const IDLE_TIMEOUT_MS = 60_000
 const BACKOFF_MIN_MS = 5_000
@@ -63,6 +67,12 @@ export class InstanceStream {
   private postsSeen = 0
   private ruleCounts = new Map<string, RuleCounts>()
   private matchedSinceTrim = false
+  // While connected, when the time not yet counted in the day's connected_seconds began.
+  private connectedSince: number | null = null
+  private connectedMs = 0
+  // Posts seen per flush over the last RATE_WINDOW_MS, for the posts-a-minute rate.
+  private rateSamples: { from: number; to: number; posts: number }[] = []
+  private lastFlushAt = Date.now()
   private readonly budget: ReportBudget
   readonly done: Promise<void>
 
@@ -82,10 +92,35 @@ export class InstanceStream {
   }
 
   flushCounters(): void {
+    this.recordRate()
     if (this.postsSeen > 0) addPostsSeen(this.instanceId, this.scope, this.postsSeen)
     if (this.ruleCounts.size > 0) addRuleCounts(this.instanceId, this.ruleCounts)
     this.postsSeen = 0
     this.ruleCounts = new Map()
+    this.countConnected()
+    const seconds = Math.floor(this.connectedMs / 1000)
+    if (seconds > 0) {
+      addDailyStats(this.instanceId, { connected_seconds: seconds })
+      this.connectedMs -= seconds * 1000
+    }
+  }
+
+  private recordRate(): void {
+    const now = Date.now()
+    this.rateSamples.push({ from: this.lastFlushAt, to: now, posts: this.postsSeen })
+    this.lastFlushAt = now
+    this.rateSamples = this.rateSamples.filter((s) => s.to > now - RATE_WINDOW_MS)
+    const minutes = (now - this.rateSamples[0].from) / 60_000
+    if (minutes <= 0) return
+    const posts = this.rateSamples.reduce((n, s) => n + s.posts, 0)
+    setStreamRate(this.instanceId, Math.round((posts / minutes) * 10) / 10)
+  }
+
+  private countConnected(): void {
+    if (this.connectedSince === null) return
+    const now = Date.now()
+    this.connectedMs += now - this.connectedSince
+    this.connectedSince = now
   }
 
   // Whether posts were saved since the last call, so the cap needs checking.
@@ -104,6 +139,8 @@ export class InstanceStream {
 
   // A stopped stream leaves the status to whatever runs next.
   private status(status: string, error: string | null = null): void {
+    this.countConnected()
+    this.connectedSince = status === 'connected' ? Date.now() : null
     if (!this.stopped.signal.aborted) setStreamStatus(this.instanceId, status, error)
   }
 
@@ -148,7 +185,10 @@ export class InstanceStream {
       backoff = Math.min(backoff * 2, BACKOFF_MAX_MS)
     }
     this.flushCounters()
-    if (!this.replaced) setStreamStatus(this.instanceId, 'stopped')
+    if (!this.replaced) {
+      setStreamStatus(this.instanceId, 'stopped')
+      setStreamRate(this.instanceId, null)
+    }
   }
 
   private async handle(conn: NonNullable<ReturnType<typeof getConnection>>, event: string, data: string): Promise<void> {
@@ -227,6 +267,7 @@ export class TimelineScanSupervisor {
       // A stream whose connection disappeared ends by itself; the next sync can start it again.
       void stream.done.then(() => { if (this.streams.get(id) === stream) this.streams.delete(id) })
     }
+    touchStreamHeartbeat(this.instanceIds)
   }
 
   stopInstance(instanceId: string): Promise<void> {

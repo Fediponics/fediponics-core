@@ -343,9 +343,10 @@ timelineScanRouter.post('/timeline-scan/test/report', async (req: Request, res: 
     } catch (err) {
       res.status(err instanceof RateLimitError ? 429 : 502).json({ error: `Mastodon didn't accept the report: ${reportErrorMessage(err)}` }); return
     }
+    // The stream never saw it, so it isn't a match in the day's totals.
     const post = upsertPost({
       instanceId: s.instance.id, statusId, statusUrl: statusUrl(st), accountId, accountAcct: typeof st.account?.acct === 'string' ? st.account.acct : null, text: snapshotText(st),
-    }, matches.map(({ rule: r, group }) => ({ rule_id: r.id, rule_name: r.name, matched_group: group })))
+    }, matches.map(({ rule: r, group }) => ({ rule_id: r.id, rule_name: r.name, matched_group: group })), { countMatch: false })
     if (!post) { res.status(404).json({ error: 'Not found' }); return }
     setPostState(s.instance.id, post.id, { state: 'reported', reportId, decidedBy: s.token.app_user_id ?? null })
     res.json(getPost(s.instance.id, post.id))

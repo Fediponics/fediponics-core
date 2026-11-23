@@ -2,7 +2,7 @@ import { cleanHtml } from '../scanner-scoring-account.js'
 import { mastodonRequest, RateLimitError } from '../scanner-mastodon.js'
 import { matchingGroup, REPORTS_PER_HOUR, type TimelineScanRule } from '../../shared/timeline-scan-rules.js'
 import { extractPostFacts, type StreamStatus } from './post-facts.js'
-import { accountReportedRecently, setPostState, upsertPost, type Connection } from '../db/timeline-scan.js'
+import { accountReportedRecently, addDailyStats, setPostState, upsertPost, type Connection } from '../db/timeline-scan.js'
 
 // Caps reports per instance per hour (see REPORTS_PER_HOUR). The limit is
 // read on each report, so one an administrator raises applies at once.
@@ -98,6 +98,7 @@ async function autoReport(
   if (!conn.canReport) { setPostState(conn.instanceId, postId, { state: 'failed', error: cannotReportMessage(conn) }); return }
   const budget = opts.budget.take()
   if (!budget.allowed) {
+    addDailyStats(conn.instanceId, { report_limit_hits: 1 })
     setPostState(conn.instanceId, postId, { state: 'failed', error: `Hourly report limit (${budget.limit}) reached` })
     return
   }

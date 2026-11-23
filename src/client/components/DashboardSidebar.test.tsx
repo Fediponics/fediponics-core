@@ -105,14 +105,22 @@ describe('DashboardSidebar — instance tabs', () => {
   })
 })
 
-describe('DashboardSidebar — appeals link', () => {
-  it('links to the instance appeals page', () => {
-    renderSidebar()
-    expect(screen.getByText(/Appeals/)).toHaveAttribute('href', 'https://mastodon.example/admin/disputes/appeals')
+describe('DashboardSidebar — external child links', () => {
+  const appeals: DashboardTabDef = {
+    ...tab('appeals', 'Appeals', '⚖️', 'reports'),
+    href: (a) => `${a.instance_url}/admin/disputes/appeals`,
+  }
+
+  it('renders an href child as a new-tab link under its parent', () => {
+    renderSidebar({ instanceTabs: [tab('reports', 'Reports', '🚩'), appeals], activeTab: 'reports' })
+    const link = screen.getByText(/Appeals/).closest('a')
+    expect(link).toHaveAttribute('href', 'https://mastodon.example/admin/disputes/appeals')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(screen.getByText('Reports').closest('button')!.parentElement).toContainElement(link)
   })
 
-  it('hides it while the subscription is inactive', () => {
-    renderSidebar({ auth: auth({ subscription_active: false }), instanceTabs: [] })
+  it('hides it unless its parent is active', () => {
+    renderSidebar({ instanceTabs: [tab('bot_scanner', 'Bot Scanner', '🤖'), tab('reports', 'Reports', '🚩'), appeals], activeTab: 'bot_scanner' })
     expect(screen.queryByText(/Appeals/)).not.toBeInTheDocument()
   })
 })

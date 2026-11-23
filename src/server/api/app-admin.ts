@@ -11,6 +11,7 @@ import {
 import { getAppSetting } from '../db/app-settings.js'
 import { REPUTATION_CACHE_MAX_TTL_DAYS } from '../db/hashed-value-cache.js'
 import { requireAppAdminOrOwner } from '../auth-roles.js'
+import { timelineScanBlockers } from '../timeline-scan/runnable.js'
 import { CORE_SIGNUP_MODES } from '../../shared/signup-modes.js'
 
 // PUT handler for a reputation cache's TTL and row cap, stored as
@@ -140,8 +141,14 @@ export function createAppAdminRouter(extraSignupModes: string[] = []): Router {
     const limit = Math.min(500, Math.max(1, parseInt(req.query.limit as string ?? '50', 10) || 50))
     const offset = Math.max(0, parseInt(req.query.offset as string ?? '0', 10) || 0)
     const sortParam = req.query.sort
-    const sort = sortParam === 'active_users' || sortParam === 'scanner' ? sortParam : undefined
-    res.json(listInstances({ search: search || undefined, limit, offset, sort }))
+    const sort = sortParam === 'active_users' || sortParam === 'scanner' || sortParam === 'timeline_scan' ? sortParam : undefined
+    const { instances, total } = listInstances({ search: search || undefined, limit, offset, sort })
+    // One batch for the page, not a check per row: a page holds up to 500.
+    const blockers = timelineScanBlockers(instances.filter(i => i.timeline_scan_enabled).map(i => ({ instance_id: i.instance_id, enabled: true })))
+    res.json({
+      instances: instances.map(i => ({ ...i, timeline_scan_running: blockers.get(i.instance_id) === null })),
+      total,
+    })
   })
   
   // ─── App-wide scanner stats ───────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 import db from './client.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
+import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
 import {
   DEFAULT_SCAN_SCOPE, RAISED_REPORT_LIMIT_HOURS, REPORTS_PER_HOUR, canonicalGroups, normalizeGroups, resolveRuleMode,
   type RuleCondition, type RuleMode, type RuleStats, type ScanScope, type TimelineScanRule,
@@ -56,6 +57,10 @@ export interface TimelineScanConfig {
   stream_status: string | null
   stream_error: string | null
   stream_updated_at: number | null
+  // Last refreshed by the supervisor holding the stream (touchStreamHeartbeat).
+  stream_heartbeat_at: number | null
+  // Over the last few minutes, as of the heartbeat (setStreamRate).
+  stream_posts_per_minute: number | null
   posts_seen: number
   posts_seen_since: number | null
   scope: ScanScope
@@ -91,12 +96,16 @@ export function getReportLimit(instanceId: string): number {
 }
 
 export function getTimelineScanConfig(instanceId: string): TimelineScanConfig {
-  const row = getRow(instanceId)
+  return toConfig(instanceId, getRow(instanceId))
+}
+
+// Without labelRaisedBy, report_limit_by is left null: naming who raised it costs a query per row.
+function toConfig(instanceId: string, row: ConfigRow | undefined, labelRaisedBy = true): TimelineScanConfig {
   const raised = isRaised(row)
   return {
     report_limit: raised ? row.report_limit : REPORTS_PER_HOUR,
     report_limit_until: raised ? row.report_limit_until : null,
-    report_limit_by: raised && row.report_limit_by ? appUserLabel(row.report_limit_by) : null,
+    report_limit_by: raised && row.report_limit_by && labelRaisedBy ? appUserLabel(row.report_limit_by) : null,
     instance_id: instanceId,
     enabled: row?.enabled === 1,
     enabled_by: row?.enabled_by ?? null,
@@ -106,6 +115,8 @@ export function getTimelineScanConfig(instanceId: string): TimelineScanConfig {
     stream_status: row?.stream_status ?? null,
     stream_error: row?.stream_error ?? null,
     stream_updated_at: row?.stream_updated_at ?? null,
+    stream_heartbeat_at: row?.stream_heartbeat_at ?? null,
+    stream_posts_per_minute: row?.stream_posts_per_minute ?? null,
     posts_seen: row?.posts_seen ?? 0,
     posts_seen_since: row?.posts_seen_since ?? null,
     scope: row?.scope ?? DEFAULT_SCAN_SCOPE,
@@ -175,14 +186,109 @@ export function isUsableTimelineScanToken(instanceId: string, tokenId: string): 
 
 // The chosen account's token. In ephemeral mode, sign-out deletes it, so the
 // account's next sign-in is picked up instead.
-function chosenToken(instanceId: string, row: ConfigRow | undefined): UsableToken | null {
+function chosenToken(instanceId: string, row: ConfigRow | undefined, save = true): UsableToken | null {
   if (!row) return null
   let token = row.preferred_token_id ? usableToken('id = ? AND instance_id = ?', row.preferred_token_id, instanceId) : null
   if (!token && row.ephemeral_token_mode === 1 && row.account_username) {
     token = usableToken('instance_id = ? AND lower(username) = lower(?)', instanceId, row.account_username)
-    if (token) db.prepare('UPDATE timeline_scan_config SET preferred_token_id = ? WHERE instance_id = ?').run(token.id, instanceId)
+    if (token && save) db.prepare('UPDATE timeline_scan_config SET preferred_token_id = ? WHERE instance_id = ?').run(token.id, instanceId)
   }
   return token
+}
+
+export type AccountState = 'ok' | 'no_account' | 'token_gone' | 'not_signed_in'
+
+// chosenToken's choice in SQL, by token presence alone: no decryption, and no
+// saving an ephemeral re-pickup. Plus when someone last signed in with it, if still signed in.
+const USABLE_TOKEN = `t.access_token != '${ERASED_CREDENTIAL}' AND t.scope IS NOT NULL`
+const ACCOUNT_STATE_SQL = `
+  SELECT x.*, COALESCE(t.username, x.account_username) AS username, t.scope,
+    (SELECT MAX(s.created_at) FROM sessions s WHERE s.token_id = x.token_id AND s.last_used_at > @sessionCutoff) AS signed_in_at
+  FROM (
+    SELECT c.instance_id, c.ephemeral_token_mode AS ephemeral, c.account_username,
+      (c.preferred_token_id IS NOT NULL OR c.account_username IS NOT NULL) AS chosen,
+      COALESCE(
+        (SELECT t.id FROM tokens t WHERE t.id = c.preferred_token_id AND t.instance_id = c.instance_id AND ${USABLE_TOKEN}),
+        CASE WHEN c.ephemeral_token_mode = 1 AND c.account_username IS NOT NULL THEN (
+          SELECT t.id FROM tokens t WHERE t.instance_id = c.instance_id AND lower(t.username) = lower(c.account_username)
+            AND ${USABLE_TOKEN} ORDER BY t.created_at DESC LIMIT 1
+        ) END
+      ) AS token_id
+    FROM timeline_scan_config c WHERE c.instance_id IN (SELECT value FROM json_each(@ids))
+  ) x LEFT JOIN tokens t ON t.id = x.token_id`
+
+export interface AccountDetails {
+  state: AccountState
+  username: string | null
+  can_report: boolean
+  // The newest live sign-in with the token, if any.
+  signed_in_at: number | null
+}
+
+// Whether getConnection would find an account to run as, for each instance, in
+// one read-only query, so polled views can ask for many at once.
+export function timelineScanAccountDetails(instanceIds: string[]): Map<string, AccountDetails> {
+  const none: AccountDetails = { state: 'no_account', username: null, can_report: false, signed_in_at: null }
+  const result = new Map<string, AccountDetails>(instanceIds.map((id) => [id, none]))
+  if (instanceIds.length === 0) return result
+  const rows = db.prepare(ACCOUNT_STATE_SQL).all({ ids: JSON.stringify(instanceIds), sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as
+    { instance_id: string; ephemeral: number; chosen: number; token_id: string | null; username: string | null; scope: string | null; signed_in_at: number | null }[]
+  for (const r of rows) {
+    if (!r.chosen) continue
+    // Ephemeral mode deletes the token at sign-out, so a missing one just means nobody is signed in.
+    const state: AccountState = !r.token_id
+      ? (r.ephemeral ? 'not_signed_in' : 'token_gone')
+      : (r.ephemeral && r.signed_in_at === null ? 'not_signed_in' : 'ok')
+    result.set(r.instance_id, { state, username: r.username, can_report: tokenHasScope(r.scope, 'write:reports'), signed_in_at: r.signed_in_at })
+  }
+  return result
+}
+
+export function timelineScanAccountStates(instanceIds: string[]): Map<string, AccountState> {
+  return new Map([...timelineScanAccountDetails(instanceIds)].map(([id, d]) => [id, d.state]))
+}
+
+// Whether the chosen token still decrypts: the one check timelineScanAccountStates leaves out.
+export function timelineScanTokenReadable(instanceId: string): boolean {
+  return chosenToken(instanceId, getRow(instanceId), false) !== null
+}
+
+export function timelineScanAccountState(instanceId: string): AccountState {
+  return timelineScanAccountStates([instanceId]).get(instanceId)!
+}
+
+export interface TimelineScanStatusRow {
+  // report_limit_by is left null here.
+  config: TimelineScanConfig
+  instance_url: string | null
+  review_count: number
+  at_match_limit: boolean
+  stats_7d: DailyStats
+}
+
+// Every instance with timeline scan switched on, with what the operator's health
+// view shows of it, in one query however many there are.
+export function listTimelineScanStatus(now = nowUnix()): TimelineScanStatusRow[] {
+  const rows = db.prepare(
+    `SELECT c.*, i.instance_url,
+       (SELECT COUNT(*) FROM timeline_scan_posts p WHERE p.instance_id = c.instance_id AND ${FILTER_SQL.review}) AS _review_count,
+       (SELECT COUNT(*) FROM timeline_scan_posts p WHERE p.instance_id = c.instance_id AND p.state != 'reported') AS _unreported,
+       ${DAILY_STAT_FIELDS.map((f) => `COALESCE(d.${f}, 0) AS _d_${f}`).join(', ')}
+     FROM timeline_scan_config c
+     LEFT JOIN instances i ON i.id = c.instance_id
+     LEFT JOIN (
+       SELECT instance_id, ${DAILY_STAT_FIELDS.map((f) => `SUM(${f}) AS ${f}`).join(', ')}
+       FROM timeline_scan_daily_stats WHERE date >= ? GROUP BY instance_id
+     ) d ON d.instance_id = c.instance_id
+     WHERE c.enabled = 1 ORDER BY c.instance_id`
+  ).all(utcDate(now - 6 * 86400)) as (ConfigRow & { instance_url: string | null; _review_count: number; _unreported: number } & Record<string, number>)[]
+  return rows.map((r) => ({
+    config: toConfig(r.instance_id, r, false),
+    instance_url: r.instance_url,
+    review_count: r._review_count,
+    at_match_limit: r._unreported >= TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE,
+    stats_7d: Object.fromEntries(DAILY_STAT_FIELDS.map((f) => [f, r[`_d_${f}`]])) as DailyStats,
+  }))
 }
 
 export interface TimelineScanAccount {
@@ -264,12 +370,87 @@ export function setStreamStatus(instanceId: string, status: string, error: strin
     .run(status, error, nowUnix(), instanceId)
 }
 
+export function listSwitchedOnInstanceIds(): string[] {
+  return db.prepare('SELECT instance_id FROM timeline_scan_config WHERE enabled = 1 ORDER BY instance_id').pluck().all() as string[]
+}
+
+// The supervisor's last sync, as far as any stream it holds shows; null with none open.
+export function latestStreamHeartbeat(): number | null {
+  return db.prepare('SELECT MAX(stream_heartbeat_at) FROM timeline_scan_config').pluck().get() as number | null
+}
+
+// The supervisor's sign that a stream is still open, refreshed at each sync.
+export function touchStreamHeartbeat(instanceIds: string[]): void {
+  if (instanceIds.length === 0) return
+  db.prepare(`UPDATE timeline_scan_config SET stream_heartbeat_at = ? WHERE instance_id IN (${instanceIds.map(() => '?').join(',')})`)
+    .run(nowUnix(), ...instanceIds)
+}
+
+export function setStreamRate(instanceId: string, postsPerMinute: number | null): void {
+  db.prepare('UPDATE timeline_scan_config SET stream_posts_per_minute = ? WHERE instance_id = ?').run(postsPerMinute, instanceId)
+}
+
 export function addPostsSeen(instanceId: string, scope: ScanScope, n: number): void {
+  // The day's total counts every post read, even from a stream about to be replaced.
+  addDailyStats(instanceId, { posts_seen: n })
   if (!scopeIs(instanceId, scope)) return
   db.prepare(
     `UPDATE timeline_scan_config SET posts_seen = posts_seen + ?, posts_seen_since = COALESCE(posts_seen_since, ?)
      WHERE instance_id = ?`
   ).run(n, nowUnix(), instanceId)
+}
+
+// ── Daily totals (migration 035): counts only, per UTC day ──
+
+export const DAILY_STAT_FIELDS = [
+  'posts_seen', 'posts_matched', 'reports_auto', 'reports_manual', 'dismissed', 'report_limit_hits', 'connected_seconds',
+] as const
+export type DailyStatField = typeof DAILY_STAT_FIELDS[number]
+export type DailyStats = Record<DailyStatField, number>
+
+export const utcDate = (unix: number): string => new Date(unix * 1000).toISOString().slice(0, 10)
+
+// Skipped once the instance is gone, so a stream finishing as it's deleted leaves no row.
+// One statement for every field set, prepared once: it runs on each match and report.
+let addDailyStatement: ReturnType<typeof db.prepare> | null = null
+
+export function addDailyStats(instanceId: string, add: Partial<DailyStats>, now = nowUnix()): void {
+  if (!DAILY_STAT_FIELDS.some((f) => (add[f] ?? 0) > 0)) return
+  addDailyStatement ??= db.prepare(
+    `INSERT INTO timeline_scan_daily_stats (instance_id, date, ${DAILY_STAT_FIELDS.join(', ')})
+     SELECT ?, ?, ${DAILY_STAT_FIELDS.map(() => '?').join(', ')} WHERE EXISTS (SELECT 1 FROM instances WHERE id = ?)
+     ON CONFLICT (instance_id, date) DO UPDATE SET ${DAILY_STAT_FIELDS.map((f) => `${f} = ${f} + excluded.${f}`).join(', ')}`
+  )
+  addDailyStatement.run([instanceId, utcDate(now), ...DAILY_STAT_FIELDS.map((f) => add[f] ?? 0), instanceId])
+}
+
+export const DAILY_STATS_RETENTION_DAYS = 400
+
+export function pruneTimelineScanDailyStats(now = nowUnix()): void {
+  db.prepare('DELETE FROM timeline_scan_daily_stats WHERE date < ?').run(utcDate(now - DAILY_STATS_RETENTION_DAYS * 86400))
+}
+
+const SUM_DAILY =DAILY_STAT_FIELDS.map((f) => `COALESCE(SUM(${f}), 0) AS ${f}`).join(', ')
+
+// Totals over the last `days` UTC days, today included.
+export function sumDailyStats(instanceId: string, days: number, now = nowUnix()): DailyStats {
+  return db.prepare(`SELECT ${SUM_DAILY} FROM timeline_scan_daily_stats WHERE instance_id = ? AND date >= ?`)
+    .get(instanceId, utcDate(now - (days - 1) * 86400)) as DailyStats
+}
+
+// One row per day across every instance, oldest first; days with nothing are left out.
+// Every day of the window, oldest first, days without activity as zeros.
+export function dailyStatsAllInstances(days: number, now = nowUnix()): (DailyStats & { date: string; instances: number })[] {
+  const rows = db.prepare(
+    `SELECT date, COUNT(DISTINCT instance_id) AS instances, ${SUM_DAILY} FROM timeline_scan_daily_stats
+     WHERE date >= ? GROUP BY date`
+  ).all(utcDate(now - (days - 1) * 86400)) as (DailyStats & { date: string; instances: number })[]
+  const byDate = new Map(rows.map((r) => [r.date, r]))
+  const zero = Object.fromEntries(DAILY_STAT_FIELDS.map((f) => [f, 0])) as unknown as DailyStats
+  return Array.from({ length: days }, (_, i) => {
+    const date = utcDate(now - (days - 1 - i) * 86400)
+    return byDate.get(date) ?? { ...zero, date, instances: 0 }
+  })
 }
 
 // ── Rules ──
@@ -430,7 +611,9 @@ export const REPORT_DEDUPE_SECONDS = 24 * 60 * 60
 // rules that matched it for the first time. A dismissed post that a new rule
 // now matches goes back to review: editing a harmless post into spam is a trick.
 // Null when the instance no longer exists.
-export function upsertPost(input: PostInput, matches: PostRuleMatch[]): { id: number; state: PostState; newRuleIds: string[] } | null {
+export function upsertPost(
+  input: PostInput, matches: PostRuleMatch[], { countMatch = true }: { countMatch?: boolean } = {},
+): { id: number; state: PostState; newRuleIds: string[] } | null {
   return db.transaction((): { id: number; state: PostState; newRuleIds: string[] } | null => {
     const text = input.text.slice(0, TEXT_SNAPSHOT_MAX)
     const now = nowUnix()
@@ -453,6 +636,7 @@ export function upsertPost(input: PostInput, matches: PostRuleMatch[]): { id: nu
       if (inserted.changes === 0) return null
       id = Number(inserted.lastInsertRowid)
       state = 'pending'
+      if (countMatch) addDailyStats(input.instanceId, { posts_matched: 1 }, now)
     }
     const fresh = matches.filter((m) => !known.has(m.rule_id))
     const add = db.prepare('INSERT INTO timeline_scan_post_rules (post_id, rule_id, rule_name, matched_group) VALUES (?, ?, ?, ?)')
@@ -462,6 +646,8 @@ export function upsertPost(input: PostInput, matches: PostRuleMatch[]): { id: nu
       if (state === 'dismissed' && fresh.length > 0) {
         state = 'pending'
         db.prepare('UPDATE timeline_scan_posts SET state = ?, decided_by = NULL, decided_at = NULL WHERE id = ?').run(state, id)
+        // Back in review, so a match again: dismissing it once more then pairs with a match.
+        if (countMatch) addDailyStats(input.instanceId, { posts_matched: 1 }, now)
       }
       // The latest text, but only where text is still kept: an undecided post, or a
       // decided one whose text hasn't been removed yet. Dismissed posts and pruned
@@ -484,8 +670,21 @@ export interface PostStatePatch {
   decidedBy?: string | null
 }
 
+// A post moving into reported or dismissed is counted in the day's totals. Only
+// a rule's report names the rule, so one without is a moderator's.
 export function setPostState(instanceId: string, id: number, patch: PostStatePatch): void {
-  const now = nowUnix()
+  db.transaction(() => {
+    const before = db.prepare('SELECT state FROM timeline_scan_posts WHERE instance_id = ? AND id = ?').pluck().get(instanceId, id) as PostState | undefined
+    if (before === undefined) return
+    const now = nowUnix()
+    writePostState(instanceId, id, patch, now)
+    if (before === patch.state) return
+    if (patch.state === 'reported') addDailyStats(instanceId, patch.reportRuleId ? { reports_auto: 1 } : { reports_manual: 1 }, now)
+    if (patch.state === 'dismissed') addDailyStats(instanceId, { dismissed: 1 }, now)
+  })()
+}
+
+function writePostState(instanceId: string, id: number, patch: PostStatePatch, now: number): void {
   db.prepare(
     `UPDATE timeline_scan_posts SET state = @state, report_id = @reportId, report_rule_id = @reportRuleId,
        reported_at = CASE WHEN @state = 'reported' THEN @now ELSE reported_at END, error = @error,
@@ -566,6 +765,43 @@ export function countPosts(instanceId: string, filter: PostFilter): number {
     .get(instanceId) as { n: number }).n
 }
 
+export interface DestinationReports {
+  // local: the instance's own accounts; unknown: the author's handle wasn't recorded.
+  kind: 'remote' | 'local' | 'unknown'
+  domain: string | null
+  reports_auto: number
+  reports_manual: number
+  instances: number
+}
+
+// Reports filed in the last `days` days by the server they went to. Reported
+// posts are kept 183 days, so up to that is complete.
+export function reportsByDestination(days: number, limit = 20, now = nowUnix()): DestinationReports[] {
+  return db.prepare(
+    `SELECT CASE WHEN account_acct IS NULL OR account_acct = '' THEN 'unknown'
+                 WHEN instr(account_acct, '@') > 0 THEN 'remote' ELSE 'local' END AS kind,
+       CASE WHEN instr(account_acct, '@') > 0 THEN LOWER(substr(account_acct, instr(account_acct, '@') + 1)) END AS domain,
+       SUM(report_rule_id IS NOT NULL) AS reports_auto, SUM(report_rule_id IS NULL) AS reports_manual,
+       COUNT(DISTINCT instance_id) AS instances
+     FROM timeline_scan_posts WHERE state = 'reported' AND reported_at >= ?
+     GROUP BY kind, domain ORDER BY COUNT(*) DESC LIMIT ?`
+  ).all(now - days * 86400, limit) as DestinationReports[]
+}
+
+// duplicate: the account was already reported that day, so no report was filed.
+export interface RuleOutcomes { rule_id: string; matched: number; reported: number; duplicate: number; dismissed: number; pending: number }
+
+// What became of each rule's matches from the last `days` days (at most 7,
+// as unreported matches are kept no longer). A post matching two rules counts for both.
+export function ruleOutcomes(instanceId: string, days: number, now = nowUnix()): RuleOutcomes[] {
+  return db.prepare(
+    `SELECT m.rule_id, COUNT(*) AS matched, SUM(p.state = 'reported') AS reported, SUM(p.state = 'duplicate') AS duplicate,
+       SUM(p.state = 'dismissed') AS dismissed, SUM(p.state IN ('pending', 'failed')) AS pending
+     FROM timeline_scan_post_rules m JOIN timeline_scan_posts p ON p.id = m.post_id
+     WHERE p.instance_id = ? AND p.created_at >= ? GROUP BY m.rule_id`
+  ).all(instanceId, now - Math.min(days, TIMELINE_SCAN_MATCH_RETENTION_DAYS) * 86400) as RuleOutcomes[]
+}
+
 // The author deleted the post, so its text goes too.
 export function markStatusDeleted(instanceId: string, statusId: string): void {
   db.prepare(
@@ -597,12 +833,10 @@ function nthNewestUnreported(instanceId: string, n: number): number | undefined 
 }
 
 // True at or over the cap, so new matches push the oldest out at the next trim.
-// All posts minus reported ones: both counts come from indexes alone, which matters as the page polls this.
+// The partial index (migration 035) holds only unreported posts, so this stays within the cap as the page polls it.
 export function atMatchLimit(instanceId: string, keep = TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE): boolean {
-  return (db.prepare(
-    `SELECT (SELECT COUNT(*) FROM timeline_scan_posts WHERE instance_id = @instanceId)
-          - (SELECT COUNT(*) FROM timeline_scan_posts WHERE instance_id = @instanceId AND state = 'reported') AS n`
-  ).get({ instanceId }) as { n: number }).n >= keep
+  return (db.prepare("SELECT COUNT(*) AS n FROM timeline_scan_posts WHERE instance_id = ? AND state != 'reported'")
+    .get(instanceId) as { n: number }).n >= keep
 }
 
 // Keeps only the newest posts that weren't reported, so a broad rule can't fill the disk.

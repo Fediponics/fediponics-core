@@ -1,6 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import {
-  setEntitlementsHook, getScannerEntitlements, applyCustomListEntitlement, clearEntitlementsCache, type ScannerEntitlements,
+  setEntitlementsHook, getScannerEntitlements, getScannerEntitlementsMany, applyCustomListEntitlement, clearEntitlementsCache,
+  type ScannerEntitlements,
 } from './entitlements-hooks.js'
 import { buildPreviewConfig } from './scanner-config-patch.js'
 import type { ScannerConfig } from './db/scanner-config.js'
@@ -46,6 +47,34 @@ describe('entitlements-hooks', () => {
     expect(getScannerEntitlements('inst-1')).toEqual({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
         externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
+    })
+  })
+
+  describe('getScannerEntitlementsMany', () => {
+    // Taken with no hook set, so the resolvers below don't call back into themselves.
+    const defaults = getScannerEntitlements('x')
+    const plan = (timelineScanEnabled: boolean): ScannerEntitlements => ({ ...defaults, timelineScanEnabled })
+
+    it('asks the batch resolver once for every cache miss, and caches the answers', () => {
+      const single = vi.fn(() => plan(false))
+      const batch = vi.fn((ids: string[]) => new Map(ids.map((id) => [id, plan(id === 'b')])))
+      setEntitlementsHook(single, batch)
+      getScannerEntitlements('a')
+      const result = getScannerEntitlementsMany(['a', 'b', 'c'])
+      expect(batch).toHaveBeenCalledTimes(1)
+      expect(batch).toHaveBeenCalledWith(['b', 'c'])
+      expect([...result.values()].map((e) => e.timelineScanEnabled)).toEqual([false, true, false])
+      expect(getScannerEntitlements('b').timelineScanEnabled).toBe(true)
+      expect(single).toHaveBeenCalledTimes(1)
+    })
+
+    it('falls back to the single resolver without a batch one, and to the default without either', () => {
+      const single = vi.fn(() => plan(false))
+      setEntitlementsHook(single)
+      expect(getScannerEntitlementsMany(['a', 'b']).get('b')!.timelineScanEnabled).toBe(false)
+      expect(single).toHaveBeenCalledTimes(2)
+      setEntitlementsHook(null)
+      expect(getScannerEntitlementsMany(['a']).get('a')!.timelineScanEnabled).toBe(true)
     })
   })
 

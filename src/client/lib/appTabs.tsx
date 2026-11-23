@@ -22,6 +22,8 @@ export interface DashboardTabDef {
   // A dot beside the tab, like the Bot Scanner's: green when 'on', grey when
   // 'off', none for null.
   status?: (auth: AuthStatus) => 'on' | 'off' | null
+  // An external link, opened in a new tab, rather than a dashboard route.
+  href?: (auth: AuthStatus) => string
 }
 
 export interface RenderAppTabCtx {
