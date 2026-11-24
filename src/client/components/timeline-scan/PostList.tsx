@@ -79,11 +79,13 @@ function expiresIn(p: Post): string {
 }
 
 // The matched groups come from the rules as they are now, so a deleted rule shows only its name.
-export default function PostList({ posts, rules, onReport, onDismiss }: {
+export default function PostList({ posts, rules, onReport, onDismiss, hidePendingBadge = false }: {
   posts: Post[]
   rules: TimelineScanRule[]
   onReport: (p: Post, comment: string) => Promise<boolean>
   onDismiss: (p: Post) => Promise<void>
+  // Set when the list is already filtered to posts waiting for review.
+  hidePendingBadge?: boolean
 }) {
   // The post whose report is being written, and its comment.
   const [draft, setDraft] = useState<{ id: number; comment: string } | null>(null)
@@ -113,25 +115,27 @@ export default function PostList({ posts, rules, onReport, onDismiss }: {
         const canAct = undecided && !p.status_deleted_at && p.account_acct !== null
         const decided = decision(p, (id) => ruleById(id)?.name ?? p.rules.find((m) => m.rule_id === id)?.rule_name)
         return (
-          <li key={p.id} className="px-4 py-3 space-y-1.5">
+          <li key={p.id} className="px-4 py-3.5 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className={`${BADGE} ${STATE[p.state].cls}`}>{STATE[p.state].label}</span>
-              {p.rules.map((m) => <span key={m.rule_id} className={`${BADGE} bg-indigo-50 text-indigo-600`}>Rule: {m.rule_name}</span>)}
-              <span className="text-xs font-mono text-gray-500 break-all">@{p.account_acct ?? 'unknown'}</span>
+              {!(hidePendingBadge && p.state === 'pending') && <span className={`${BADGE} ${STATE[p.state].cls}`}>{STATE[p.state].label}</span>}
+              <span className="text-sm font-medium text-gray-900 break-all">@{p.account_acct ?? 'unknown'}</span>
               {p.status_deleted_at && <span className="text-xs text-gray-400">post deleted</span>}
               {p.edited_at && !p.status_deleted_at && <span className="text-xs text-gray-400">edited</span>}
               <span className="ml-auto text-xs text-gray-400 whitespace-nowrap">{at(p.created_at)}</span>
             </div>
-            {groups.map(({ m, group }) => group && (
-              <p key={m.rule_id} className="text-xs text-gray-500">
-                {p.rules.length > 1 ? <>Matched “{m.rule_name}”: </> : 'Matched: '}{describeGroups([group])}
-              </p>
-            ))}
             {p.text_snapshot && (
-              <p className="text-sm text-gray-700 break-words line-clamp-3"><Highlighted text={p.text_snapshot} terms={terms} /></p>
+              <p className="text-sm leading-relaxed text-gray-900 break-words line-clamp-3"><Highlighted text={p.text_snapshot} terms={terms} /></p>
             )}
             {p.state === 'dismissed' && <p className="text-xs text-gray-400">The post's text was removed when it was dismissed.</p>}
             {p.error && undecided && <p className="text-xs text-red-600">{p.error}</p>}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+              {groups.map(({ m, group }) => (
+                <span key={m.rule_id} className="inline-flex items-center gap-1.5">
+                  <span className={`${BADGE} bg-indigo-50 text-indigo-600`}>Rule: {m.rule_name}</span>
+                  {group && describeGroups([group])}
+                </span>
+              ))}
+            </div>
             <div className="flex flex-wrap items-center gap-3">
               {href && <a href={href} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-600 hover:underline">View post</a>}
               {decided && <span className="text-xs text-gray-400">{decided}</span>}
@@ -140,13 +144,13 @@ export default function PostList({ posts, rules, onReport, onDismiss }: {
                 <div className="ml-auto flex gap-1.5">
                   <button type="button" disabled={busy !== null}
                     onClick={() => setDraft({ id: p.id, comment: firstRule(p)?.report_comment || `auto-report: ${firstRule(p)?.name ?? p.rules[0]?.rule_name ?? 'timeline scan'}` })}
-                    className="px-2 py-0.5 text-xs border border-gray-200 rounded hover:bg-gray-50 disabled:opacity-50">
+                    className="px-2.5 py-1 text-xs font-medium text-indigo-700 border border-indigo-200 rounded hover:bg-indigo-50 disabled:opacity-50">
                     {p.state === 'failed' ? 'Retry report…' : 'Report…'}
                   </button>
                   {p.source !== 'test' && (
                     <button type="button" disabled={busy !== null} onClick={() => act(p, () => onDismiss(p))}
                       title="Not spam: removes it from the queue, and its text"
-                      className="px-2 py-0.5 text-xs text-gray-600 border border-gray-200 rounded hover:bg-gray-50 disabled:opacity-50">
+                      className="px-2.5 py-1 text-xs text-gray-500 rounded hover:bg-gray-100 hover:text-gray-800 disabled:opacity-50">
                       {busy === p.id ? 'Dismissing…' : 'Dismiss'}
                     </button>
                   )}

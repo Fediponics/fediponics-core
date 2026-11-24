@@ -65,6 +65,21 @@ describe('TimelineScanTab', () => {
     expect(await screen.findByText('Not found')).toBeInTheDocument()
   })
 
+  it('keeps the page through a failed poll, such as a 502 during a deploy', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(<TimelineScanTab />)
+      expect(await screen.findByText('buy now')).toBeInTheDocument()
+      routes['GET /api/timeline-scan'] = () => new Response('<html>502 Bad Gateway</html>', { status: 502 })
+      await vi.advanceTimersByTimeAsync(5000)
+      await waitFor(() => expect(sent('GET', '/api/timeline-scan')).toHaveLength(2))
+      expect(screen.queryByText(/The server returned an error/)).not.toBeInTheDocument()
+      expect(screen.getByText('buy now')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('opens on Setup until it has an account and a rule, and on Review after', async () => {
     stubApi({ account: NO_ACCOUNT, rules: [] })
     const { unmount } = render(<TimelineScanTab />)

@@ -54,11 +54,14 @@ function ReportLimit({ config, canRaise, busy, onSet }: {
   const raisedUntil = config.report_limit_until
   return (
     <div className="flex items-center gap-2 flex-wrap text-xs text-gray-500">
-      <span>
-        Files at most <span className="font-medium text-gray-700">{config.report_limit}</span> reports an hour
-        {raisedUntil
-          ? <>, raised by {config.report_limit_by ?? 'an administrator'} until {new Date(raisedUntil * 1000).toLocaleString()}.</>
-          : '. Matches over the limit wait under Review.'}
+      <span className="inline-flex items-center gap-1.5">
+        <span>
+          Files at most <span className="font-medium text-gray-700">{config.report_limit}</span> reports an hour
+          {raisedUntil
+            ? <>, raised by {config.report_limit_by ?? 'an administrator'} until {new Date(raisedUntil * 1000).toLocaleString()}.</>
+            : '. Matches over the limit wait under Review.'}
+        </span>
+        <InfoTooltip text={`Mastodon lets one account file up to 400 reports a day, and timeline scan files at most ${config.report_limit} an hour.`} />
       </span>
       {canRaise && (raisedUntil ? (
         <button type="button" onClick={() => onSet(null)} disabled={busy}
@@ -104,11 +107,14 @@ function postsPerMinute(c: Config): string | null {
   return (c.posts_seen / minutes).toFixed(1)
 }
 
-function Toggle({ on, label, disabled, onClick }: { on: boolean; label: string; disabled?: boolean; onClick: () => void }) {
+// `large` is the master switch, sized and coloured as the bot scanner's.
+function Toggle({ on, label, disabled, large, onClick }: { on: boolean; label: string; disabled?: boolean; large?: boolean; onClick: () => void }) {
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick}
-      className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 disabled:opacity-50 ${on ? 'bg-indigo-500' : 'bg-gray-200'}`}>
-      <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${on ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
+      className={`relative inline-flex items-center rounded-full transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+        large ? `h-7 w-12 ${on ? 'bg-green-500' : 'bg-gray-200'}` : `h-5 w-8 ${on ? 'bg-indigo-500' : 'bg-gray-200'}`}`}>
+      <span className={`inline-block transform rounded-full bg-white shadow transition-transform ${
+        large ? `h-5 w-5 ${on ? 'translate-x-6' : 'translate-x-1'}` : `h-3.5 w-3.5 ${on ? 'translate-x-3.5' : 'translate-x-0.5'}`}`} />
     </button>
   )
 }
@@ -119,6 +125,34 @@ function InfoTooltip({ text }: { text: string }) {
     <span title={text} aria-label={text} tabIndex={0}
       className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-gray-300 text-gray-400 text-[9px] font-semibold leading-none cursor-help">
       ?
+    </span>
+  )
+}
+
+function Disclosure({ title, className = '', children }: { title: string; className?: string; children: React.ReactNode }) {
+  return (
+    <details className={`bg-white border border-gray-200 rounded-xl px-4 py-3 group ${className}`}>
+      <summary className="text-xs font-semibold uppercase tracking-wide text-gray-400 cursor-pointer select-none marker:content-none flex items-center gap-2">
+        <span className="text-gray-400 transition-transform group-open:rotate-90">▸</span>
+        {title}
+      </summary>
+      <div className="pt-3 space-y-2">{children}</div>
+    </details>
+  )
+}
+
+// The page title's status pill, styled as the bot scanner's.
+function StatusPill({ config }: { config: Config }) {
+  const [label, cls, dot] = !config.enabled ? ['Stopped', 'bg-gray-100 text-gray-500 ring-gray-200', 'bg-gray-400']
+    : config.stream_status === 'connected' ? ['Running', 'bg-green-100 text-green-700 ring-green-200', 'bg-green-500']
+      : config.stream_status === 'error' ? ['Stream error', 'bg-amber-100 text-amber-800 ring-amber-200', 'bg-amber-500']
+        : config.stream_status === 'connecting' || config.stream_status === 'reconnecting'
+          ? ['Reconnecting', 'bg-amber-100 text-amber-800 ring-amber-200', 'bg-amber-500']
+          : ['Starting', 'bg-gray-100 text-gray-600 ring-gray-200', 'bg-gray-400']
+  return (
+    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ring-1 ${cls}`}>
+      <span className={`inline-flex rounded-full h-2 w-2 ${dot}`} />
+      {label}
     </span>
   )
 }
@@ -161,6 +195,7 @@ export default function TimelineScanTab() {
   const load = useCallback(async () => {
     const res = await apiFetch('/api/timeline-scan')
     if (!res.ok) { setLoadError(await parseApiError(res)); return }
+    setLoadError(null)
     const data = await res.json() as Settings & { rules: Rule[]; review_count: number; at_match_limit: boolean }
     setConfig(data.config)
     setAccount(data.account)
@@ -328,7 +363,8 @@ export default function TimelineScanTab() {
     }
   }
 
-  if (loadError) return <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">{loadError}</div>
+  // Once loaded, a failed poll (e.g. a 502 mid-deploy) keeps the page; the next poll retries.
+  if (loadError && !config) return <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-700">{loadError}</div>
   if (!config || !account || !view) return <div className="text-center py-16 text-gray-400 text-sm">Loading…</div>
 
   const connected = account.token_id !== null
@@ -348,60 +384,51 @@ export default function TimelineScanTab() {
         </div>
       </div>
       <div>
-        <h2 className="text-xl font-bold text-gray-900">Timeline Scan</h2>
+        <div className="flex items-center gap-3">
+          <h2 className="text-xl font-bold text-gray-900">Timeline Scan</h2>
+          <StatusPill config={config} />
+        </div>
         <p className="text-sm text-gray-500 mt-1">
           Checks public posts as they reach your instance, and reports the ones your rules match.
           It reads Mastodon's live public timeline, so some posts never reach it.
         </p>
-        <details className="mt-3 bg-white border border-gray-200 rounded-xl px-4 py-3 group">
-          <summary className="text-xs font-semibold uppercase tracking-wide text-gray-400 cursor-pointer select-none marker:content-none flex items-center gap-2">
-            <span className="text-gray-400 transition-transform group-open:rotate-90">▸</span>
-            What timeline scan can't see
-          </summary>
-          <div className="pt-3 space-y-2">
-            <p className="text-xs text-gray-500">Mastodon leaves these out of the public timeline, so no rule can match them.</p>
-            <ul className="space-y-1.5 text-sm text-gray-600">
-              {unseenPosts(config.scope).map((item) => (
-                <li key={item} className="flex gap-2.5">
-                  <span className="mt-0.5 text-gray-400 shrink-0">•</span>
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-            <p className="text-xs text-gray-400">Edited posts are checked again when the edit arrives.</p>
-          </div>
-        </details>
+        <Disclosure title="What timeline scan can't see" className="mt-3">
+          <p className="text-xs text-gray-500">Mastodon leaves these out of the public timeline, so no rule can match them.</p>
+          <ul className="space-y-1.5 text-sm text-gray-600">
+            {unseenPosts(config.scope).map((item) => (
+              <li key={item} className="flex gap-2.5">
+                <span className="mt-0.5 text-gray-400 shrink-0">•</span>
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-gray-400">Edited posts are checked again when the edit arrives.</p>
+        </Disclosure>
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2.5">
-            <Toggle on={config.enabled} label="Timeline scan on" disabled={busy || !connected} onClick={() => setEnabled(!config.enabled)} />
-            <div>
-              <p className="text-sm font-medium text-gray-800">Timeline scan {config.enabled ? 'on' : 'off'}</p>
-              <p className="text-xs text-gray-500">
-                {!connected ? 'Choose the account it runs as to turn it on.'
-                  : !config.enabled ? 'Master switch: rules only run while this is on.'
-                    : <>Stream {config.stream_status ?? 'starting (within 30 seconds)'}{rate && <> · {config.posts_seen.toLocaleString()} posts seen, about {rate} a minute</>}</>}
-              </p>
-            </div>
-          </div>
-          {connected && (
-            <p className="text-xs text-gray-500 flex items-center gap-1.5">
-              Runs as <span className="font-mono text-gray-700">@{account.username}</span>
-              <InfoTooltip text={`Mastodon lets one account file up to 400 reports a day, and timeline scan files at most ${config.report_limit} an hour.`} />
+      <div className={`bg-white border rounded-xl transition-colors ${config.enabled ? 'border-green-200' : 'border-gray-200'}`}>
+        <div className="p-5 flex items-center gap-3">
+          <Toggle large on={config.enabled} label="Timeline scan on" disabled={busy || !connected} onClick={() => setEnabled(!config.enabled)} />
+          <div className="min-w-0">
+            <p className="font-semibold text-gray-900">Timeline scan {config.enabled ? 'on' : 'off'}</p>
+            <p className="text-xs text-gray-500 mt-0.5">
+              {!connected ? 'Choose the account it runs as to turn it on.'
+                : !config.enabled ? 'Master switch: rules only run while this is on.'
+                  : <>Stream {config.stream_status ?? 'starting (within 30 seconds)'}{rate && <> · {config.posts_seen.toLocaleString()} posts seen, about {rate} a minute</>}</>}
             </p>
-          )}
+          </div>
         </div>
-        {connected && <ReportLimit config={config} canRaise={canRaiseLimit} busy={busy} onSet={setReportLimit} />}
-        {config.enabled && config.stream_error && (
-          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800">{config.stream_error}</div>
-        )}
-        {removedNotice && (
-          <div role="status" className="bg-green-50 border border-green-200 rounded-lg px-3 py-2 text-xs text-green-700">{removedNotice}</div>
-        )}
-        <AccountPanel account={account} chosen={config.account_username} ephemeral={config.ephemeral_token_mode} busy={busy}
-          onChoose={choose} onSetEphemeral={setEphemeral} />
+        <div className="px-5 pb-5 space-y-3">
+          {connected && <ReportLimit config={config} canRaise={canRaiseLimit} busy={busy} onSet={setReportLimit} />}
+          {config.enabled && config.stream_error && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800">{config.stream_error}</div>
+          )}
+          {removedNotice && (
+            <div role="status" className="bg-green-50 border border-green-200 rounded-lg px-3 py-2 text-xs text-green-700">{removedNotice}</div>
+          )}
+          <AccountPanel account={account} chosen={config.account_username} ephemeral={config.ephemeral_token_mode} busy={busy}
+            onChoose={choose} onSetEphemeral={setEphemeral} />
+        </div>
       </div>
 
       <div className="flex gap-1 border-b border-gray-200" role="tablist" aria-label="Timeline scan view">
@@ -430,13 +457,15 @@ export default function TimelineScanTab() {
               Clear matched posts…
             </button>
           </div>
-          <p className="text-sm text-gray-500 my-3">
-            Report a post to send it to your moderators in Mastodon, or dismiss it if it isn't spam. Each post appears once, however many rules
-            it matched. Undecided posts expire after {TIMELINE_SCAN_MATCH_RETENTION_DAYS} days, and only the latest{' '}
-            {TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE.toLocaleString()} are kept. Reported posts are kept for {TIMELINE_SCAN_REPORTED_MATCH_RETENTION_DAYS} days
-            as the record of the report, without the post's text after {TIMELINE_SCAN_MATCH_RETENTION_DAYS} days. A post's text is removed when it's
-            dismissed or its author deletes it.
-          </p>
+          <Disclosure title="How review works" className="my-3">
+            <p className="text-sm text-gray-600">
+              Report a post to send it to your moderators in Mastodon, or dismiss it if it isn't spam. Each post appears once, however many rules
+              it matched. Undecided posts expire after {TIMELINE_SCAN_MATCH_RETENTION_DAYS} days, and only the latest{' '}
+              {TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE.toLocaleString()} are kept. Reported posts are kept for {TIMELINE_SCAN_REPORTED_MATCH_RETENTION_DAYS} days
+              as the record of the report, without the post's text after {TIMELINE_SCAN_MATCH_RETENTION_DAYS} days. A post's text is removed when it's
+              dismissed or its author deletes it.
+            </p>
+          </Disclosure>
           {atMatchLimit && (
             <div role="alert" className="bg-amber-50 border border-amber-300 rounded-lg px-3 py-2 mb-3 text-sm text-amber-900">
               <span className="font-semibold">Matched posts are at the {TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE.toLocaleString()} limit.</span>{' '}
@@ -460,7 +489,7 @@ export default function TimelineScanTab() {
             </div>
           ) : (
             <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-              <PostList posts={posts} rules={rules} onReport={report} onDismiss={dismiss} />
+              <PostList posts={posts} rules={rules} onReport={report} onDismiss={dismiss} hidePendingBadge={filter === 'review'} />
             </div>
           )}
         </div>

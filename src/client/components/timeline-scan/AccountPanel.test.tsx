@@ -45,9 +45,24 @@ describe('AccountPanel', () => {
       onChoose={handlers.onChoose ?? vi.fn()} onSetEphemeral={handlers.onSetEphemeral ?? vi.fn()} />,
   )
 
+  it('collapses to the account and its token\'s sign-out fate when nothing needs attention', () => {
+    panel(account())
+    expect(screen.queryByLabelText('Runs as')).toBeNull()
+    expect(screen.getByText('token kept at sign-out')).toHaveAttribute('title', expect.stringMatching(/^Kept when @alice signs out/))
+    fireEvent.click(screen.getByRole('button', { name: 'Change…' }))
+    expect(screen.getByLabelText('Runs as')).toBeInTheDocument()
+  })
+
+  it('stays open while no account is chosen', () => {
+    panel(account({ token_id: null, username: null }))
+    expect(screen.getByLabelText('Runs as')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull()
+  })
+
   it('lists the signed-in accounts with what each can do, and chooses one', () => {
     const onChoose = vi.fn()
     panel(account(), { onChoose })
+    fireEvent.click(screen.getByRole('button', { name: 'Change…' }))
     expect(screen.getByRole('option', { name: '@bob (Bob) · can\'t report' })).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Runs as'), { target: { value: 't2' } })
     expect(onChoose).toHaveBeenCalledWith('t2')
@@ -65,6 +80,7 @@ describe('AccountPanel', () => {
   it('turns its own ephemeral mode on', () => {
     const onSetEphemeral = vi.fn()
     panel(account(), { onSetEphemeral })
+    fireEvent.click(screen.getByRole('button', { name: 'Change…' }))
     fireEvent.click(screen.getByRole('checkbox'))
     expect(onSetEphemeral).toHaveBeenCalledWith(true)
   })

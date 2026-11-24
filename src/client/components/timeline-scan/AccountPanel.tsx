@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { elevationUrl } from '../../lib/api.ts'
 
 export interface AccountOption {
@@ -50,6 +51,12 @@ export function signOutFate(account: Account, chosen: string | null, ephemeral: 
     + `if ${who} isn't signed in and nothing else uses it then.${others.length > 0 ? ` ${listOf(others)} also ${others.length > 1 ? 'use' : 'uses'} it.` : ''}`
 }
 
+// The short form of signOutFate, for the collapsed panel.
+function fateSummary(account: Account, ephemeral: boolean): string {
+  const deleted = account.all_tokens_ephemeral || (ephemeral && account.also_kept_by.length === 0)
+  return deleted ? 'token deleted at sign-out' : 'token kept at sign-out'
+}
+
 function optionLabel(o: AccountOption): string {
   return `@${o.username ?? 'unknown'}${o.display_name ? ` (${o.display_name})` : ''}${o.is_you ? ' · you' : ''}${o.can_report ? '' : ' · can\'t report'}`
 }
@@ -64,6 +71,22 @@ export default function AccountPanel({ account, chosen, ephemeral, busy, onChoos
   onSetEphemeral: (on: boolean) => void
 }) {
   const who = handle(account.username)
+  const [open, setOpen] = useState(false)
+  // Anything that stops or limits timeline scan keeps the panel open.
+  const needsAttention = !account.token_id || !account.can_report
+    || (ephemeral && !account.signed_in && !account.all_tokens_ephemeral)
+
+  if (!open && !needsAttention) {
+    return (
+      <div className="border-t border-gray-100 pt-3 flex items-center gap-1.5 flex-wrap text-xs text-gray-500">
+        <span>Runs as <span className="font-mono font-medium text-gray-800">{who}</span></span>
+        <span aria-hidden="true">·</span>
+        <span title={signOutFate(account, chosen, ephemeral)}>{fateSummary(account, ephemeral)}</span>
+        <button type="button" onClick={() => setOpen(true)} className="ml-1 text-indigo-600 hover:underline">Change…</button>
+      </div>
+    )
+  }
+
   return (
     <div className="border-t border-gray-100 pt-3 space-y-2.5 text-xs">
       <div className="flex items-center gap-2 flex-wrap">
@@ -74,6 +97,9 @@ export default function AccountPanel({ account, chosen, ephemeral, busy, onChoos
           <option value="">{account.token_id ? 'No account (stop using this token)' : 'Choose an account…'}</option>
           {account.available.map((o) => <option key={o.id} value={o.id}>{optionLabel(o)}</option>)}
         </select>
+        {open && !needsAttention && (
+          <button type="button" onClick={() => setOpen(false)} className="ml-auto text-gray-500 hover:text-gray-800">Hide</button>
+        )}
       </div>
       <p className="text-gray-500 sm:pl-[5.5rem]">
         Timeline scan uses one sign-in token, the one chosen here, never another automatically. The list shows everyone signed in to
