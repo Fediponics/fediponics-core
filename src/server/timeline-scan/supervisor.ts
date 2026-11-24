@@ -72,7 +72,9 @@ export class InstanceStream {
   private connectedMs = 0
   // Posts seen per flush over the last RATE_WINDOW_MS, for the posts-a-minute rate.
   private rateSamples: { from: number; to: number; posts: number }[] = []
-  private lastFlushAt = Date.now()
+  // Null until it first connects, so time spent connecting doesn't dilute the rate.
+  private lastFlushAt: number | null = null
+  private lastRate: number | null = null
   private readonly budget: ReportBudget
   readonly done: Promise<void>
 
@@ -106,6 +108,7 @@ export class InstanceStream {
   }
 
   private recordRate(): void {
+    if (this.lastFlushAt === null) return
     const now = Date.now()
     this.rateSamples.push({ from: this.lastFlushAt, to: now, posts: this.postsSeen })
     this.lastFlushAt = now
@@ -113,7 +116,10 @@ export class InstanceStream {
     const minutes = (now - this.rateSamples[0].from) / 60_000
     if (minutes <= 0) return
     const posts = this.rateSamples.reduce((n, s) => n + s.posts, 0)
-    setStreamRate(this.instanceId, Math.round((posts / minutes) * 10) / 10)
+    const rate = Math.round((posts / minutes) * 10) / 10
+    if (rate === this.lastRate) return
+    this.lastRate = rate
+    setStreamRate(this.instanceId, rate)
   }
 
   private countConnected(): void {
@@ -141,6 +147,7 @@ export class InstanceStream {
   private status(status: string, error: string | null = null): void {
     this.countConnected()
     this.connectedSince = status === 'connected' ? Date.now() : null
+    if (status === 'connected') this.lastFlushAt ??= Date.now()
     if (!this.stopped.signal.aborted) setStreamStatus(this.instanceId, status, error)
   }
 

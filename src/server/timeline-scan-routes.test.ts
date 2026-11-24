@@ -51,6 +51,9 @@ describe('timeline scan routes', () => {
     const r = request(env.app)[method](path).set('Cookie', s.cookie).set('x-requested-with', 'test')
     return body === undefined ? r : r.send(body as object)
   }
+  // Straight into the store, past the route's checks.
+  const addRule = (name = rule.name) => env.store.createRule(user.instanceId,
+    { ...rule, name, enabled: true, forward: false } as Parameters<Env['store']['createRule']>[1], null)
   // Live dry-run counts, as the stream would leave them.
   const dryRun = (ruleId: string, checked: number, matched: number) =>
     env.db.prepare('UPDATE timeline_scan_rules SET posts_checked = ?, posts_matched = ? WHERE id = ?').run(checked, matched, ruleId)
@@ -75,8 +78,81 @@ describe('timeline scan routes', () => {
     expect((await send(other, 'get', '/api/timeline-scan')).status).toBe(404)
   })
 
+  it('hides every route from an instance without access, changing nothing', async () => {
+    env.store.setTimelineScanAccount(user.instanceId, user.tokenId)
+    const id = addRule()
+    const routes: ['get' | 'post' | 'put' | 'delete', string, unknown?][] = [
+      ['get', '/api/timeline-scan'], ['get', '/api/timeline-scan/review-count'],
+      ['put', '/api/timeline-scan/enabled', { enabled: true }], ['put', '/api/timeline-scan/report-limit', { limit: 60 }],
+      ['put', '/api/timeline-scan/scope', { scope: 'local' }], ['put', '/api/timeline-scan/account', { token_id: null }],
+      ['put', '/api/timeline-scan/ephemeral', { on: true }], ['post', '/api/timeline-scan/rules', rule],
+      ['put', `/api/timeline-scan/rules/${id}`, rule], ['delete', `/api/timeline-scan/rules/${id}`],
+      ['get', '/api/timeline-scan/posts'], ['post', '/api/timeline-scan/test/report', { status_id: '7' }],
+      ['post', '/api/timeline-scan/posts/1/report'], ['post', '/api/timeline-scan/posts/1/dismiss'],
+      ['delete', '/api/timeline-scan/posts'], ['post', '/api/timeline-scan/dry-run', { groups: rule.groups }],
+      ['post', '/api/timeline-scan/test', { mode: 'timeline' }],
+    ]
+    const before = env.store.getTimelineScanConfig(user.instanceId)
+    for (const [method, path, body] of routes) {
+      expect([method, path, (await send(user, method, path, body)).status]).toEqual([method, path, 404])
+    }
+    expect(env.store.getTimelineScanConfig(user.instanceId)).toEqual(before)
+    expect(env.store.listRules(user.instanceId)).toHaveLength(1)
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  })
+
   describe('with access', () => {
     beforeEach(() => { env.withAccess.add(user.instanceId) })
+
+    it('allows at most 50 rules', async () => {
+      for (let i = 0; i < 50; i++) addRule(`r${i}`)
+      const res = await send(user, 'post', '/api/timeline-scan/rules', rule)
+      expect(res.status).toBe(400)
+      expect(res.body.error).toBe('At most 50 rules')
+    })
+
+    it('explains that an ephemeral account must sign in before a test can run', async () => {
+      // Runs as bob, who isn't signed in; alice asks.
+      env.db.prepare("INSERT INTO tokens (id, instance_id, access_token, scope, username) SELECT 'bob-token', instance_id, access_token, scope, 'bob' FROM tokens WHERE id = ?")
+        .run(user.tokenId)
+      env.store.setTimelineScanAccount(user.instanceId, 'bob-token')
+      env.store.setTimelineScanEphemeral(user.instanceId, true)
+      await send(user, 'post', '/api/timeline-scan/rules', rule)
+      const signedOut = await send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' })
+      expect(signedOut.status).toBe(409)
+      expect(signedOut.body.error).toMatch(/@bob isn't signed in.*Ephemeral/)
+    })
+
+    it('runs one test at a time per instance', async () => {
+      env.store.setTimelineScanAccount(user.instanceId, user.tokenId)
+      await send(user, 'post', '/api/timeline-scan/rules', rule)
+      let release!: () => void
+      const held = new Promise<void>((resolve) => { release = resolve })
+      instanceFetchSpy.mockImplementationOnce(async () => { await held; return json([]) })
+      const first = send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' }).then((r) => r)
+      await vi.waitFor(() => expect(instanceFetchSpy).toHaveBeenCalled())
+      expect((await send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' })).body.error).toBe('A test is already running')
+      expect((await send(user, 'post', '/api/timeline-scan/dry-run', { groups: rule.groups })).body.error).toBe('A test is already running')
+      release()
+      expect((await first).status).toBe(200)
+      mastodon = (url) => url.startsWith(`${INSTANCE}/api/v1/timelines/public?limit=`) ? json([]) : undefined
+      expect((await send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' })).status).toBe(200)
+    })
+
+    it('says when Mastodon rate-limits or fails a test or dry run', async () => {
+      env.store.setTimelineScanAccount(user.instanceId, user.tokenId)
+      await send(user, 'post', '/api/timeline-scan/rules', rule)
+      mastodon = () => new Response('slow down', { status: 429 })
+      const limited = await send(user, 'post', '/api/timeline-scan/dry-run', { groups: rule.groups })
+      expect(limited.status).toBe(429)
+      expect((await send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' })).status).toBe(429)
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      mastodon = () => new Response('boom', { status: 500 })
+      const failed = await send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' })
+      expect(failed.status).toBe(502)
+      expect(failed.body.error).toBe('The test run failed while reading from Mastodon')
+      errors.mockRestore()
+    })
 
     it('lets a rule report only once it has checked enough posts without being broad', async () => {
       const create = await send(user, 'post', '/api/timeline-scan/rules', { ...rule, mode: 'report' })
@@ -407,6 +483,8 @@ describe('timeline scan routes', () => {
       expect(reported.body).toMatchObject({ id: expect.any(Number), status_id: '7', state: 'reported', account_acct: 's@bad.example' })
       expect(reported.body).not.toHaveProperty('source')
       expect(instanceFetchSpy.mock.calls.filter(([u]) => u.endsWith('/api/v1/reports'))).toHaveLength(1)
+      // The stream never saw it, so the day's totals count neither the match nor the report.
+      expect(env.db.prepare('SELECT COUNT(*) FROM timeline_scan_daily_stats').pluck().get()).toBe(0)
       expect((await send(user, 'post', '/api/timeline-scan/test/report', { status_id: '7' })).body.error).toMatch(/already been reported/)
       expect((await send(user, 'get', '/api/timeline-scan/posts?filter=reported')).body).toMatchObject([{ status_id: '7' }])
     })

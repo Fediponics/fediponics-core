@@ -159,11 +159,21 @@ export function operatorsFor(field: RuleField): readonly RuleOperator[] {
   }
 }
 
+// Fields where a low number is the suspicious end, with a starting threshold.
+const LOW_IS_SUSPICIOUS: Partial<Record<NumericField, number>> = {
+  account_age_days: 7,
+  followers_count: 5,
+  statuses_count: 5,
+}
+
 export function defaultCondition(field: RuleField = 'text'): RuleCondition {
   switch (fieldKind(field)) {
     case 'text': return { field, operator: 'contains', value: '' }
     case 'string': return { field, operator: '=', value: '' }
-    case 'numeric': return { field, operator: '>', value: 0 }
+    case 'numeric': {
+      const low = LOW_IS_SUSPICIOUS[field as NumericField]
+      return low === undefined ? { field, operator: '>', value: 0 } : { field, operator: '<', value: low }
+    }
     case 'boolean': return { field, operator: '=', value: 1 }
   }
 }

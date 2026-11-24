@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  canonicalGroups, conditionsKey, evaluateCondition, highlightRanges, highlightTerms, isValidCondition, normalizeConditionValue, regexProblem, resolveRuleMode,
+  canonicalGroups, conditionsKey, defaultCondition, evaluateCondition, highlightRanges, highlightTerms, isValidCondition, normalizeConditionValue, regexProblem, resolveRuleMode,
   type PostFacts, type RuleCondition,
 } from './timeline-scan-rules.ts'
 
@@ -82,6 +82,16 @@ describe('pattern conditions', () => {
   it('never match when the pattern doesn\'t compile, either way round', () => {
     expect(evaluateCondition(cond('text', 'matches', '(bad'), facts({ text: '(bad' }))).toBe(false)
     expect(evaluateCondition(cond('text', 'not_matches', '(bad'), facts({ text: 'fine' }))).toBe(false)
+  })
+})
+
+describe('defaultCondition', () => {
+  it('starts numeric fields at their suspicious end', () => {
+    expect(defaultCondition('account_age_days')).toEqual({ field: 'account_age_days', operator: '<', value: 7 })
+    expect(defaultCondition('followers_count')).toEqual({ field: 'followers_count', operator: '<', value: 5 })
+    expect(defaultCondition('statuses_count')).toEqual({ field: 'statuses_count', operator: '<', value: 5 })
+    expect(defaultCondition('links_count')).toEqual({ field: 'links_count', operator: '>', value: 0 })
+    expect(defaultCondition('following_count')).toEqual({ field: 'following_count', operator: '>', value: 0 })
   })
 })
 

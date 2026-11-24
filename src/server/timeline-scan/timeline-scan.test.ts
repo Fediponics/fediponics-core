@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RuleCondition } from '../../shared/timeline-scan-rules.js'
 
 process.env.DB_PATH = ':memory:'
@@ -111,6 +111,38 @@ describe('timeline scan store', () => {
     expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ token_id: null, username: 'mod' })
     const second = m.signIn('mod', { token: 'again' })
     expect(m.store.getConnection('inst1')).toMatchObject({ tokenId: second, accessToken: 'again' })
+  })
+
+  // The health views judge the account without decrypting; they must agree with what the worker runs as.
+  it('judges the account as getConnection would, without decrypting', () => {
+    const agree = () => {
+      const details = m.store.timelineScanAccountDetails(['inst1']).get('inst1')!
+      const conn = m.store.getConnection('inst1')
+      expect(details.state === 'ok').toBe(conn !== null)
+      if (conn) expect(details.username).toBe(conn.username)
+      return details.state
+    }
+    expect(agree()).toBe('no_account')
+    const first = m.signIn('mod')
+    m.store.setTimelineScanAccount('inst1', first)
+    expect(agree()).toBe('ok')
+    const newer = m.signIn('mod', { token: 'newer' })
+    // The chosen token, not the newest sign-in.
+    expect(m.store.getConnection('inst1')?.tokenId).toBe(first)
+    m.tokens.signOutToken(first)
+    expect(agree()).toBe('token_gone')
+
+    // Ephemeral mode picks up the account's newest sign-in.
+    m.store.setTimelineScanEphemeral('inst1', true)
+    expect(agree()).toBe('ok')
+    expect(m.store.getConnection('inst1')?.tokenId).toBe(newer)
+    m.signOut(newer)
+    expect(agree()).toBe('not_signed_in')
+    m.tokens.signOutToken(newer)
+    expect(agree()).toBe('not_signed_in')
+    const again = m.signIn('mod', { token: 'again' })
+    expect(agree()).toBe('ok')
+    expect(m.store.getConnection('inst1')?.tokenId).toBe(again)
   })
 
   it('in store mode doesn\'t pick up another sign-in once the chosen token is gone', () => {
@@ -509,6 +541,86 @@ describe('TimelineScanSupervisor', () => {
     await sup.stop()
   })
 
+  describe('when the stream fails', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }) })
+    afterEach(() => { vi.useRealTimers() })
+
+    const config = () => m.store.getTimelineScanConfig('inst1')
+    // A stream that stays open until aborted, then fails as fetch does.
+    const openUntilAborted = (signal: AbortSignal): AsyncIterable<Uint8Array> => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise<IteratorResult<Uint8Array>>((_, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        }),
+      }),
+    })
+
+    it('marks a rejected token as an error, and waits ten minutes before trying it again', async () => {
+      const { StreamHttpError } = await import('./stream.js')
+      choose()
+      m.store.setTimelineScanEnabled('inst1', true, 'u1')
+      const openStream = vi.fn(async (): Promise<AsyncIterable<Uint8Array>> => { throw new StreamHttpError(401) })
+      const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+      sup.sync()
+      await vi.waitFor(() => expect(config().stream_status).toBe('error'))
+      expect(config().stream_error).toMatch(/rejected @r's token/)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(openStream).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(openStream).toHaveBeenCalledTimes(2)
+      await sup.stop()
+    })
+
+    it('reconnects after a network failure or the server closing, saying why', async () => {
+      choose()
+      m.store.setTimelineScanEnabled('inst1', true, 'u1')
+      const openStream = vi.fn()
+        .mockRejectedValueOnce(new Error('ECONNRESET'))
+        .mockResolvedValueOnce((async function* () { yield new TextEncoder().encode(':thump\n\n') })())
+        .mockImplementation(async (_b: string, _t: string, _s: string, signal: AbortSignal) => openUntilAborted(signal))
+      const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+      sup.sync()
+      await vi.waitFor(() => expect(config()).toMatchObject({ stream_status: 'reconnecting', stream_error: 'ECONNRESET' }))
+      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.waitFor(() => expect(config().stream_error).toBe('The streaming server closed the connection'))
+      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.waitFor(() => expect(config().stream_status).toBe('connected'))
+      expect(openStream).toHaveBeenCalledTimes(3)
+      await sup.stop()
+    })
+
+    it('drops a connection that sends nothing for a minute', async () => {
+      choose()
+      m.store.setTimelineScanEnabled('inst1', true, 'u1')
+      const openStream = vi.fn(async (_b: string, _t: string, _s: string, signal: AbortSignal) => openUntilAborted(signal))
+      const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+      sup.sync()
+      await vi.waitFor(() => expect(config().stream_status).toBe('connected'))
+      // The watchdog checks every quarter of the timeout, so it gives up at 75s, then waits 5s to reconnect.
+      await vi.advanceTimersByTimeAsync(m.supervisor.IDLE_TIMEOUT_MS + 16_000)
+      expect(config()).toMatchObject({ stream_status: 'reconnecting', stream_error: 'No data from the streaming server for a minute' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(openStream).toHaveBeenCalledTimes(2)
+      await sup.stop()
+    })
+  })
+
+  it('counts a post it can\'t parse as seen, and carries on', async () => {
+    choose()
+    m.store.createRule('inst1', { name: 'r', enabled: true, mode: 'review', groups: spamRule, report_comment: 'c', forward: false }, 'u1')
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    const body = sse(['update', '{not json'], ['update', spamStatus('2')])
+    const openStream = vi.fn(async (_b: string, _t: string, _s: string, signal: AbortSignal) => (async function* () {
+      yield new TextEncoder().encode(body)
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+    })())
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+    sup.sync()
+    await vi.waitFor(() => expect(m.store.listPosts('inst1')).toHaveLength(1))
+    await sup.stop()
+    expect(m.store.getTimelineScanConfig('inst1').posts_seen).toBe(2)
+  })
+
   it('doesn\'t start with a token that can\'t be read', async () => {
     choose()
     m.store.setTimelineScanEnabled('inst1', true, 'u1')
@@ -648,7 +760,7 @@ describe('timeline scan daily totals', () => {
     m.db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run('inst2', 'https://b.example', 'c', 's')
     m.store.setTimelineScanAccount('inst1', m.signIn('r'))
     m.store.setTimelineScanEnabled('inst2', true, 'u1')
-    expect(Object.fromEntries(m.store.timelineScanAccountStates(['inst1', 'inst2', 'nope'])))
+    expect(Object.fromEntries([...m.store.timelineScanAccountDetails(['inst1', 'inst2', 'nope'])].map(([id, d]) => [id, d.state])))
       .toEqual({ inst1: 'ok', inst2: 'no_account', nope: 'no_account' })
   })
 
@@ -677,6 +789,40 @@ describe('timeline scan daily totals', () => {
     await m.processor.processStatus(conn, rules, spamStatus('1', 'a1'), opts)
     await m.processor.processStatus(conn, rules, spamStatus('2', 'a2'), opts)
     expect(today()).toMatchObject({ posts_matched: 2, reports_auto: 1, report_limit_hits: 1 })
+  })
+
+  it('has the supervisor rate posts only once connected, writing the rate only when it changes', async () => {
+    m.store.setTimelineScanAccount('inst1', m.signIn('r'))
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    let connect!: () => void
+    const connected = new Promise<void>((resolve) => { connect = resolve })
+    const openStream = vi.fn(async (_b: string, _t: string, _s: string, signal: AbortSignal) => {
+      await connected
+      return (async function* () {
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+        yield new Uint8Array()
+      })()
+    })
+    const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+    sup.sync()
+    await vi.waitFor(() => expect(openStream).toHaveBeenCalled())
+    // Still connecting: no rate yet, rather than one diluted by the wait.
+    sup.sync()
+    expect(m.store.getTimelineScanConfig('inst1').stream_posts_per_minute).toBeNull()
+
+    connect()
+    await vi.waitFor(() => expect(m.store.getTimelineScanConfig('inst1').stream_status).toBe('connected'))
+    const start = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start + 30_000)
+    sup.sync()
+    expect(m.store.getTimelineScanConfig('inst1').stream_posts_per_minute).toBe(0)
+    // Unchanged at the next sync, so it isn't written again.
+    m.store.setStreamRate('inst1', 99)
+    clock.mockReturnValue(start + 60_000)
+    sup.sync()
+    expect(m.store.getTimelineScanConfig('inst1').stream_posts_per_minute).toBe(99)
+    clock.mockRestore()
+    await sup.stop()
   })
 
   it('has the supervisor count posts seen and check in for its streams', async () => {

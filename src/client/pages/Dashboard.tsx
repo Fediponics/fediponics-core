@@ -41,6 +41,7 @@ const INSTANCE_TABS: DashboardTabDef[] = [
   { id: 'email_domain_blocks', label: 'Email Blocks', icon: '✉️' },
   { id: 'ip_blocks', label: 'IP Blocks', icon: '🛡️' },
   { id: 'reports', label: 'Reports', icon: '🚩' },
+  // Shown only under an open Reports tab, on purpose, like the other child tabs.
   { id: 'appeals', label: 'Appeals', icon: '⚖️', parentId: 'reports', href: (auth) => `${auth.instance_url}/admin/disputes/appeals` },
 ]
 
