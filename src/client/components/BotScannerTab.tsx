@@ -592,7 +592,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
         {/* Trigger mode — gear icon in header reveals token storage radios.
             When ephemeral is on, swaps interval/webhook toggles for API docs. */}
         <TriggerModeSection
-          instanceUrl={instanceUrl}
           intervalEnabled={form.intervalEnabled} setIntervalEnabled={form.setIntervalEnabled}
           intervalMin={form.intervalMin} setIntervalMin={form.setIntervalMin}
           intervalOptions={intervalOptions}

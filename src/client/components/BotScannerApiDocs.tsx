@@ -1,19 +1,26 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 
-// Full-page reference docs for the /bot-scanner/run endpoint. Reachable via:
-//   - "API access" link in the bot scanner settings card header
-//   - "See API access docs" link in TokenStorageSection's Ephemeral panel
-// Standalone page (no tab nav) — back link returns to /{hostname}/bot_scanner.
-export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: string }) {
+export const BOT_SCANNER_API_DOCS_PATH = '/bot-scanner-api'
+
+const PLACEHOLDER_INSTANCE = 'https://your.instance'
+
+// Where the docs page's back link goes: the signed-in user's bot scanner, else home.
+export function docsBackLink(instanceUrl?: string): { to: string; label: string } {
+  let hostname = ''
+  try { if (instanceUrl) hostname = new URL(instanceUrl).hostname } catch { /* unparseable: go home */ }
+  return hostname ? { to: `/${hostname}/bot_scanner`, label: 'Back to bot scanner' } : { to: '/', label: 'Back' }
+}
+
+// Reference docs for the /bot-scanner/run endpoint, shown on the public
+// BOT_SCANNER_API_DOCS_PATH page. Examples use the signed-in instance when there is one.
+export default function BotScannerApiDocs({ instanceUrl }: { instanceUrl?: string }) {
   const [copied, setCopied] = useState(false)
   const appOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://your-app.example.com'
-  const hostname = (() => { try { return new URL(instanceUrl).hostname } catch { return '' } })()
-  const backTo = hostname ? `/${hostname}/bot_scanner` : '/bot_scanner'
+  const exampleInstance = instanceUrl || PLACEHOLDER_INSTANCE
 
   const curlExample = `curl -X POST ${appOrigin}/bot-scanner/run \\
   -H "Authorization: Bearer YOUR_MASTODON_TOKEN" \\
-  -H "X-Mastodon-Instance: ${instanceUrl}" \\
+  -H "X-Mastodon-Instance: ${exampleInstance}" \\
   -H "Content-Type: application/json" \\
   -d '{"dry_run": false}'`
 
@@ -25,17 +32,7 @@ export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: s
 
   return (
     <div className="space-y-5">
-      <Link
-        to={backTo}
-        className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700"
-      >
-        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-        </svg>
-        Back to bot scanner
-      </Link>
-
-      <div>
+      <div className="bg-white border border-gray-200 rounded-xl p-5">
         <h1 className="text-2xl font-semibold text-gray-900">Bot scanner API access</h1>
         <p className="text-sm text-gray-600 mt-1">
           Trigger a scan from outside the app — cron job, CI, your own bot — by passing a Mastodon admin token per
@@ -52,14 +49,18 @@ export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: s
         </div>
         <p className="text-sm text-gray-600 pl-9">
           In your Mastodon instance, go to{' '}
-          <a
-            href={`${instanceUrl}/settings/applications/new`}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="text-indigo-600 hover:underline font-mono"
-          >
-            {instanceUrl}/settings/applications/new
-          </a>{' '}
+          {instanceUrl ? (
+            <a
+              href={`${instanceUrl}/settings/applications/new`}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="text-indigo-600 hover:underline font-mono"
+            >
+              {instanceUrl}/settings/applications/new
+            </a>
+          ) : (
+            <code className="font-mono bg-gray-50 px-1 rounded">{PLACEHOLDER_INSTANCE}/settings/applications/new</code>
+          )}{' '}
           and create an application with these scopes:
         </p>
         <ul className="text-sm text-gray-600 list-disc list-inside space-y-1 pl-9">
@@ -77,7 +78,7 @@ export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: s
         </div>
         <div className="pl-9 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-sm text-gray-600">Replace <code className="font-mono bg-gray-50 px-1 rounded">YOUR_MASTODON_TOKEN</code> with the token from step 1.</p>
+            <p className="text-sm text-gray-600">Replace <code className="font-mono bg-gray-50 px-1 rounded">YOUR_MASTODON_TOKEN</code> with the token from step 1{!instanceUrl && <> and <code className="font-mono bg-gray-50 px-1 rounded">{PLACEHOLDER_INSTANCE}</code> with your instance's address</>}.</p>
             <button
               onClick={copyCurl}
               className="px-3 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 shrink-0"
@@ -114,6 +115,7 @@ export default function BotScannerApiAccessTab({ instanceUrl }: { instanceUrl: s
         <ul className="text-sm text-gray-600 list-disc list-inside space-y-1 pl-1">
           <li><code className="font-mono bg-gray-50 px-1 rounded">400</code> — missing or malformed headers</li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">401</code> — token rejected by Mastodon</li>
+          <li><code className="font-mono bg-gray-50 px-1 rounded">402</code> — API access isn't enabled for this instance, for example because it has no active subscription</li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">403</code> — token holder is not an admin or moderator, OR the token's OAuth grant lacks <code className="font-mono bg-gray-50 px-1 rounded">admin:read</code></li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">404</code> — instance is not registered in this app (sign in via the UI first)</li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">409</code> — a scan is already in progress for this instance</li>

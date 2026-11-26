@@ -8,7 +8,6 @@ import FederationTab from './FederationTab.tsx'
 import EmailDomainBlocksTab from './EmailDomainBlocksTab.tsx'
 import IpBlocksTab from './IpBlocksTab.tsx'
 import BotScannerTab from './BotScannerTab.tsx'
-import BotScannerApiAccessTab from './BotScannerApiAccessTab.tsx'
 import OnboardingTab from './OnboardingTab.tsx'
 import OnboardingActivityTab from './OnboardingActivityTab.tsx'
 import TimelineScanTab from './timeline-scan/TimelineScanTab.tsx'
@@ -51,7 +50,6 @@ interface DashboardContentProps {
   instanceColor: string | null
   instanceHost: string | undefined
   segments: string[]
-  botScannerApiAccess: boolean
   scannerActionsNotifications: boolean
   accountDetailId: string | null
   reportDetailId: string | null
@@ -64,7 +62,7 @@ interface DashboardContentProps {
 
 export default function DashboardContent({
   auth, activeTab, isCurrentAuthedHost, showInstanceChrome, instanceColor, instanceHost,
-  segments, botScannerApiAccess, scannerActionsNotifications, accountDetailId, reportDetailId,
+  segments, scannerActionsNotifications, accountDetailId, reportDetailId,
   detailSegment, thirdSegment, onSetActiveTab, onLogout, onRefresh,
 }: DashboardContentProps) {
   return (
@@ -99,9 +97,7 @@ export default function DashboardContent({
           </GatedTab>
         )}
         {isCurrentAuthedHost && activeTab === 'bot_scanner' && (
-          botScannerApiAccess
-            ? <BotScannerApiAccessTab instanceUrl={auth.instance_url ?? ''} />
-            : <BotScannerTab instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} currentUsername={auth.username ?? null} entitlements={auth.entitlements} />
+          <BotScannerTab instanceUrl={auth.instance_url ?? ''} appRole={auth.app_role ?? 'user'} currentUsername={auth.username ?? null} entitlements={auth.entitlements} />
         )}
         {isCurrentAuthedHost && activeTab === 'onboarding' && (
           <GatedTab locked={auth.entitlements?.onboarding === false} feature="onboarding">

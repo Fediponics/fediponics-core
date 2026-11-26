@@ -29,7 +29,7 @@ const content = (a: AuthStatus, activeTab = 'pricing') => (
   <MemoryRouter>
     <DashboardContent
       auth={a} activeTab={activeTab} isCurrentAuthedHost showInstanceChrome={false} instanceColor={null}
-      instanceHost={new URL(a.instance_url!).hostname} segments={[]} botScannerApiAccess={false}
+      instanceHost={new URL(a.instance_url!).hostname} segments={[]}
       scannerActionsNotifications={false} accountDetailId={null} reportDetailId={null}
       detailSegment={undefined} thirdSegment={undefined} onSetActiveTab={vi.fn()} onLogout={vi.fn()} onRefresh={vi.fn()}
     />

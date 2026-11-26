@@ -73,7 +73,6 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const detailSegment = isAppRoute ? segments[1] : segments[2]
   const thirdSegment = isAppRoute ? segments[2] : segments[3]
   const activeTab: string = (allTabs.find(t => t.id === tabSegment)?.id) ?? 'overview'
-  const botScannerApiAccess = activeTab === 'bot_scanner' && detailSegment === 'api-access'
   const scannerActionsNotifications = activeTab === 'scanner_actions' && detailSegment === 'notifications'
   const accountDetailId = activeTab === 'accounts' && detailSegment ? detailSegment : null
   const reportDetailId = activeTab === 'reports' && detailSegment ? detailSegment : null
@@ -204,7 +203,6 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
           instanceColor={instanceColor}
           instanceHost={instanceHost}
           segments={segments}
-          botScannerApiAccess={botScannerApiAccess}
           scannerActionsNotifications={scannerActionsNotifications}
           accountDetailId={accountDetailId}
           reportDetailId={reportDetailId}

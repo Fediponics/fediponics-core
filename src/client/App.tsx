@@ -2,6 +2,8 @@ import { type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Login from 'saas_else_core/pages/Login'
 import ScannerPublicProfile from './pages/ScannerPublicProfile.tsx'
+import BotScannerApiDocsPage from 'saas_else_core/pages/BotScannerApiDocs'
+import { BOT_SCANNER_API_DOCS_PATH } from './components/BotScannerApiDocs.tsx'
 import ScrollToTop from './components/ScrollToTop.tsx'
 import UpdateAvailableBanner from './components/UpdateAvailableBanner.tsx'
 import UpdateOnNavigate from './components/UpdateOnNavigate.tsx'
@@ -64,6 +66,9 @@ export default function App({ onAuthChange, extraRoutes, children, loggedOutHome
         />
         {extraRoutes}
         <Route path="/scanner/:hostname" element={<ScannerPublicProfile aboutPath={aboutPath} />} />
+        <Route path={BOT_SCANNER_API_DOCS_PATH} element={<BotScannerApiDocsPage auth={auth} />} />
+        {/* The docs' old in-dashboard URL, kept for bookmarks and shared links. */}
+        <Route path="/:host/bot_scanner/api-access" element={<Navigate to={BOT_SCANNER_API_DOCS_PATH} replace />} />
         <Route
           path="/*"
           element={
