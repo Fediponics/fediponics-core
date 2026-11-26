@@ -16,17 +16,18 @@ vi.mock('./scanner-mastodon.js', () => ({
   isOutsideScopesError: vi.fn().mockReturnValue(false),
   isDuplicateEmailError: vi.fn().mockReturnValue(false),
   isRecordNotFoundError: vi.fn().mockReturnValue(false),
+  isNotPermittedError: vi.fn().mockReturnValue(false),
   isServerError: vi.fn().mockReturnValue(false),
 }))
 
 import {
   reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview,
-  decideAction, buildActionMessage, buildPreviewEntry,
+  decideAction, skipForAssignedRole, buildActionMessage, buildPreviewEntry,
   applyAccountAction, resolveActionedInviterIds, combineScore, actionedWithoutHook,
 } from './scanner-run-helpers.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError } from './scanner-mastodon.js'
+import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError } from './scanner-mastodon.js'
 
 describe('mapWithConcurrency', () => {
   it('returns results in input order', async () => {
@@ -196,6 +197,34 @@ describe('decideAction', () => {
   })
 })
 
+describe('skipForAssignedRole', () => {
+  it('skips the action and explains why for an account with an assigned role', () => {
+    const reasons: string[] = []
+    expect(skipForAssignedRole('suspended', { role: { id: '3', name: 'Moderator' } }, reasons)).toBe('none')
+    expect(reasons).toEqual(['Action skipped — account holds the "Moderator" role on this instance'])
+  })
+
+  it('falls back to a generic label for an unnamed role', () => {
+    const reasons: string[] = []
+    expect(skipForAssignedRole('silenced', { role: { id: '7', name: '' } }, reasons)).toBe('none')
+    expect(reasons).toEqual(['Action skipped — account holds an assigned role on this instance'])
+  })
+
+  it('keeps the action for the built-in everyone role, a null role, or no role field', () => {
+    const reasons: string[] = []
+    expect(skipForAssignedRole('suspended', { role: { id: '-99', name: '' } }, reasons)).toBe('suspended')
+    expect(skipForAssignedRole('frozen', { role: null }, reasons)).toBe('frozen')
+    expect(skipForAssignedRole('silenced', {}, reasons)).toBe('silenced')
+    expect(reasons).toEqual([])
+  })
+
+  it('adds no reason when no action was going to fire', () => {
+    const reasons: string[] = []
+    expect(skipForAssignedRole('none', { role: { id: '3', name: 'Moderator' } }, reasons)).toBe('none')
+    expect(reasons).toEqual([])
+  })
+})
+
 describe('buildActionMessage', () => {
   it('returns the default silence message when no override is set', () => {
     const msg = buildActionMessage('silenced', cfg(), { username: 'alice' })
@@ -354,6 +383,16 @@ describe('scoreAccountForPreview', () => {
     expect(result.previewEntry.account_id).toBe('123')
   })
 
+  it('predicts no action for an account holding an assigned role', async () => {
+    vi.mocked(scoreAccount).mockResolvedValueOnce(makeScoreResult({ score: 95, reasons: ['bad'] }))
+    const account = makeAccount({ role: { id: '3', name: 'Moderator' } })
+
+    const result = await scoreAccountForPreview({ ...baseParams, account })
+
+    expect(result.previewEntry.predicted_action).toBe('none')
+    expect(result.previewEntry.reasons).toEqual(['bad', 'Action skipped — account holds the "Moderator" role on this instance'])
+  })
+
   it('adds the cross-instance contribution score and appends its reasons', async () => {
     vi.mocked(scoreAccount).mockResolvedValueOnce(makeScoreResult({ score: 40, reasons: ['local reason'] }))
     const account = makeAccount()
@@ -508,6 +547,14 @@ describe('applyAccountAction', () => {
   it('returns didAction:false without recording when the account no longer exists', async () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Record not found'))
     vi.mocked(isRecordNotFoundError).mockReturnValueOnce(true)
+    const result = await call()
+    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(recordScannerAction).not.toHaveBeenCalled()
+  })
+
+  it('returns didAction:false without recording when the instance refuses the action', async () => {
+    vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('This action is not allowed'))
+    vi.mocked(isNotPermittedError).mockReturnValueOnce(true)
     const result = await call()
     expect(result).toEqual({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()

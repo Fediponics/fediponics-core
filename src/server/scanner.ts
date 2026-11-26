@@ -11,7 +11,7 @@ import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinu
 import type { ScannerConfig } from './db/scanner-config.js'
 import type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
-import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
+import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, skipForAssignedRole, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { accountsListingPath, isNarrowed, signupWindow, type DryRunFilter, type DryRunScope } from './scanner-dry-run.js'
 import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
@@ -356,7 +356,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       const { score, raw_score } = combineScore(baseRawScore, contrib)
       if (contrib) { reasons.push(...contrib.reasons); signals.push(...contrib.signals) }
 
-      let action: Action = decideAction(score, config, account)
+      let action: Action = skipForAssignedRole(decideAction(score, config, account), account, reasons)
 
       const prevAction = prevActionsByAccountId.get(account.id)
       if (prevAction) {
@@ -775,7 +775,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       // Real run: decide against the account's actual current state (not the
       // forced suspended:false scoreAccountForPreview uses for its prediction)
       // so an already-actioned account isn't re-actioned.
-      let action = decideAction(r.score, config, account)
+      let action = skipForAssignedRole(decideAction(r.score, config, account), account, r.reasons)
       if (reinstated) {
         if (action !== 'none') {
           r.reasons.push(REINSTATED_REASON)

@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError } from './scanner-mastodon.js'
+import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError } from './scanner-mastodon.js'
 import { scoreAccount, type ScoringOptions } from './scanner-scoring.js'
 import type { DryRunEntry, DomainDnsResult, IpReputationResult, IpqsEmailResult } from './scanner-types.js'
 import type { ScannerConfig } from './db/scanner-config.js'
@@ -66,6 +66,21 @@ export function decideAction(
   if (config.suspend_enabled && !account.suspended && score >= config.suspend_threshold) return 'suspended'
   if (config.freeze_enabled && !account.disabled && score >= config.freeze_threshold) return 'frozen'
   if (config.silence_enabled && !account.silenced && !account.disabled && score >= config.silence_threshold) return 'silenced'
+  return 'none'
+}
+
+const EVERYONE_ROLE_ID = '-99'
+
+// Roles are assigned by hand (and Mastodon refuses actions on ones that
+// outrank the token's), so never auto-action an account holding one.
+export function skipForAssignedRole(
+  action: Action,
+  account: { role?: { id: string; name: string } | null },
+  reasons: string[],
+): Action {
+  const role = account.role
+  if (action === 'none' || !role || role.id === EVERYONE_ROLE_ID) return action
+  reasons.push(`Action skipped — account holds ${role.name ? `the "${role.name}"` : 'an assigned'} role on this instance`)
   return 'none'
 }
 
@@ -205,7 +220,10 @@ export async function scoreAccountForPreview(params: {
   // Pass suspended:false so an already-suspended account still gets a
   // 'suspended' prediction in this preview-only path (it's an admin-tool
   // query, not a scan).
-  const action = decideAction(score, config, { suspended: false, silenced: account.silenced, disabled: account.disabled })
+  const action = skipForAssignedRole(
+    decideAction(score, config, { suspended: false, silenced: account.silenced, disabled: account.disabled }),
+    account, reasons,
+  )
 
   const accountStatus: AccountStatus = {
     suspended: account.suspended,
@@ -342,6 +360,12 @@ export async function applyAccountAction(
     // Not a bug on our end or anything a retry fixes.
     if (isRecordNotFoundError(err)) {
       console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — account no longer exists on the instance`)
+      return { didAction: false, scopeError: false }
+    }
+    // The target's role outranks the token owner's (a role assigned since
+    // our listing fetch). Not a bug on our end or anything a retry fixes.
+    if (isNotPermittedError(err)) {
+      console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — the instance refused it (account's role outranks the token's)`)
       return { didAction: false, scopeError: false }
     }
     // Mastodon commits the action before its follow-up jobs, so a 5xx can

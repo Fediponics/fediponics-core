@@ -19,6 +19,8 @@ export interface AdminAccount {
   locale?: string | null
   invite_request: string | null
   invited_by_account: { id: string; username: string; domain: string | null; acct: string } | null
+  // Users without an assigned role get Mastodon's built-in "everyone" role (id "-99").
+  role?: { id: string; name: string } | null
   account: {
     display_name: string
     note: string

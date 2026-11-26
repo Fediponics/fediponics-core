@@ -101,6 +101,12 @@ export function isRecordNotFoundError(err: unknown): boolean {
   return err instanceof MastodonHttpError && err.status === 404 && err.body.includes('Record not found')
 }
 
+// A 403 "This action is not allowed" is Mastodon's policy refusal — on an
+// account action, the target's role outranks the token owner's.
+export function isNotPermittedError(err: unknown): boolean {
+  return err instanceof MastodonHttpError && err.status === 403 && err.body.includes('This action is not allowed')
+}
+
 // A 5xx on a mutation is ambiguous: Mastodon may have committed the change
 // and then failed on a later step (e.g. enqueueing the notification).
 export function isServerError(err: unknown): boolean {
