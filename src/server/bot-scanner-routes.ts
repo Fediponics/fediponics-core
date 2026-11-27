@@ -11,7 +11,7 @@ import { recordRateLimitFromResponse } from './scanner-mastodon.js'
 import { assertPublicHostname, instanceFetch, isPrivateHost, SsrfBlockedError } from './ssrf.js'
 import { getScannerEntitlements } from './entitlements-hooks.js'
 import { parseRolePermissions, hasStaffPermissions } from './mastodon-roles.js'
-import { canonicalHostname } from './instance-lock.js'
+import { normalizeHttpsInstanceUrl } from './instance-lock.js'
 
 // Per-instance rate limit: 1/minute, keyed by instance_id resolved AFTER
 // token verification — the global IP limiter absorbs unverified noise.
@@ -50,18 +50,6 @@ export const __testing = {
   reset(): void { lastCallByInstance.clear() },
   check: checkInstanceRateLimit,
   note: noteInstanceCall,
-}
-
-// Normalises X-Mastodon-Instance into the canonical `https://host` DB
-// key. Rejects http:// and malformed URLs, returning null for a 400.
-export function normalizeInstanceUrl(raw: string | undefined | null): string | null {
-  if (!raw || typeof raw !== 'string') return null
-  let url: URL
-  try { url = new URL(raw) } catch { return null }
-  if (url.protocol !== 'https:') return null
-  const host = canonicalHostname(url.hostname)
-  if (!host) return null
-  return `https://${host}${url.port ? `:${url.port}` : ''}`
 }
 
 export type VerifyResult =
@@ -126,7 +114,7 @@ router.post('/run', async (req: Request, res: Response) => {
     return
   }
 
-  const instanceUrl = normalizeInstanceUrl(req.header('X-Mastodon-Instance'))
+  const instanceUrl = normalizeHttpsInstanceUrl(req.header('X-Mastodon-Instance'))
   if (!instanceUrl) {
     res.status(400).json({ error: 'Missing or invalid X-Mastodon-Instance header (expected: https URL)' })
     return

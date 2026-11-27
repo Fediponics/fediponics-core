@@ -13,6 +13,11 @@ export function parseLinkNext(link: string | null): string | null {
   return null
 }
 
+// Whether a URL (such as a Link-header "next" value) belongs to this instance.
+export function isOnInstance(url: string, instanceUrl: string): boolean {
+  return url.startsWith(`${instanceUrl}/`)
+}
+
 type InstanceFetch = (url: string, init: { signal: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
 
 // Monthly active users from an instance's /api/v2/instance. Throws when the

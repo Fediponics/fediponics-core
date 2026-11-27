@@ -4,7 +4,7 @@ import { assertAllowedMastodonMutation } from './mastodon-guards.js'
 import { instanceFetch } from './ssrf.js'
 import type { AdminAccount } from './scanner-types.js'
 import { safeHref } from '../shared/safe-href.js'
-import { parseLinkNext } from './mastodon-instance.js'
+import { parseLinkNext, isOnInstance } from './mastodon-instance.js'
 
 interface RateLimitInfo { limit: number; remaining: number; reset: string }
 const SCANNER_RATE_LIMITS_MAX = 1000
@@ -148,7 +148,7 @@ export async function mastodonFetch(
 ): Promise<{ data: unknown; next: string | null }> {
   const url = path.startsWith('http') ? path : `${instanceUrl}${path}`
   // Reject any URL (including Link-header "next" values) that doesn't belong to this instance
-  if (!url.startsWith(`${instanceUrl}/`)) throw new Error(`Refusing off-instance URL: ${url}`)
+  if (!isOnInstance(url, instanceUrl)) throw new Error(`Refusing off-instance URL: ${url}`)
   let res: Awaited<ReturnType<typeof instanceFetch>>
   try {
     res = await instanceFetch(url, {

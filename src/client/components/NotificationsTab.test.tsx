@@ -312,10 +312,9 @@ describe('NotificationsTab — toggle, edit, delete, test', () => {
     expect(await screen.findByRole('button', { name: '✓ Sent' })).toBeInTheDocument()
   })
 
-  it('opens the edit form pre-filled from the secret-bearing endpoint and saves', async () => {
+  it('opens the edit form without the saved URL and saves only what changed', async () => {
     const fetchMock = defaultFetch({
       'GET /api/notifications/channels': () => jsonResponse({ channels: [channel()] }),
-      'GET /api/notifications/channels/1': () => jsonResponse({ channel: { ...channel(), webhook_url: 'https://hooks.slack.com/services/full', config: null } }),
       'PATCH /api/notifications/channels/1': () => jsonResponse({}),
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -323,7 +322,8 @@ describe('NotificationsTab — toggle, edit, delete, test', () => {
     await screen.findByText('Mod log')
 
     await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    expect(await screen.findByDisplayValue('https://hooks.slack.com/services/full')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('https://hooks.slack.com/...xyz')).toHaveValue('')
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/notifications/channels/1')).toBe(false)
 
     const labelInput = screen.getByDisplayValue('Mod log')
     await userEvent.clear(labelInput)

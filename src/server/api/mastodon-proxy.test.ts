@@ -149,11 +149,11 @@ describe('rateLimitStore FIFO eviction at capacity', () => {
 })
 
 describe('safeId — path traversal guard', () => {
-  it('rejects an id containing a path separator with a 502 (generic error path)', async () => {
+  it('rejects an id containing a path separator with a 400', async () => {
     const res = await request(app)
       .get('/api/admin/accounts/123%2F..%2Fetc')
       .set('Cookie', cookie)
-    expect(res.status).toBe(502)
+    expect(res.status).toBe(400)
     expect(res.body.error).toBe('Invalid ID')
   })
 

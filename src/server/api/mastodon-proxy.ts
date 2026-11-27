@@ -8,6 +8,7 @@ import { assertAllowedMastodonMutation, ForbiddenMastodonActionError } from '../
 import { tokenHasScope } from '../../shared/scope.js'
 import { instanceFetch } from '../ssrf.js'
 import { MASTODON_TIMEOUT_MS, parseLinkNext } from '../mastodon-instance.js'
+import { safeMastodonId, InvalidIdError } from '../route-params.js'
 
 interface MastodonAccountResult { username?: string }
 
@@ -183,17 +184,6 @@ async function mastodonPut(session: ActiveSession, path: string, body: unknown) 
   return res.json()
 }
 
-// IDs are interpolated into the upstream path, so allow only the characters
-// real ones use: Mastodon's are numeric, and forks (Akkoma/Pleroma flake
-// ids) are alphanumeric. A denylist of separators missed dot segments —
-// "/api/v1/statuses/.." is normalised to "/api/v1/" by URL parsing, sending
-// the request (with the admin token) somewhere the route never intended.
-function safeId(id: string | string[]): string {
-  const s = Array.isArray(id) ? id[0] : id
-  if (typeof s !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(s)) throw new Error('Invalid ID')
-  return s
-}
-
 // A paginated list's query: limit (default 20, capped at 200), max_id, and
 // any of `passthrough` the client set.
 function pageQuery(req: Request, passthrough: string[] = []): Record<string, string> {
@@ -239,8 +229,14 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
         res.status(err.status).json({ error: err.message })
         return
       }
-      const msg = err instanceof Error ? err.message : 'Unknown error'
-      res.status(502).json({ error: msg })
+      if (err instanceof InvalidIdError) {
+        res.status(400).json({ error: err.message })
+        return
+      }
+      // The raw message can carry internal detail, such as a resolved IP from an SSRF refusal.
+      console.error(`[mastodon-proxy] ${req.method} ${req.path} failed:`, err)
+      const timedOut = err instanceof Error && err.name === 'TimeoutError'
+      res.status(502).json({ error: timedOut ? 'Your Mastodon server took too long to respond' : 'Could not reach your Mastodon server' })
     }
   }
 }
@@ -263,7 +259,7 @@ router.get(
 
 router.get(
   '/admin/accounts/:id',
-  handle((req) => mastodonGet(req.session!, `/api/v1/admin/accounts/${safeId(req.params.id)}`))
+  handle((req) => mastodonGet(req.session!, `/api/v1/admin/accounts/${safeMastodonId(req.params.id)}`))
 )
 
 // Username for the action log and notifications, from Mastodon rather than
@@ -306,7 +302,7 @@ router.post(
   '/admin/accounts/:id/action',
   handle(async (req) => {
     const session = req.session!
-    const accountId = safeId(req.params.id)
+    const accountId = safeMastodonId(req.params.id)
     const { type, ...rest } = req.body
     // Older clients still send `username`; never trusted or forwarded.
     delete rest.username
@@ -335,7 +331,7 @@ router.post(
   '/admin/accounts/:id/approve',
   handle(async (req) => {
     const session = req.session!
-    const accountId = safeId(req.params.id)
+    const accountId = safeMastodonId(req.params.id)
     const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/approve`, {})
     await recordScannerAction({
@@ -356,7 +352,7 @@ router.post(
   '/admin/accounts/:id/reject',
   handle(async (req) => {
     const session = req.session!
-    const accountId = safeId(req.params.id)
+    const accountId = safeMastodonId(req.params.id)
     const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/reject`, {})
     await recordScannerAction({
@@ -389,7 +385,7 @@ router.post(
   '/admin/accounts/:id/unsuspend',
   handle(async (req) => {
     const session = req.session!
-    const accountId = safeId(req.params.id)
+    const accountId = safeMastodonId(req.params.id)
     const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsuspend`, {})
     await recordScannerAction({
@@ -411,7 +407,7 @@ router.post(
   '/admin/accounts/:id/unsilence',
   handle(async (req) => {
     const session = req.session!
-    const accountId = safeId(req.params.id)
+    const accountId = safeMastodonId(req.params.id)
     const username = await lookupUsername(session, accountId)
     const result = await mastodonPost(session, `/api/v1/admin/accounts/${accountId}/unsilence`, {})
     await recordScannerAction({
@@ -437,33 +433,33 @@ router.get(
 
 router.get(
   '/admin/reports/:id',
-  handle((req) => mastodonGet(req.session!, `/api/v1/admin/reports/${safeId(req.params.id)}`))
+  handle((req) => mastodonGet(req.session!, `/api/v1/admin/reports/${safeMastodonId(req.params.id)}`))
 )
 
 router.post(
   '/admin/reports/:id/resolve',
-  handle((req) => mastodonPost(req.session!, `/api/v1/admin/reports/${safeId(req.params.id)}/resolve`, {}))
+  handle((req) => mastodonPost(req.session!, `/api/v1/admin/reports/${safeMastodonId(req.params.id)}/resolve`, {}))
 )
 
 router.post(
   '/admin/reports/:id/reopen',
-  handle((req) => mastodonPost(req.session!, `/api/v1/admin/reports/${safeId(req.params.id)}/reopen`, {}))
+  handle((req) => mastodonPost(req.session!, `/api/v1/admin/reports/${safeMastodonId(req.params.id)}/reopen`, {}))
 )
 
 router.put(
   '/admin/reports/:id',
-  handle((req) => mastodonPut(req.session!, `/api/v1/admin/reports/${safeId(req.params.id)}`, req.body))
+  handle((req) => mastodonPut(req.session!, `/api/v1/admin/reports/${safeMastodonId(req.params.id)}`, req.body))
 )
 
 // --- Statuses ---
 router.get(
   '/statuses/:id',
-  handle((req) => mastodonGet(req.session!, `/api/v1/statuses/${safeId(req.params.id)}`))
+  handle((req) => mastodonGet(req.session!, `/api/v1/statuses/${safeMastodonId(req.params.id)}`))
 )
 
 router.delete(
   '/statuses/:id',
-  handle((req) => mastodonDelete(req.session!, `/api/v1/statuses/${safeId(req.params.id)}`))
+  handle((req) => mastodonDelete(req.session!, `/api/v1/statuses/${safeMastodonId(req.params.id)}`))
 )
 
 // --- Domain Blocks ---
@@ -479,7 +475,7 @@ router.post(
 
 router.delete(
   '/admin/domain_blocks/:id',
-  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/domain_blocks/${safeId(req.params.id)}`))
+  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/domain_blocks/${safeMastodonId(req.params.id)}`))
 )
 
 // --- Domain Allows ---
@@ -495,7 +491,7 @@ router.post(
 
 router.delete(
   '/admin/domain_allows/:id',
-  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/domain_allows/${safeId(req.params.id)}`))
+  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/domain_allows/${safeMastodonId(req.params.id)}`))
 )
 
 // --- Instance Info ---
@@ -523,7 +519,7 @@ router.post(
 
 router.delete(
   '/admin/email_domain_blocks/:id',
-  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/email_domain_blocks/${safeId(req.params.id)}`))
+  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/email_domain_blocks/${safeMastodonId(req.params.id)}`))
 )
 
 // --- IP Blocks ---
@@ -539,7 +535,7 @@ router.post(
 
 router.delete(
   '/admin/ip_blocks/:id',
-  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/ip_blocks/${safeId(req.params.id)}`))
+  handle((req) => mastodonDelete(req.session!, `/api/v1/admin/ip_blocks/${safeMastodonId(req.params.id)}`))
 )
 
 // --- Rate limits ---

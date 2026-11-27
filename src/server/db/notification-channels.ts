@@ -34,7 +34,7 @@ export interface NotificationChannel {
 export interface NotificationChannelWithSecret extends NotificationChannel {
   webhook_url: string
   // Full Matrix config including the access token; null for other kinds. Only
-  // returned by toFull (dispatch, test, per-channel GET for the edit form).
+  // returned by toFull (dispatch, test); never sent to the client.
   config: MatrixConfig | null
 }
 
@@ -190,6 +190,14 @@ export async function getNotificationChannel(
     'SELECT * FROM notification_channels WHERE id = ? AND instance_id = ?', [id, instanceId]
   )
   return row ? toFull(row) : null
+}
+
+// For the edit form: no webhook URL or token leaves the server once saved.
+export async function getNotificationChannelSafe(id: number, instanceId: string): Promise<NotificationChannel | null> {
+  const row = await dbClient.get<RawRow>(
+    'SELECT * FROM notification_channels WHERE id = ? AND instance_id = ?', [id, instanceId]
+  )
+  return row ? toSafe(row) : null
 }
 
 // Identity only, no decryption: safe to read even when a channel's stored

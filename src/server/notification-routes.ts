@@ -9,6 +9,7 @@ import {
   updateNotificationChannel,
   deleteNotificationChannel,
   getNotificationChannel,
+  getNotificationChannelSafe,
   getNotificationChannelSummary,
   mergeMatrixChannelConfig,
   ChannelLimitError,
@@ -84,14 +85,13 @@ router.get('/channels', async (req: Request, res: Response) => {
   res.json({ channels: await listNotificationChannels(instanceId) })
 })
 
-// Per-channel fetch that returns the decrypted webhook_url to the authenticated
-// owner — used by the edit form. Kept separate from the list so GET /channels
-// doesn't hand every credential to every list render.
+// Same shape as the list: a saved webhook URL or Matrix token is write-only,
+// like the IPQS and AbuseIPDB keys.
 router.get('/channels/:id', async (req: Request, res: Response) => {
   const id = validId(req.params.id)
   if (!id) { res.status(400).json({ error: 'Invalid id' }); return }
   const instanceId = req.session!.instance.id
-  const channel = await getNotificationChannel(id, instanceId)
+  const channel = await getNotificationChannelSafe(id, instanceId)
   if (!channel) { res.status(404).json({ error: 'Channel not found' }); return }
   res.json({ channel })
 })
@@ -173,6 +173,10 @@ router.patch('/channels/:id', async (req: Request, res: Response) => {
   if ('webhook_url' in body) {
     if (!isHttpsUrl(body.webhook_url)) {
       res.status(400).json({ error: 'webhook_url must be a valid https:// URL' }); return
+    }
+    // Otherwise the stored bot token would be sent to the new homeserver.
+    if (before?.kind === 'matrix' && !('token' in body)) {
+      res.status(400).json({ error: 'Enter the access token again to change the homeserver' }); return
     }
     patch.webhook_url = body.webhook_url
   }
