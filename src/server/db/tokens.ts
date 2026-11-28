@@ -57,6 +57,15 @@ export function readCredential(stored: string): string | null {
   try { return decrypt(stored) } catch { return null }
 }
 
+// Mastodon hands back an existing token for the same app, user and scopes,
+// so a token from a refused sign-in may be one already stored here.
+export function isStoredToken(instanceId: string, accessToken: string): boolean {
+  for (const row of usableTokenRows(instanceId, null, 'access_token')) {
+    if (row.accessToken === accessToken) return true
+  }
+  return false
+}
+
 // Which token id a feature should use: the pinned one if it is still usable,
 // else the most recently created usable one for the instance.
 function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {

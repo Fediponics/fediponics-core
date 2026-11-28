@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
+import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken, isStoredToken, recordSignInStarted, recordSignInFailure } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
@@ -259,6 +259,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   
     sweepPendingOauth()
+    recordSignInStarted(instance.id)
     const state = createPendingOauthState(instance.id, READ_SCOPES, null, linkAppUserId)
 
     const authUrl =
@@ -418,6 +419,9 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   
   // GET /auth/callback?code=...&state=...
   router.get('/callback', async (req: Request, res: Response) => {
+    // Set as the flow gets that far, so an error it throws is recorded and cleaned up too.
+    let recordFailure: ((failCode: string) => void) | null = null
+    let revokeUnusedGrant: (() => void) | null = null
     try {
     const { code, state, error: oauthError } = req.query as { code?: string; state?: string; error?: string }
 
@@ -439,20 +443,30 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const failTo = (failCode: string) => isSafeReturnTo(pending.return_to)
       ? returnWithError(pending.return_to, failCode)
       : signInError(failCode)
+    // Recorded on the instance so the operator can see why sign-ins stop short.
+    // Not for an elevation: that's someone signed in already, asking for more.
+    const record = (failCode: string) => {
+      if (pending.return_to == null) recordSignInFailure(pending.instance_id, failCode)
+    }
+    recordFailure = record
+    const fail = (failCode: string, location = failTo(failCode)) => {
+      record(failCode)
+      res.redirect(location)
+    }
     // Mastodon sends error=access_denied, and no code, when the user taps Deny.
     if (!code) {
-      res.redirect(failTo(oauthError === 'access_denied' ? 'oauth_cancelled' : 'oauth_failed'))
+      fail(oauthError === 'access_denied' ? 'oauth_cancelled' : 'oauth_failed')
       return
     }
     const instanceRow = db.prepare('SELECT instance_url FROM instances WHERE id = ?').get(pending.instance_id) as { instance_url: string } | undefined
     const instance = instanceRow ? getInstanceByUrl(instanceRow.instance_url) : undefined
     if (!instance) {
-      res.redirect(failTo('oauth_failed'))
+      fail('oauth_failed')
       return
     }
     // Blocked after this flow started.
     if (rejectsNewInstance(instance.instance_url)) {
-      res.redirect(failTo('instance_blocked'))
+      fail('instance_blocked')
       return
     }
 
@@ -475,23 +489,35 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!tokenRes.ok) {
       const errBody = await tokenRes.text().catch(() => '(unreadable)')
       console.error('Token exchange failed', tokenRes.status, errBody, 'redirect_uri:', REDIRECT_URI)
-      res.redirect(failTo('oauth_failed'))
+      fail('oauth_failed')
       return
     }
-  
+
     const tokenData = (await tokenRes.json()) as {
       access_token: string
       token_type: string
       scope: string
     }
-  
+    // A refusal from here on leaves a grant at Mastodon nothing will use, so
+    // it's revoked (best-effort, never awaited), unless it's one stored here.
+    const revokeUnused = () => {
+      if (!isStoredToken(instance.id, tokenData.access_token)) void revokeMastodonToken(instance, tokenData.access_token)
+    }
+    // Someone linking or elevating is signed in already, and Mastodon hands the
+    // same token to a sign-in of theirs in another tab, which may not have stored it yet.
+    if (pending.return_to == null && pending.link_app_user_id == null) revokeUnusedGrant = revokeUnused
+    const refuse = (failCode: string, location = failTo(failCode)) => {
+      revokeUnused()
+      fail(failCode, location)
+    }
+
     // Verify credentials before writing anything to the DB
     const verifyRes = await instanceFetch(`${instance.instance_url}/api/v1/accounts/verify_credentials`, {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
       signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
     })
     if (!verifyRes.ok) {
-      res.redirect(failTo('oauth_failed'))
+      refuse('oauth_failed')
       return
     }
   
@@ -514,7 +540,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
         && username.length > 0
         && currentSession.token.instance_id === instance.id
         && sessionUsername.toLowerCase() !== username.toLowerCase()) {
-      res.redirect(`${FRONTEND_URL}/signin?error=elevation_account_mismatch`)
+      // Not revoked: see revokeUnusedGrant.
+      fail('elevation_account_mismatch', `${FRONTEND_URL}/signin?error=elevation_account_mismatch`)
       return
     }
   
@@ -527,7 +554,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       // roles, so their non-staff users still get not_staff.
       const software = await detectInstanceSoftware(instance.instance_url)
       if (software != null && software !== 'mastodon' && (account.role == null || NON_MASTODON_SOFTWARE.has(software))) {
-        res.redirect(`${FRONTEND_URL}/signin?error=unsupported_platform&software=${encodeURIComponent(software)}`)
+        refuse('unsupported_platform', `${FRONTEND_URL}/signin?error=unsupported_platform&software=${encodeURIComponent(software)}`)
         return
       }
       // Someone who was staff here before and isn't now loses the instance.
@@ -545,13 +572,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
           }
         }
       }
-      res.redirect(`${FRONTEND_URL}/signin?error=${hasAdminRead ? 'not_staff' : 'insufficient_permissions'}`)
+      const failCode = hasAdminRead ? 'not_staff' : 'insufficient_permissions'
+      refuse(failCode, `${FRONTEND_URL}/signin?error=${failCode}`)
       return
     }
-  
+
     const blocked = db.prepare('SELECT 1 FROM blocked_app_users WHERE username = ? AND instance_url = ?').get(username, instance.instance_url)
     if (blocked) {
-      res.redirect(`${FRONTEND_URL}/signin?error=blocked`)
+      refuse('blocked', `${FRONTEND_URL}/signin?error=blocked`)
       return
     }
   
@@ -570,7 +598,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const linking = pending.link_app_user_id != null
       && currentSession?.token.app_user_id === pending.link_app_user_id
     if (pending.link_app_user_id != null && !linking) {
-      res.redirect(`${FRONTEND_URL}/signin?error=link_session_changed`)
+      // Not revoked: see revokeUnusedGrant.
+      fail('link_session_changed', `${FRONTEND_URL}/signin?error=link_session_changed`)
       return
     }
     const earlyAppUserId = linking
@@ -585,14 +614,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!existingRole && !linking) {
       const mode = anyUsersExist() ? getHomeSignupMode() : 'open'
       if (mode === 'closed') {
-        res.redirect(`${FRONTEND_URL}/signin?error=signup_closed`)
+        refuse('signup_closed', `${FRONTEND_URL}/signin?error=signup_closed`)
         return
       }
       if (mode !== 'open' && mode !== 'closed') {
         const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`, instance.id)) ?? false
         if (!valid) {
           if (!hooks.validateSignup) console.warn(`[auth] signup blocked: unrecognized signup_mode '${mode}' with no validateSignup hook`)
-          res.redirect(`${FRONTEND_URL}/signin?error=invite_required`)
+          refuse('invite_required', `${FRONTEND_URL}/signin?error=invite_required`)
           return
         }
       }
@@ -706,7 +735,15 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     } catch (err) {
       console.error('[auth] callback error:', err)
       Sentry.captureException(err)
-      if (!res.headersSent) res.redirect(signInError('oauth_failed'))
+      if (!res.headersSent) {
+        try {
+          revokeUnusedGrant?.()
+          recordFailure?.('oauth_failed')
+        } catch (cleanupErr) {
+          Sentry.captureException(cleanupErr)
+        }
+        res.redirect(signInError('oauth_failed'))
+      }
     }
   })
   

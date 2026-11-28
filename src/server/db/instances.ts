@@ -44,6 +44,10 @@ export interface InstanceListItem {
   created_at: number
   // Users holding a token; signed-out rows aren't counted.
   user_count: number
+  signed_out_count: number
+  activated_at: number | null
+  last_sign_in_failure: string | null
+  turned_away_reason: string | null
   scanner_enabled: boolean
   timeline_scan_enabled: boolean
   active_users: number | null
@@ -57,6 +61,16 @@ export interface InstanceDetail {
   active_users: number | null
   active_users_updated_at: number | null
   has_credentials: boolean
+  // First completed sign-in; null if nobody has finished one.
+  activated_at: number | null
+  sign_in_started_at: number | null
+  sign_in_failures: number
+  // A sign-in error code, such as invite_required or oauth_cancelled.
+  last_sign_in_failure: string | null
+  last_sign_in_failure_at: number | null
+  // The last time staff were turned away; later failures don't overwrite it.
+  turned_away_at: number | null
+  turned_away_reason: string | null
   users: {
     token_id: string
     username: string | null
@@ -110,6 +124,8 @@ export function listInstances(opts: { search?: string; limit?: number; offset?: 
   const rows = db.prepare(`
     SELECT i.id AS instance_id, i.instance_url, i.created_at,
            COUNT(CASE WHEN ${storedTokenSql('t')} THEN 1 END) AS user_count,
+           COUNT(t.id) - COUNT(CASE WHEN ${storedTokenSql('t')} THEN 1 END) AS signed_out_count,
+           i.activated_at, i.last_sign_in_failure, i.turned_away_reason,
            COALESCE(s.enabled, 0) AS scanner_enabled,
            COALESCE(ts.enabled, 0) AS timeline_scan_enabled,
            i.active_users
@@ -129,10 +145,17 @@ export function listInstances(opts: { search?: string; limit?: number; offset?: 
 }
 
 export function getInstanceDetail(instanceId: string): InstanceDetail | null {
-  const inst = db.prepare('SELECT id, instance_url, created_at, notes, active_users, active_users_updated_at, client_id FROM instances WHERE id = ?')
-    .get(instanceId) as {
+  const inst = db.prepare(`
+    SELECT id, instance_url, created_at, notes, active_users, active_users_updated_at, client_id, activated_at,
+           sign_in_started_at, sign_in_failures, last_sign_in_failure, last_sign_in_failure_at,
+           turned_away_at, turned_away_reason
+    FROM instances WHERE id = ?
+  `).get(instanceId) as {
       id: string; instance_url: string; created_at: number; notes: string | null
       active_users: number | null; active_users_updated_at: number | null; client_id: string | null
+      activated_at: number | null; sign_in_started_at: number | null; sign_in_failures: number
+      last_sign_in_failure: string | null; last_sign_in_failure_at: number | null
+      turned_away_at: number | null; turned_away_reason: string | null
     } | undefined
   if (!inst) return null
   const users = db.prepare(`
@@ -146,8 +169,30 @@ export function getInstanceDetail(instanceId: string): InstanceDetail | null {
   return {
     instance_id: inst.id, instance_url: inst.instance_url, created_at: inst.created_at,
     notes: inst.notes, active_users: inst.active_users, active_users_updated_at: inst.active_users_updated_at,
-    has_credentials: !!inst.client_id, users: users.map(u => ({ ...u, signed_out: u.signed_out === 1 })),
+    has_credentials: !!inst.client_id, activated_at: inst.activated_at,
+    sign_in_started_at: inst.sign_in_started_at, sign_in_failures: inst.sign_in_failures,
+    last_sign_in_failure: inst.last_sign_in_failure, last_sign_in_failure_at: inst.last_sign_in_failure_at,
+    turned_away_at: inst.turned_away_at, turned_away_reason: inst.turned_away_reason,
+    users: users.map(u => ({ ...u, signed_out: u.signed_out === 1 })),
   }
+}
+
+export function recordSignInStarted(instanceId: string): void {
+  db.prepare('UPDATE instances SET sign_in_started_at = ? WHERE id = ?').run(nowUnix(), instanceId)
+}
+
+// Failures that come after Mastodon confirmed a staff account: someone on a
+// real server wanted in, so the instance is kept for the operator to see.
+const TURNED_AWAY_FAILURES: ReadonlySet<string> = new Set(['invite_required', 'signup_closed'])
+
+export function recordSignInFailure(instanceId: string, failCode: string): void {
+  const turnedAway = TURNED_AWAY_FAILURES.has(failCode) ? 1 : 0
+  db.prepare(`
+    UPDATE instances SET sign_in_failures = sign_in_failures + 1, last_sign_in_failure = @failCode, last_sign_in_failure_at = @now,
+      turned_away_at = CASE WHEN @turnedAway THEN @now ELSE turned_away_at END,
+      turned_away_reason = CASE WHEN @turnedAway THEN @failCode ELSE turned_away_reason END
+    WHERE id = @instanceId
+  `).run({ failCode, now: nowUnix(), turnedAway, instanceId })
 }
 
 export function previousApp(row: Record<string, unknown>): Pick<Instance, 'prev_client_id' | 'prev_client_secret'> {
@@ -282,7 +327,7 @@ export function markInstanceActivated(instanceId: string): boolean {
 export function listAbandonedInstances(olderThan: number, limit: number): { id: string; instance_url: string }[] {
   return db.prepare(`
     SELECT i.id, i.instance_url FROM instances i
-    WHERE i.activated_at IS NULL AND i.created_at < ?
+    WHERE i.activated_at IS NULL AND i.created_at < ? AND i.turned_away_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.instance_id = i.id)
       AND NOT EXISTS (SELECT 1 FROM pending_oauth_states p WHERE p.instance_id = i.id)
     ORDER BY i.created_at LIMIT ?

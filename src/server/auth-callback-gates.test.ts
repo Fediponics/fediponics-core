@@ -6,7 +6,7 @@ process.env.DB_PATH = ':memory:'
 process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
 
 // The callback reaches Mastodon through instanceFetch.
-const instanceFetchSpy = vi.fn(async (_url: string) => new Response('{}', { status: 200 }))
+const instanceFetchSpy = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 200 }))
 vi.mock('./ssrf.js', async () => {
   const actual = await vi.importActual<typeof import('./ssrf.js')>('./ssrf.js')
   return { ...actual, instanceFetch: instanceFetchSpy }
@@ -155,6 +155,100 @@ describe('GET /auth/callback — who may sign in', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('GET /auth/callback — refused sign-ins', () => {
+  let env: Env
+  beforeEach(async () => { env = await loadApp(); instanceFetchSpy.mockReset() })
+
+  const revokeCalls = () => instanceFetchSpy.mock.calls.filter(([url]) => url.endsWith('/oauth/revoke'))
+  const detail = (instanceId: string) => env.db.getInstanceDetail(instanceId)!
+
+  it('records the reason on the instance and revokes the unused token', async () => {
+    env = await loadApp({ validateSignup: async () => false })
+    const { instanceId } = await withExistingUser(env)
+    env.db.setHomeSignupMode('invite_only')
+    scriptMastodon('uninvited')
+
+    await callback(env, instanceId)
+
+    expect(detail(instanceId)).toMatchObject({ sign_in_failures: 1, last_sign_in_failure: 'invite_required', last_sign_in_failure_at: expect.any(Number) })
+    expect(revokeCalls()).toHaveLength(1)
+    expect(String(revokeCalls()[0][1]?.body)).toContain('token=new-token')
+  })
+
+  it('never revokes a token Mastodon reused from one stored here', async () => {
+    const { instanceId, tokenId } = await withExistingUser(env)
+    env.rawDb.prepare("UPDATE tokens SET username = 'mallory', access_token = 'new-token' WHERE id = ?").run(tokenId)
+    env.rawDb.prepare('INSERT INTO blocked_app_users (id, username, instance_url) VALUES (?, ?, ?)').run(env.db.newId(), 'mallory', 'https://test.social')
+    scriptMastodon('mallory')
+
+    const res = await callback(env, instanceId)
+
+    expect(res.headers.location).toMatch(/error=blocked$/)
+    expect(detail(instanceId).last_sign_in_failure).toBe('blocked')
+    expect(revokeCalls()).toHaveLength(0)
+  })
+
+  it('records a sign-in cancelled on Mastodon, with nothing to revoke', async () => {
+    const { instanceId } = await env.seedSession()
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read', null)
+
+    await request(env.app).get(`/auth/callback?error=access_denied&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(detail(instanceId)).toMatchObject({ sign_in_failures: 1, last_sign_in_failure: 'oauth_cancelled' })
+    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('records and revokes when the flow throws after the token exchange', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      env = await loadApp({ validateSignup: async () => { throw new Error('boom') } })
+      const { instanceId } = await withExistingUser(env)
+      env.db.setHomeSignupMode('invite_only')
+      scriptMastodon('newcomer')
+
+      const res = await callback(env, instanceId)
+
+      expect(res.headers.location).toMatch(/error=oauth_failed$/)
+      expect(detail(instanceId).last_sign_in_failure).toBe('oauth_failed')
+      expect(revokeCalls()).toHaveLength(1)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('does not revoke when a link is refused: the person may be signing in in another tab', async () => {
+    const { instanceId, appUserId } = await env.seedSession()
+    scriptMastodon('alice')
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read', null, appUserId)
+
+    const res = await request(env.app).get(`/auth/callback?code=c&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(res.headers.location).toMatch(/error=link_session_changed$/)
+    expect(detail(instanceId).last_sign_in_failure).toBe('link_session_changed')
+    expect(revokeCalls()).toHaveLength(0)
+  })
+
+  it('does not count a declined permission upgrade as a failed sign-in', async () => {
+    const { instanceId } = await env.seedSession()
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read admin:write', '/settings')
+
+    const res = await request(env.app).get(`/auth/callback?error=access_denied&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(res.headers.location).toMatch(/oauth_cancelled/)
+    expect(detail(instanceId)).toMatchObject({ sign_in_failures: 0, last_sign_in_failure: null })
+  })
+
+  it('records nothing for a sign-in that succeeds', async () => {
+    const { instanceId } = await env.seedSession()
+    scriptMastodon('alice')
+
+    await callback(env, instanceId)
+
+    expect(detail(instanceId)).toMatchObject({ sign_in_failures: 0, last_sign_in_failure: null })
+    expect(revokeCalls()).toHaveLength(0)
   })
 })
 
