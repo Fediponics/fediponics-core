@@ -1,8 +1,8 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken, isStoredToken, recordSignInStarted, recordSignInFailure } from './db/index.js'
-import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
-import { stopScanner } from './scanner.js'
+import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken, isStoredToken, recordSignInStarted, recordSignInFailure, getSessionBrowserId, endBrowserSessions, endAllOwnedSessions, logSessionsEnded, listSignedInBrowsers, endOwnedBrowser, publicBrowserId, browserTokenIds, signOutTokenIfUnneeded } from './db/index.js'
+import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, markOauthStateCookieUsed, OAUTH_STATE_USED, oauthStateCookieName } from './session-cookie.js'
+import { stopScanner, broadcastState } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
 import { MASTODON_TIMEOUT_MS, fetchActiveMonth } from './mastodon-instance.js'
 import { tokenHasScope } from '../shared/scope.js'
@@ -54,6 +54,26 @@ export interface AuthHooks {
 export interface StaffRoleLost { tokenId: string; appUserId: string | null; instanceId: string }
 
 export { getSessionIdFromRequest }
+
+// After a sign-out: ephemeral mode always erases the token (not revoked at
+// Mastodon); Store mode erases it only if unused, else clears the profile.
+// `keep`: tokens the asking device is still signed in with.
+function settleSignedOutTokens(tokenIds: string[], keep: string[] = []): void {
+  const instanceIds = new Set<string>()
+  for (const tokenId of tokenIds.filter(id => !keep.includes(id))) {
+    const instanceId = (db.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(tokenId) as { instance_id: string } | undefined)?.instance_id
+    if (instanceId == null) continue
+    instanceIds.add(instanceId)
+    if (getOrCreateScannerConfig(instanceId).ephemeral_token_mode) {
+      signOutToken(tokenId, { reason: 'signed out in ephemeral token mode' })
+      stopScanner(instanceId)
+    } else if (!signOutTokenIfUnneeded(instanceId, tokenId, 'signed out')) {
+      clearTokenProfile(tokenId)
+    }
+  }
+  // Refreshes the Sign out tooltip on other devices.
+  for (const instanceId of instanceIds) broadcastState(instanceId)
+}
 
 function scopeList(scope: string): string[] {
   return scope.split(/\s+/).filter(Boolean)
@@ -429,13 +449,24 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // setOauthStateCookie). Checked before consuming, so a forged link
     // can't burn a legitimate user's in-flight state either. A missing
     // cookie is also what a flow that finished in another browser looks like.
-    if (!state || getCookie(req, oauthStateCookieName(state)) == null) {
+    const stateCookie = state ? getCookie(req, oauthStateCookieName(state)) : null
+    // A reload of a finished flow: its outcome was already shown.
+    if (stateCookie === OAUTH_STATE_USED) {
+      const currentSessionId = getSessionIdFromRequest(req)
+      const signedIn = currentSessionId != null && await getSessionById(currentSessionId) != null
+      console.log(`[auth] callback loaded again after it finished (signed in: ${signedIn ? 'yes' : 'no'})`)
+      res.redirect(signedIn ? `${FRONTEND_URL}/` : `${FRONTEND_URL}/signin`)
+      return
+    }
+    if (!state || stateCookie == null) {
+      console.log(`[auth] callback refused: ${state ? 'no state cookie in this browser' : 'no state'}`)
       res.redirect(signInError('oauth_state_invalid'))
       return
     }
-    clearOauthStateCookie(res, state)
+    markOauthStateCookieUsed(req, res, state)
     const pending = consumePendingOauthState(state)
     if (!pending) {
+      console.log('[auth] callback refused: state expired or already used')
       res.redirect(signInError('oauth_state_invalid'))
       return
     }
@@ -689,15 +720,17 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   
     if (firstSignIn) markInstanceActivated(instance.id)
 
-    // Create a browser session and set cookie
-    const sessionId = await createSession(tokenId)
+    // Joins this browser's group if it's the same person's.
+    const sameUser = currentSession != null && currentSessionId != null && currentSession.token.app_user_id === appUserId
+    const sessionId = await createSession(tokenId, sameUser ? await getSessionBrowserId(currentSessionId) : null)
+    broadcastState(instance.id)
 
     // Re-consent on the same token: rotate out the old session so a
     // captured pre-elevation cookie can't inherit the newly-granted
     // scope. Done AFTER creating the new session so a failure above
     // leaves the old one intact.
     if (currentSession != null && currentSession.token.id === tokenId && currentSessionId) {
-      await deleteSessionById(currentSessionId)
+      await deleteSessionById(currentSessionId, 'replaced by a new sign-in', `token ${tokenId}`)
     }
 
     setSessionCookie(req, res, sessionId)
@@ -747,66 +780,68 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   })
   
-  // POST /auth/logout
+  // POST /auth/logout { everywhere? } — signs out this browser, or every one.
   router.post('/logout', async (req: Request, res: Response) => {
     const sessionId = getSessionIdFromRequest(req)
     if (sessionId) {
-      // Ephemeral mode: the token must not outlive the session, so it's
-      // always erased here regardless of what else might reference it
-      // (unlike the Store-mode branch below) — that's the whole point of
-      // the setting. Not revoked at Mastodon (unlike /auth/downgrade): the
-      // contract is "no stored credential here," not "no grant at Mastodon."
-      //
-      // Store OAuth token mode keeps the token until nothing needs it —
-      // isTokenInUseByAnyFeature covers explicit pins and the unpinned
-      // "latest" fallback for any enabled feature.
       const session = await getSessionById(sessionId)
       if (session) {
-        const ephemeral = getOrCreateScannerConfig(session.instance.id).ephemeral_token_mode
-        if (ephemeral) {
-          // enabled is forced off in ephemeral mode, so stopScanner is
-          // just cleanup, not an interruption.
-          signOutToken(session.token.id)
-          stopScanner(session.instance.id)
-        } else if (!isTokenInUseByAnyFeature(session.instance.id, session.token.id)) {
-          // Not in use means the scanner (if running) uses a different
-          // token, so no stopScanner here — that would kill a live scan.
-          signOutToken(session.token.id)
-        } else {
-          clearTokenProfile(session.token.id)
-        }
-        // Sweep sessions for every instance under the same app user — the
-        // cookie is being cleared, so they'd be unreachable otherwise.
-        if (session.token.app_user_id != null) {
-          db.prepare(`
-            DELETE FROM sessions WHERE token_id IN (
-              SELECT id FROM tokens WHERE app_user_id = ?
-            )
-          `).run(session.token.app_user_id)
-        } else {
-          await deleteSessionById(sessionId)
-        }
+        const subject = `token ${session.token.id}`
+        const ended = (req.body as { everywhere?: unknown } | undefined)?.everywhere === true
+          ? await endAllOwnedSessions({ app_user_id: session.token.app_user_id, token_id: session.token.id }, subject)
+          : await endBrowserSessions((await getSessionBrowserId(sessionId)) ?? '', 'signed out', subject)
+        settleSignedOutTokens(ended.tokenIds)
       }
     }
     clearSessionCookie(req, res)
     res.json({ ok: true })
   })
   
+  // GET /auth/browsers — where this person is signed in. Under /auth so no
+  // billing gate blocks signing out a lost device.
+  router.get('/browsers', async (req: Request, res: Response) => {
+    const session = await requireSession(req, res)
+    if (!session) return
+    const owner = { app_user_id: session.token.app_user_id, token_id: session.token.id }
+    const browsers = await listSignedInBrowsers(owner, getSessionIdFromRequest(req) ?? '')
+    const ephemeralInstances = [...new Set(browsers.flatMap(b => b.instances))].filter(url => {
+      const instance = getInstanceByUrl(url)
+      return instance != null && getOrCreateScannerConfig(instance.id).ephemeral_token_mode
+    })
+    res.json({ browsers, ephemeral_instances: ephemeralInstances })
+  })
+
+  // DELETE /auth/browsers/:id — signs out another browser (this one uses /auth/logout).
+  router.delete('/browsers/:id', async (req: Request, res: Response) => {
+    const session = await requireSession(req, res)
+    if (!session) return
+    const owner = { app_user_id: session.token.app_user_id, token_id: session.token.id }
+    const id = req.params.id as string
+    const currentBrowser = await getSessionBrowserId(getSessionIdFromRequest(req) ?? '')
+    if (currentBrowser != null && publicBrowserId(currentBrowser) === id) { res.status(400).json({ error: 'Use Sign out for this device' }); return }
+    const ended = await endOwnedBrowser(owner, id, `token ${session.token.id}`)
+    if (ended.count === 0) { res.status(404).json({ error: 'Not signed in there' }); return }
+    settleSignedOutTokens(ended.tokenIds, currentBrowser == null ? [session.token.id] : await browserTokenIds(currentBrowser))
+    res.json({ ok: true })
+  })
+
   // DELETE /auth/credentials/user — delete only this user's token, sessions, and app role
   router.delete('/credentials/user', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
     const { id: token_id, app_user_id } = session.token
-    db.transaction(() => {
-      db.prepare('DELETE FROM sessions WHERE token_id = ?').run(token_id)
+    const ended = db.transaction(() => {
+      const { changes } = db.prepare('DELETE FROM sessions WHERE token_id = ?').run(token_id)
       db.prepare('DELETE FROM tokens WHERE id = ?').run(token_id)
       // Clean up the role only if this was the last token for this app user (signed-out rows count)
       if (app_user_id) {
         const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(app_user_id) as { cnt: number }).cnt
         if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(app_user_id)
       }
+      return changes
     })()
-  
+    logSessionsEnded('own data deleted', ended, `token ${token_id}`)
+
     clearSessionCookie(req, res)
     res.json({ ok: true })
   })

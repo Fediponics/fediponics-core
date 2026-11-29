@@ -1,5 +1,5 @@
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
-import { apiFetch, onRateLimitUpdate } from '../lib/api.ts'
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { apiFetch, onRateLimitUpdate, recheckSession } from '../lib/api.ts'
 import { parseSseEvent } from '../lib/sseEvent.ts'
 import { useEffect, useRef, useState } from 'react'
 import { useHelloEmoji } from 'saas_else_core/lib/useHelloEmoji'
@@ -9,6 +9,7 @@ import { isAdminOrOwner } from '../lib/appRole.ts'
 import { resolveInstanceColor } from '../lib/instanceColors.ts'
 import BackgroundDecoration from 'saas_else_core/components/BackgroundDecoration'
 import type { DashboardTabDef } from '../lib/appTabs.tsx'
+import { BLOCK_SECTIONS } from '../lib/blockSections.ts'
 import { appTabs as SAAS_APP_TABS, footerTabs as SAAS_FOOTER_TABS } from 'saas_else_core/lib/appTabs'
 import DashboardHeader from '../components/DashboardHeader.tsx'
 import DashboardSidebar, { type ScannerStatus, type RateLimitInfo } from '../components/DashboardSidebar.tsx'
@@ -37,15 +38,17 @@ const INSTANCE_TABS: DashboardTabDef[] = [
   },
   { id: 'accounts', label: 'Accounts', icon: '👤' },
   { id: 'warning_presets', label: 'Warning Presets', icon: '📝', parentId: 'accounts' },
-  { id: 'federation', label: 'Federation', icon: '🔗' },
-  { id: 'email_domain_blocks', label: 'Email Blocks', icon: '✉️' },
-  { id: 'ip_blocks', label: 'IP Blocks', icon: '🛡️' },
+  { id: 'blocks', label: 'Blocks', icon: '🛡️', sections: BLOCK_SECTIONS },
   { id: 'reports', label: 'Reports', icon: '🚩' },
   // Shown only under an open Reports tab, on purpose, like the other child tabs.
   { id: 'appeals', label: 'Appeals', icon: '⚖️', parentId: 'reports', href: (auth) => `${auth.instance_url}/admin/disputes/appeals` },
+  { id: 'settings', label: 'Settings', icon: '⚙️', availableWhenInactive: true },
 ]
 
-const SETTINGS_TAB: DashboardTabDef = { id: 'settings', label: 'Settings', icon: '⚙️' }
+const OLD_BLOCK_TABS = new Map([['federation', 'domains'], ['email_domain_blocks', 'email'], ['ip_blocks', 'ip']])
+
+// Settings that follow the person, not the instance.
+const ACCOUNT_TAB: DashboardTabDef = { id: 'account', label: 'Account', icon: '👤' }
 
 const CORE_APP_TABS: DashboardTabDef[] = [
   { id: 'app_settings', label: 'App Settings', icon: '⚙️' },
@@ -56,6 +59,7 @@ const CORE_APP_TABS: DashboardTabDef[] = [
 
 export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRenderProps) {
   const navigate = useNavigate()
+  const location = useLocation()
   const { '*': tabParam } = useParams()
   const { onHello, handleSseMessage } = useHelloEmoji()
 
@@ -64,8 +68,8 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const appTabs = [...CORE_APP_TABS, ...SAAS_APP_TABS].filter(isVisible)
   const footerTabs = SAAS_FOOTER_TABS.filter(isVisible)
   // External links have no route of their own.
-  const allTabs: DashboardTabDef[] = [...instanceTabs, ...appTabs, SETTINGS_TAB, ...footerTabs].filter(t => !t.href)
-  const APP_ROUTE_IDS = new Set<string>([...appTabs.map(t => t.id), SETTINGS_TAB.id, ...footerTabs.map(t => t.id)])
+  const allTabs: DashboardTabDef[] = [...instanceTabs, ...appTabs, ACCOUNT_TAB, ...footerTabs].filter(t => !t.href)
+  const APP_ROUTE_IDS = new Set<string>([...appTabs.map(t => t.id), ACCOUNT_TAB.id, ...footerTabs.map(t => t.id)])
 
   const segments = (tabParam ?? '').split('/')
   const isAppRoute = APP_ROUTE_IDS.has(segments[0])
@@ -129,6 +133,8 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
         setTokenKeptFor(d.token_kept_for.filter((x): x is string => typeof x === 'string'))
       }
     }
+    // Closed for good (not reconnecting), as when the session has ended.
+    es.onerror = () => { if (es.readyState === EventSource.CLOSED) recheckSession() }
     return () => es.close()
     // The server binds the stream to the session's instance when it opens, so reopen it on a switch.
   }, [handleSseMessage, locked, auth.instance_url])
@@ -143,8 +149,9 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const showInstanceChrome = isCurrentAuthedHost && !!auth.instance_url && !!instanceColor &&
     (instanceTabs.some(t => t.id === activeTab) || !!activeTabDef?.showInstanceChrome)
 
+  // `tab` may name a section too, as 'blocks/ip'.
   const setActiveTab = (tab: string) => {
-    if (instanceHost && instanceTabs.some(t => t.id === tab)) {
+    if (instanceHost && instanceTabs.some(t => t.id === tab.split('/')[0])) {
       navigate(`/${instanceHost}/${tab}`, { replace: false })
     } else {
       navigate(`/${tab}`, { replace: false })
@@ -158,9 +165,18 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   }
 
   const showAdmin = isAdminOrOwner(auth.app_role) && appTabs.length > 0
-  const sidebarInstanceTabs = locked ? [] : instanceTabs
+  const sidebarInstanceTabs = locked ? instanceTabs.filter(t => t.availableWhenInactive) : instanceTabs
 
-  if (locked && instanceTabs.some(t => t.id === activeTab)) {
+  // Settings moved under the instance; old /settings links still land there.
+  if (segments[0] === 'settings') {
+    return <Navigate to={instanceHost ? `/${instanceHost}/settings${location.hash}` : '/account'} replace />
+  }
+  // The block lists were separate tabs before Blocks grouped them.
+  const oldBlocksSection = !isAppRoute && OLD_BLOCK_TABS.get(segments[1] ?? '')
+  if (oldBlocksSection) {
+    return <Navigate to={`/${segments[0]}/blocks/${oldBlocksSection}${location.search}${location.hash}`} replace />
+  }
+  if (locked && instanceTabs.some(t => t.id === activeTab && !t.availableWhenInactive)) {
     return <Navigate to={`/${inactiveHome}`} replace />
   }
 
@@ -180,10 +196,11 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
         <DashboardSidebar
           auth={auth}
           activeTab={activeTab}
+          activeSection={detailSegment}
           scannerStatus={scannerStatus}
           rateLimits={rateLimits}
           instanceTabs={sidebarInstanceTabs}
-          settingsTab={SETTINGS_TAB}
+          accountTab={ACCOUNT_TAB}
           footerTabs={footerTabs}
           appTabs={appTabs}
           showAdmin={showAdmin}

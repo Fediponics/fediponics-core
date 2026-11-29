@@ -96,7 +96,7 @@ describe('sessions', () => {
     rawDb.prepare('UPDATE sessions SET last_used_at = 0 WHERE id = ?').run(stored)
     expect(await db.isSessionLive(sessionId)).toBe(false)
 
-    await db.deleteSessionById(sessionId)
+    await db.deleteSessionById(sessionId, 'test', 'test')
     expect(await db.isSessionLive(sessionId)).toBe(false)
     expect(await db.isSessionLive('never-issued')).toBe(false)
   })
@@ -123,7 +123,7 @@ describe('sessions', () => {
 
   it('deleteSessionById removes the session for a cookie value', async () => {
     const sessionId = await db.createSession(tokenId)
-    await db.deleteSessionById(sessionId)
+    await db.deleteSessionById(sessionId, 'test', 'test')
     expect(await db.getSessionById(sessionId)).toBeNull()
   })
 
@@ -314,5 +314,76 @@ describe('orphan tokens', () => {
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(ourOrphan)).toBeUndefined()
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(otherOrphan)).toBeDefined()
     expect(db.countOrphanTokensForInstance(otherInstanceId)).toBe(1)
+  })
+
+  describe('browsers', () => {
+    let db: Awaited<ReturnType<typeof getDb>>
+    let tokenId: string
+    beforeEach(async () => {
+      db = await getDb()
+      const instanceId = db.newId()
+      db.default.prepare("INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, 'https://sess.social', 'c', 's')").run(instanceId)
+      tokenId = db.newId()
+      db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, 'tok', 'Bearer', 'read')").run(tokenId, instanceId)
+    })
+    const owner = () => ({ app_user_id: null, token_id: tokenId })
+    const live = async (id: string) => (await db.getSessionById(id)) != null
+
+    it('keeps sessions made in the same browser together, and signs out only that browser', async () => {
+      const phone = await db.createSession(tokenId)
+      const phoneAgain = await db.createSession(tokenId, await db.getSessionBrowserId(phone))
+      const desktop = await db.createSession(tokenId)
+
+      expect(await db.endBrowserSessions((await db.getSessionBrowserId(phone))!, 'signed out', 'test'))
+        .toEqual({ count: 2, tokenIds: [tokenId] })
+      expect(await live(phone)).toBe(false)
+      expect(await live(phoneAgain)).toBe(false)
+      expect(await live(desktop)).toBe(true)
+    })
+
+    it('lists one entry per browser, this one first, and signs out another by its listed id', async () => {
+      const desktop = await db.createSession(tokenId)
+      const phone = await db.createSession(tokenId)
+
+      const browsers = await db.listSignedInBrowsers(owner(), phone)
+      expect(browsers.map(b => b.current)).toEqual([true, false])
+      expect(browsers[0].instances).toEqual(['https://sess.social'])
+
+      expect((await db.endOwnedBrowser(owner(), browsers[1].id, 'test')).count).toBe(1)
+      expect(await live(desktop)).toBe(false)
+      expect(await live(phone)).toBe(true)
+    })
+
+    it("won't sign out a browser belonging to someone else", async () => {
+      const otherToken = db.newId()
+      const instanceId = (db.default.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(tokenId) as { instance_id: string }).instance_id
+      db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, 'x', 'Bearer', 'read')").run(otherToken, instanceId)
+      const theirs = await db.createSession(otherToken)
+      const theirId = (await db.listSignedInBrowsers({ app_user_id: null, token_id: otherToken }, theirs))[0].id
+
+      expect((await db.endOwnedBrowser(owner(), theirId, 'test')).count).toBe(0)
+      expect(await live(theirs)).toBe(true)
+    })
+
+    it('counts a token as signed in on several browsers only across different browsers', async () => {
+      const instanceId = (db.default.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(tokenId) as { instance_id: string }).instance_id
+      const first = await db.createSession(tokenId)
+      await db.createSession(tokenId, await db.getSessionBrowserId(first))
+      expect(db.tokensSignedInOnSeveralBrowsers(instanceId).has(tokenId)).toBe(false)
+      await db.createSession(tokenId)
+      expect(db.tokensSignedInOnSeveralBrowsers(instanceId).has(tokenId)).toBe(true)
+    })
+
+    it('says why a cookie no longer signs anyone in', async () => {
+      const id = await db.createSession(tokenId)
+      db.default.prepare('UPDATE sessions SET last_used_at = 0 WHERE id = ?').run(db.hashSessionId(id))
+      expect(await db.deadSessionReason(id)).toBe('expired')
+      expect(await db.deadSessionReason('never-issued')).toBe('gone')
+
+      const blocked = await db.createSession(tokenId)
+      db.default.prepare("UPDATE tokens SET username = 'mallory' WHERE id = ?").run(tokenId)
+      db.default.prepare("INSERT INTO blocked_app_users (id, username, instance_url, created_at) VALUES ('b', 'mallory', 'https://sess.social', 0)").run()
+      expect(await db.deadSessionReason(blocked)).toBe('blocked')
+    })
   })
 })

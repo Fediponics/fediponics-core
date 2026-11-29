@@ -36,6 +36,7 @@ import { migration as migration034 } from './034-drop-unused-scanner-columns.js'
 import { migration as migration035 } from './035-timeline-scan-daily-stats.js'
 import { migration as migration036 } from './036-instance-sign-in-outcomes.js'
 import { migration as migration037 } from './037-instance-turned-away.js'
+import { migration as migration038 } from './038-session-browser.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -75,4 +76,5 @@ export const migrations: IMigration[] = [
   migration035,
   migration036,
   migration037,
+  migration038,
 ]

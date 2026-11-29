@@ -15,7 +15,7 @@ export default function MastodonPermissions({ scope, onLogout }: MastodonPermiss
     if (!confirm(
       `Switch back to read-only access?\n\n` +
       `Your current token will be deleted from this app and revoked at your Mastodon instance. ` +
-      `You'll need to sign in again to grant read-only access. ` +
+      `This signs you out on every device, and you'll need to sign in again to grant read-only access. ` +
       `Welcome posts and auto-actions will stop working until you re-elevate.`
     )) return
     const res = await apiFetch('/auth/downgrade', { method: 'POST' })

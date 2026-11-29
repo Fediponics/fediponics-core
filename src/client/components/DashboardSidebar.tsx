@@ -6,6 +6,7 @@ import AccountSidebarInfo from 'saas_else_core/components/AccountSidebarInfo'
 import AdminLinks from 'saas_else_core/components/AdminLinks'
 import FooterLinks from 'saas_else_core/components/FooterLinks'
 import type { DashboardTabDef } from '../lib/appTabs.tsx'
+import { resolveSection } from '../lib/tabSections.ts'
 import type { TabBadge } from '../lib/useTabBadges.ts'
 
 
@@ -28,6 +29,20 @@ function badgeTone(tabId: string, status: 'on' | 'off' | null | undefined): stri
 
 function StatusDot({ on }: { on: boolean }) {
   return <span className={`inline-flex rounded-full h-2 w-2 ${on ? 'bg-green-500' : 'bg-gray-300'}`} />
+}
+
+const subNavClass = (active: boolean) => `flex items-center gap-2 pl-9 pr-3 py-1.5 rounded-lg text-xs font-medium transition-all text-left w-full mt-0.5 ${
+  active ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/30 text-gray-500 hover:bg-white/70 hover:text-gray-800'
+}`
+
+// An indented entry under an open tab: a child tab or one of its sections.
+function SubNavButton({ item, active, onClick }: { item: { label: string; icon: string }; active: boolean; onClick: () => void }) {
+  return (
+    <button onClick={onClick} aria-current={active ? 'page' : undefined} className={subNavClass(active)}>
+      <span>{item.icon}</span>
+      <span>{item.label}</span>
+    </button>
+  )
 }
 
 function NavButton({ tab, active, onClick, scannerStatus, small, badge, status }: {
@@ -82,10 +97,12 @@ function formatReset(reset: string): string {
 interface DashboardSidebarProps {
   auth: AuthStatus
   activeTab: string
+  // The open tab's section, from the URL (see DashboardTabDef.sections).
+  activeSection?: string
   scannerStatus: ScannerStatus | null
   rateLimits: RateLimitInfo | null
   instanceTabs: DashboardTabDef[]
-  settingsTab: DashboardTabDef
+  accountTab: DashboardTabDef
   footerTabs: DashboardTabDef[]
   appTabs: DashboardTabDef[]
   showAdmin: boolean
@@ -100,7 +117,7 @@ interface DashboardSidebarProps {
 }
 
 export default function DashboardSidebar({
-  auth, activeTab, scannerStatus, rateLimits, instanceTabs, settingsTab, footerTabs, appTabs,
+  auth, activeTab, activeSection, scannerStatus, rateLimits, instanceTabs, accountTab, footerTabs, appTabs,
   showAdmin, onLogout, tabBadges,
   onSelectTab, isCurrentAuthedHost, navOpen, onCloseNav, onHello,
 }: DashboardSidebarProps) {
@@ -167,22 +184,20 @@ export default function DashboardSidebar({
                 sub-link above. */}
             {instanceTabs
               .filter((child) => child.parentId === tab.id && (activeTab === tab.id || activeTab === child.id))
-              .map((child) => {
-                const className = `flex items-center gap-2 pl-9 pr-3 py-1.5 rounded-lg text-xs font-medium transition-all text-left w-full mt-0.5 ${
-                  activeTab === child.id ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/30 text-gray-500 hover:bg-white/70 hover:text-gray-800'
-                }`
-                return child.href ? (
-                  <a key={child.id} href={child.href(auth)} target="_blank" rel="noopener noreferrer" className={className}>
-                    <span>{child.icon}</span>
-                    <span>{child.label} ↗</span>
-                  </a>
-                ) : (
-                  <button key={child.id} onClick={() => onSelectTab(child.id)} className={className}>
-                    <span>{child.icon}</span>
-                    <span>{child.label}</span>
-                  </button>
-                )
-              })}
+              .map((child) => child.href ? (
+                <a key={child.id} href={child.href(auth)} target="_blank" rel="noopener noreferrer" className={subNavClass(activeTab === child.id)}>
+                  <span>{child.icon}</span>
+                  <span>{child.label} ↗</span>
+                </a>
+              ) : (
+                <SubNavButton key={child.id} item={child} active={activeTab === child.id} onClick={() => onSelectTab(child.id)} />
+              ))}
+            {activeTab === tab.id && tab.sections?.map((section, _, sections) => (
+              <SubNavButton
+                key={section.id} item={section} active={section.id === resolveSection(sections, activeSection)}
+                onClick={() => onSelectTab(`${tab.id}/${section.id}`)}
+              />
+            ))}
           </div>
         ))}
 
@@ -240,7 +255,7 @@ export default function DashboardSidebar({
             />
           ))}
           <NavButton
-            tab={settingsTab} active={activeTab === settingsTab.id} onClick={() => onSelectTab(settingsTab.id)}
+            tab={accountTab} active={activeTab === accountTab.id} onClick={() => onSelectTab(accountTab.id)}
             scannerStatus={scannerStatus} small
           />
           <FooterLinks onHello={onHello} />

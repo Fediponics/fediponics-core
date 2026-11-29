@@ -160,24 +160,25 @@ describe('POST /auth/logout', () => {
     expect(await env.db.getSessionById(bSession)).not.toBeNull()
   })
 
-  it('sweeps sessions for all linked instances on logout', async () => {
-    // One app user with two linked instances. Logging out of either should
-    // clear sessions for both — the cookie is gone, so the other sessions
-    // would be unreachable anyway. Both tokens are pinned here so the test
-    // stays focused on the session sweep, independent of the separate
-    // unpinned-token-deletion behavior covered above.
+  // Two linked instances in one browser, plus a second device. Both tokens pinned.
+  async function linkedInstancesOnTwoDevices() {
     const rawDb = (await import('./db/index.js')).default
     const a = await env.seedSession({ instanceUrl: 'https://instanceA.social' })
     env.db.setScannerPreferredToken(a.instanceId, a.tokenId)
-
     const instB = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
       .run(instB, 'https://instanceB.social', 'cidB', 'csecB')
     const tokenB = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, app_user_id) VALUES (?, ?, ?, ?, ?, ?)')
       .run(tokenB, instB, 'tok-b', 'Bearer', 'admin:read', a.appUserId)
-    const sessionB = await env.db.createSession(tokenB)
     env.db.setScannerPreferredToken(instB, tokenB)
+    const sameBrowserB = await env.db.createSession(tokenB, await env.db.getSessionBrowserId(a.sessionId))
+    const otherDevice = await env.db.createSession(a.tokenId)
+    return { rawDb, a, tokenB, sameBrowserB, otherDevice }
+  }
+
+  it("signs out this browser's sessions for every linked instance, but not another device", async () => {
+    const { rawDb, a, tokenB, sameBrowserB, otherDevice } = await linkedInstancesOnTwoDevices()
 
     await request(env.app)
       .post('/auth/logout')
@@ -185,10 +186,24 @@ describe('POST /auth/logout', () => {
       .set('x-requested-with', 'test')
 
     expect(await env.db.getSessionById(a.sessionId)).toBeNull()
-    expect(await env.db.getSessionById(sessionB)).toBeNull()
-    // Tokens themselves are preserved (non-ephemeral, both pinned)
+    expect(await env.db.getSessionById(sameBrowserB)).toBeNull()
+    expect(await env.db.getSessionById(otherDevice)).not.toBeNull()
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(a.tokenId)).toBeDefined()
     expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenB)).toBeDefined()
+  })
+
+  it('signs out every device with everywhere: true', async () => {
+    const { a, sameBrowserB, otherDevice } = await linkedInstancesOnTwoDevices()
+
+    await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', a.cookie)
+      .set('x-requested-with', 'test')
+      .send({ everywhere: true })
+
+    expect(await env.db.getSessionById(a.sessionId)).toBeNull()
+    expect(await env.db.getSessionById(sameBrowserB)).toBeNull()
+    expect(await env.db.getSessionById(otherDevice)).toBeNull()
   })
 
   it('does not sweep sessions belonging to a different app user', async () => {
@@ -205,24 +220,35 @@ describe('POST /auth/logout', () => {
     expect(await env.db.getSessionById(b.sessionId)).not.toBeNull()
   })
 
-  it('sweeps all dangling sessions for the same token on logout', async () => {
-    // Multiple sessions can accumulate for the same token (e.g. from instance
-    // switches that create new sessions without deleting old ones). All should
-    // be cleaned up on logout regardless of which session cookie is sent.
-    const rawDb = (await import('./db/index.js')).default
-    const { createSession } = await import('./db/index.js')
+  it('keeps an unused token while another device is signed in with it, and erases it after the last sign-out', async () => {
     const a = await env.seedSession()
-    const extraSession1 = await createSession(a.tokenId)
-    const extraSession2 = await createSession(a.tokenId)
+    const otherDevice = await env.db.createSession(a.tokenId)
 
     await request(env.app)
       .post('/auth/logout')
       .set('Cookie', a.cookie)
       .set('x-requested-with', 'test')
+    expect(await storedCredential(a.tokenId)).not.toBe(env.db.ERASED_CREDENTIAL)
+    expect(await env.db.getSessionById(otherDevice)).not.toBeNull()
 
-    expect(rawDb.prepare('SELECT COUNT(*) as cnt FROM sessions WHERE token_id = ?').get(a.tokenId)).toEqual({ cnt: 0 })
-    expect(await env.db.getSessionById(extraSession1)).toBeNull()
-    expect(await env.db.getSessionById(extraSession2)).toBeNull()
+    await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', `session=${otherDevice}`)
+      .set('x-requested-with', 'test')
+    expect(await storedCredential(a.tokenId)).toBe(env.db.ERASED_CREDENTIAL)
+  })
+
+  it('still erases the token, signing out other devices, in ephemeral mode', async () => {
+    const a = await env.seedSession()
+    env.db.updateScannerConfig(a.instanceId, { ephemeral_token_mode: true })
+    const otherDevice = await env.db.createSession(a.tokenId)
+
+    await request(env.app)
+      .post('/auth/logout')
+      .set('Cookie', a.cookie)
+      .set('x-requested-with', 'test')
+    expect(await storedCredential(a.tokenId)).toBe(env.db.ERASED_CREDENTIAL)
+    expect(await env.db.getSessionById(otherDevice)).toBeNull()
   })
 
   it('returns 200 even when called without a session cookie (no-op)', async () => {
@@ -230,6 +256,118 @@ describe('POST /auth/logout', () => {
       .post('/auth/logout')
       .set('x-requested-with', 'test')
     expect(res.status).toBe(200)
+  })
+})
+
+describe('/auth/browsers', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  it('lists where this person is signed in and signs out another device, but not this one', async () => {
+    const a = await env.seedSession()
+    const otherDevice = await env.db.createSession(a.tokenId)
+    const someoneElse = await env.seedSession({ instanceUrl: 'https://other.social' })
+
+    const list = await request(env.app).get('/auth/browsers').set('Cookie', a.cookie)
+    expect(list.status).toBe(200)
+    const browsers = list.body.browsers as { id: string; current: boolean }[]
+    expect(browsers.map(b => b.current)).toEqual([true, false])
+
+    const self = await request(env.app).delete(`/auth/browsers/${browsers[0].id}`).set('Cookie', a.cookie).set('x-requested-with', 'test')
+    expect(self.status).toBe(400)
+
+    const other = await request(env.app).delete(`/auth/browsers/${browsers[1].id}`).set('Cookie', a.cookie).set('x-requested-with', 'test')
+    expect(other.status).toBe(200)
+    expect(await env.db.getSessionById(otherDevice)).toBeNull()
+    expect(await env.db.getSessionById(a.sessionId)).not.toBeNull()
+    expect(await env.db.getSessionById(someoneElse.sessionId)).not.toBeNull()
+  })
+
+  it("settles the other device's tokens: an ephemeral linked instance's token is erased", async () => {
+    const rawDb = (await import('./db/index.js')).default
+    const a = await env.seedSession({ instanceUrl: 'https://a.social' })
+    env.db.setScannerPreferredToken(a.instanceId, a.tokenId)
+    const b = await env.seedSession({ instanceUrl: 'https://b.social', appUserId: a.appUserId })
+    env.db.updateScannerConfig(b.instanceId, { ephemeral_token_mode: true })
+    // b's seeded session is the other device, signed in only to instance B.
+    const list = await request(env.app).get('/auth/browsers').set('Cookie', a.cookie)
+    const other = (list.body.browsers as { id: string; current: boolean }[]).find(x => !x.current)!
+
+    await request(env.app).delete(`/auth/browsers/${other.id}`).set('Cookie', a.cookie).set('x-requested-with', 'test')
+
+    const stored = (id: string) => (rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').get(id) as { access_token: string }).access_token
+    expect(stored(b.tokenId)).toBe(env.db.ERASED_CREDENTIAL)
+    expect(stored(a.tokenId)).not.toBe(env.db.ERASED_CREDENTIAL)
+  })
+
+  it("in ephemeral mode, keeps the token the asking device is signed in with", async () => {
+    const a = await env.seedSession()
+    env.db.updateScannerConfig(a.instanceId, { ephemeral_token_mode: true })
+    const otherDevice = await env.db.createSession(a.tokenId)
+    const list = await request(env.app).get('/auth/browsers').set('Cookie', a.cookie)
+    expect(list.body.ephemeral_instances).toEqual(['https://test.social'])
+    const other = (list.body.browsers as { id: string; current: boolean }[]).find(x => !x.current)!
+
+    await request(env.app).delete(`/auth/browsers/${other.id}`).set('Cookie', a.cookie).set('x-requested-with', 'test')
+
+    expect(await env.db.getSessionById(otherDevice)).toBeNull()
+    expect(await env.db.getSessionById(a.sessionId)).not.toBeNull()
+  })
+
+  it("in ephemeral mode, keeps the asking device's tokens on its other instances too", async () => {
+    const a = await env.seedSession({ instanceUrl: 'https://a.social' })
+    const b = await env.seedSession({ instanceUrl: 'https://b.social', appUserId: a.appUserId })
+    env.db.updateScannerConfig(b.instanceId, { ephemeral_token_mode: true })
+    // This device is on A and B; b's seeded session is the phone, also on both.
+    const laptopOnB = await env.db.createSession(b.tokenId, await env.db.getSessionBrowserId(a.sessionId))
+    await env.db.createSession(a.tokenId, await env.db.getSessionBrowserId(b.sessionId))
+    const list = await request(env.app).get('/auth/browsers').set('Cookie', a.cookie)
+    expect(list.body.ephemeral_instances).toEqual(['https://b.social'])
+    const phone = (list.body.browsers as { id: string; current: boolean }[]).find(x => !x.current)!
+
+    await request(env.app).delete(`/auth/browsers/${phone.id}`).set('Cookie', a.cookie).set('x-requested-with', 'test')
+
+    expect(await env.db.getSessionById(b.sessionId)).toBeNull()
+    expect(await env.db.getSessionById(laptopOnB)).not.toBeNull()
+  })
+
+  it('needs a session', async () => {
+    expect((await request(env.app).get('/auth/browsers')).status).toBe(401)
+  })
+})
+
+describe('GET /auth/status', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  it('says a dead session cookie was signed out, without clearing it', async () => {
+    const a = await env.seedSession()
+    await env.db.deleteSessionById(a.sessionId, 'test', 'test')
+    const res = await request(env.app).get('/auth/status').set('Cookie', a.cookie)
+    expect(res.body).toEqual({ authenticated: false, signed_out: true })
+    expect(String(res.headers['set-cookie'] ?? '')).not.toMatch(/session=;/)
+  })
+
+  it('says nothing of a sign-out for a session that merely expired', async () => {
+    const a = await env.seedSession()
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE sessions SET last_used_at = 0 WHERE id = ?').run(env.db.hashSessionId(a.sessionId))
+    const res = await request(env.app).get('/auth/status').set('Cookie', a.cookie)
+    expect(res.body).toEqual({ authenticated: false })
+  })
+
+  it('says signed out once an expired session is later deleted', async () => {
+    const a = await env.seedSession()
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE sessions SET last_used_at = 0 WHERE id = ?').run(env.db.hashSessionId(a.sessionId))
+    expect((await request(env.app).get('/auth/status').set('Cookie', a.cookie)).body).toEqual({ authenticated: false })
+    await env.db.deleteSessionById(a.sessionId, 'test', 'test')
+    expect((await request(env.app).get('/auth/status').set('Cookie', a.cookie)).body).toEqual({ authenticated: false, signed_out: true })
+  })
+
+  it('says nothing of a sign-out when no cookie was sent', async () => {
+    const res = await request(env.app).get('/auth/status')
+    expect(res.body).toEqual({ authenticated: false })
   })
 })
 

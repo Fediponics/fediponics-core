@@ -14,6 +14,8 @@ export interface ClientEntitlements {
 
 export interface AuthStatus {
   authenticated: boolean
+  // This browser had a session that has since ended.
+  signed_out?: boolean
   instance_url?: string
   username?: string
   scope?: string

@@ -1,3 +1,5 @@
+import { AUTH_REFRESH_EVENT } from './useAuthState.ts'
+
 type RateLimitInfo = { limit: number; remaining: number; reset: string }
 const rateLimitListeners = new Set<(info: RateLimitInfo) => void>()
 
@@ -15,6 +17,11 @@ function notifyRateLimit(res: Response): void {
     const info = { limit: parseInt(limit, 10), remaining: parseInt(remaining, 10), reset }
     rateLimitListeners.forEach(cb => cb(info))
   }
+}
+
+// A 401 means the session ended: re-check auth (useAuthState runs one at a time).
+export function recheckSession(): void {
+  window.dispatchEvent(new Event(AUTH_REFRESH_EVENT))
 }
 
 export const MASTODON_403 = 'mastodon_403'
@@ -96,6 +103,7 @@ export function apiFetch(input: string, init?: ApiFetchInit): Promise<Response> 
   }
   return req.then(async res => {
     notifyRateLimit(res)
+    if (res.status === 401) recheckSession()
     if (!silent && res.status === 403) {
       // Parse the body once and reuse — the caller still gets the original
       // Response with an unread body via the clone-on-read below.

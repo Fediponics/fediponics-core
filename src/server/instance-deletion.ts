@@ -1,5 +1,6 @@
 import * as Sentry from '@sentry/node'
 import db from './db/client.js'
+import { logSessionsEnded } from './db/sessions.js'
 import { INSTANCE_FEATURE_TABLES } from './db/instance-tables.js'
 import { stopScanner } from './scanner.js'
 import { forgetDryRunScores } from './dry-run-scores.js'
@@ -23,7 +24,7 @@ export function createInstanceDeleter(hooks: InstanceDeletionHooks) {
   // `withFeatureData: false` leaves feature rows in place, so the final
   // DELETE fails its FK check for an instance that still has any.
   const deleteInstanceData = db.transaction((instance_id: string, instance_url: string, withFeatureData = true) => {
-    db.prepare('DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE instance_id = ?)').run(instance_id)
+    const endedSessions = db.prepare('DELETE FROM sessions WHERE token_id IN (SELECT id FROM tokens WHERE instance_id = ?)').run(instance_id).changes
     // Before tokens: bot_scanner_config and onboarding_config can pin one.
     if (withFeatureData) {
       for (const table of INSTANCE_FEATURE_TABLES) {
@@ -43,6 +44,7 @@ export function createInstanceDeleter(hooks: InstanceDeletionHooks) {
     // interval timer would otherwise keep firing for the deleted instance.
     stopScanner(instance_id)
     forgetDryRunScores(instance_id)
+    logSessionsEnded('instance deleted', endedSessions, `instance ${instance_id}`)
   })
 
   // Runs onInstanceDeleted once the deletion above has committed. Never

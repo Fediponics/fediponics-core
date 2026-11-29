@@ -36,7 +36,8 @@ export function TokenStorageSection({
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium text-gray-800">Ephemeral — API only</p>
           <p className="text-xs text-gray-500">
-            Maximum security: the OAuth token is deleted from this app when you log out, even if another feature uses it.
+            Maximum security: the OAuth token is deleted from this app when you log out, even if another feature uses it,
+            and your other devices signed in with it are signed out too.
             Turning this on also deletes stored tokens nobody is signed in with. Trigger scans via the bot-scanner API instead.
           </p>
         </div>

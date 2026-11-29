@@ -21,6 +21,8 @@ import { timelineScanRunnable } from './timeline-scan/runnable.js'
 import { TimelineScanSupervisor } from './timeline-scan/supervisor.js'
 import {
   getSessionById,
+  deadSessionReason,
+  hashSessionId,
   getOrCreateScannerConfig,
   getInstanceByWebhookParam,
   getInstanceIdByHostname,
@@ -388,11 +390,31 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     }
     next()
   })
+  // Logged when a dead cookie's reason changes; only 'gone' is final, so only it skips the lookup.
+  const deadSessionReasons = new Map<string, Awaited<ReturnType<typeof deadSessionReason>>>()
+  const deadSessionReasonOnce = async (sessionId: string) => {
+    const key = hashSessionId(sessionId)
+    const cached = deadSessionReasons.get(key)
+    if (cached === 'gone') return cached
+    const reason = await deadSessionReason(sessionId)
+    if (reason !== cached) {
+      console.log(`[auth] signed out: this browser's session is ${reason}`)
+      if (deadSessionReasons.size >= 10_000) deadSessionReasons.clear()
+      deadSessionReasons.set(key, reason)
+    }
+    return reason
+  }
   app.get('/auth/status', async (req: Request, res: Response) => {
     const sessionId = getSessionIdFromRequest(req)
     if (!sessionId) { res.json({ authenticated: false }); return }
     const session = await getSessionById(sessionId)
-    if (!session) { res.json({ authenticated: false }); return }
+    if (!session) {
+      // Cookie not cleared: that could race a new sign-in in another tab.
+      const reason = await deadSessionReasonOnce(sessionId)
+      // Only a deleted session was signed out; an expired one just ended.
+      res.json(reason === 'gone' ? { authenticated: false, signed_out: true } : { authenticated: false })
+      return
+    }
     res.json({
       authenticated: true,
       instance_url: session.instance.instance_url,

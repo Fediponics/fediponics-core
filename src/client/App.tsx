@@ -74,7 +74,7 @@ export default function App({ onAuthChange, extraRoutes, children, loggedOutHome
           element={
             auth.authenticated
               ? <Dashboard {...dashboardProps} />
-              : <Navigate to="/signin" replace />
+              : <Navigate to={auth.signed_out ? '/signin?error=signed_out' : '/signin'} replace />
           }
         />
       </Routes>

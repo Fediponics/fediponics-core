@@ -16,7 +16,7 @@ function tab(id: string, label = id, icon = '🔧', parentId?: string): Dashboar
   return { id, label, icon, ...(parentId ? { parentId } : {}) }
 }
 
-const settingsTab = tab('settings', 'Settings', '⚙️')
+const accountTab = tab('account', 'Account', '👤')
 
 function renderSidebar(props: Partial<ComponentProps<typeof DashboardSidebar>> = {}) {
   return render(sidebarElement(props))
@@ -31,7 +31,7 @@ function sidebarElement(props: Partial<ComponentProps<typeof DashboardSidebar>> 
         scannerStatus={null}
         rateLimits={null}
         instanceTabs={[tab('bot_scanner', 'Bot Scanner', '🤖')]}
-        settingsTab={settingsTab}
+        accountTab={accountTab}
         footerTabs={[]}
         appTabs={[]}
         showAdmin={false}
@@ -45,6 +45,36 @@ function sidebarElement(props: Partial<ComponentProps<typeof DashboardSidebar>> 
     </MemoryRouter>
   )
 }
+
+describe('DashboardSidebar — tab sections', () => {
+  const blocks: DashboardTabDef = {
+    id: 'blocks', label: 'Blocks', icon: '🛡️',
+    sections: [{ id: 'domains', label: 'Domains', icon: '🔗' }, { id: 'ip', label: 'IP addresses', icon: '🌐' }],
+  }
+
+  it('lists sections only while their tab is open, marking the current one', () => {
+    renderSidebar({ instanceTabs: [blocks], activeTab: 'blocks', activeSection: 'ip' })
+    expect(screen.getByText('IP addresses').closest('button')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByText('Domains').closest('button')).not.toHaveAttribute('aria-current')
+  })
+
+  it('marks the first section current when the URL names none', () => {
+    renderSidebar({ instanceTabs: [blocks], activeTab: 'blocks' })
+    expect(screen.getByText('Domains').closest('button')).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('hides sections while another tab is open', () => {
+    renderSidebar({ instanceTabs: [tab('bot_scanner', 'Bot Scanner', '🤖'), blocks] })
+    expect(screen.queryByText('Domains')).not.toBeInTheDocument()
+  })
+
+  it('selects a section by tab and section id', async () => {
+    const onSelectTab = vi.fn()
+    renderSidebar({ instanceTabs: [blocks], activeTab: 'blocks', onSelectTab })
+    await userEvent.click(screen.getByText('IP addresses'))
+    expect(onSelectTab).toHaveBeenCalledWith('blocks/ip')
+  })
+})
 
 describe('DashboardSidebar — instance tabs', () => {
   it('renders instance tabs and highlights the active one', () => {
@@ -203,10 +233,10 @@ describe('DashboardSidebar — footer & rate limits', () => {
     expect(screen.getByText('Plain').closest('button')!.querySelector('.rounded-full')).toBeNull()
   })
 
-  it('renders footer tabs and the settings tab', () => {
+  it('renders footer tabs and the account tab', () => {
     renderSidebar({ footerTabs: [tab('help', 'Help', '❓')] })
     expect(screen.getByText('Help')).toBeInTheDocument()
-    expect(screen.getByText('Settings')).toBeInTheDocument()
+    expect(screen.getByText('Account')).toBeInTheDocument()
   })
 
   it('shows a rate limit meter when rateLimits is provided', () => {

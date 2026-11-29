@@ -17,11 +17,16 @@ export interface DashboardTabDef {
   // Where the dashboard sends a session whose subscription isn't active
   // (auth.subscription_active === false). Instance tabs are hidden until then.
   homeWhenInactive?: boolean
+  // An instance tab that stays reachable then, e.g. Settings for exporting data.
+  availableWhenInactive?: boolean
   // Hides the tab, and its route, unless this returns true for the session.
   visible?: (auth: AuthStatus) => boolean
   // A dot beside the tab, like the Bot Scanner's: green when 'on', grey when
   // 'off', none for null.
   status?: (auth: AuthStatus) => 'on' | 'off' | null
+  // Parts of this tab's page at /{tab}/{section id}, listed under it in the
+  // sidebar while it's open. The first is the default.
+  sections?: readonly { id: string; label: string; icon: string }[]
   // An external link, opened in a new tab, rather than a dashboard route.
   href?: (auth: AuthStatus) => string
 }

@@ -275,6 +275,29 @@ describe('GET /auth/callback — broken or forged callbacks', () => {
     expect(replay.headers.location).toMatch(/error=oauth_state_invalid/)
   })
 
+  it('sends a reload of a finished callback back to the app instead of showing an error', async () => {
+    const { instanceId } = await env.seedSession()
+    scriptMastodon('alice')
+    const state = env.db.createPendingOauthState(instanceId, 'read admin:read', null)
+    const first = await request(env.app).get(`/auth/callback?code=c&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+    const marked = (first.headers['set-cookie'] as unknown as string[]).find(c => c.startsWith(`oauth_state_${state}=`))
+    expect(marked).toMatch(new RegExp(`^oauth_state_${state}=used;`))
+
+    const callsBefore = instanceFetchSpy.mock.calls.length
+    const session = (first.headers['set-cookie'] as unknown as string[]).find(c => /^session=[^;]+/.test(c))!.split(';')[0]
+    const reload = await request(env.app).get(`/auth/callback?code=c&state=${state}`).set('Cookie', `oauth_state_${state}=used; ${session}`)
+
+    expect(reload.headers.location).not.toMatch(/error=/)
+    expect(reload.headers.location).not.toMatch(/\/signin$/)
+    expect(instanceFetchSpy.mock.calls.length).toBe(callsBefore)
+  })
+
+  it('sends a reload of a callback that signed nobody in back to sign-in, without an error', async () => {
+    const res = await request(env.app).get('/auth/callback?code=c&state=s').set('Cookie', 'oauth_state_s=used')
+
+    expect(res.headers.location).toMatch(/\/signin$/)
+  })
+
   it('fails the sign-in when Mastodon will not confirm the account', async () => {
     const { instanceId } = await env.seedSession()
     scriptMastodon('alice', { verifyStatus: 401 })

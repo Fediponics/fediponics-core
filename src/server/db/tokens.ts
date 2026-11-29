@@ -1,7 +1,7 @@
 import db from './client.js'
 import { decrypt, ENC_PREFIX } from '../encryption.js'
 import type { Token } from './sessions.js'
-import { SESSION_MAX_AGE_SECONDS } from './sessions.js'
+import { SESSION_MAX_AGE_SECONDS, logSessionsEnded } from './sessions.js'
 import { SENSITIVE_INSTANCE_KEYS, clearInstanceCredentials } from './instances.js'
 import { nowUnix } from './time.js'
 import { ensureScannerConfigRow } from './scanner-config.js'
@@ -237,12 +237,27 @@ export function tokenHasLiveSession(tokenId: string): boolean {
     .get(tokenId, nowUnix() - SESSION_MAX_AGE_SECONDS) !== undefined
 }
 
+export function tokenSignedInOnSeveralBrowsers(tokenId: string): boolean {
+  return (db.prepare('SELECT COUNT(DISTINCT browser_id) FROM sessions WHERE token_id = ? AND last_used_at > ?')
+    .pluck().get(tokenId, nowUnix() - SESSION_MAX_AGE_SECONDS) as number) > 1
+}
+
+// Tokens signed in on more than one browser.
+export function tokensSignedInOnSeveralBrowsers(instanceId: string): Set<string> {
+  const rows = db.prepare(`
+    SELECT s.token_id FROM sessions s JOIN tokens t ON t.id = s.token_id
+    WHERE t.instance_id = ? AND s.last_used_at > ?
+    GROUP BY s.token_id HAVING COUNT(DISTINCT s.browser_id) > 1
+  `).pluck().all(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as string[]
+  return new Set(rows)
+}
+
 // For a feature letting go of a token: signs it out if nothing else keeps it
 // and nobody is signed in with it, as logout would have. True if signed out.
-export function signOutTokenIfUnneeded(instanceId: string, tokenId: string): boolean {
+export function signOutTokenIfUnneeded(instanceId: string, tokenId: string, reason?: string): boolean {
   if (isTokenInUseByAnyFeature(instanceId, tokenId) || tokenHasLiveSession(tokenId)) return false
   if (!tokenBelongsToInstance(tokenId, instanceId)) return false
-  signOutToken(tokenId)
+  signOutToken(tokenId, { reason })
   return true
 }
 
@@ -256,10 +271,10 @@ export function clearTokenProfile(tokenId: string): void {
 // row and username so the next sign-in is the same app user. `forfeitStaffEvidence`
 // (an operator's forced sign-out) also drops the last staff confirmation, so
 // nothing they hold through it outlasts the sign-out.
-export function signOutToken(tokenId: string, { forfeitStaffEvidence = false } = {}): void {
+export function signOutToken(tokenId: string, { forfeitStaffEvidence = false, reason = 'token signed out' } = {}): void {
   db.transaction(() => {
     clearPreferredTokenReferences(tokenId)
-    clearStoredCredential(tokenId)
+    clearStoredCredential(tokenId, reason)
     clearTokenProfile(tokenId)
     db.prepare(`UPDATE tokens SET is_instance_admin = NULL${forfeitStaffEvidence ? ', staff_verified_at = NULL' : ''} WHERE id = ?`).run(tokenId)
   })()
@@ -268,13 +283,13 @@ export function signOutToken(tokenId: string, { forfeitStaffEvidence = false } =
 // Takes one linked instance off a user's account: the token and its
 // sessions, the user's role if it was their last token, and the instance's
 // OAuth registration if nobody else is signed in to it.
-export function disconnectToken(tokenId: string): void {
-  db.transaction(() => {
+export function disconnectToken(tokenId: string, reason = 'instance disconnected'): void {
+  const ended = db.transaction(() => {
     const target = db.prepare('SELECT app_user_id, instance_id FROM tokens WHERE id = ?').get(tokenId) as
       { app_user_id: string | null; instance_id: string } | undefined
-    if (!target) return
+    if (!target) return 0
     clearPreferredTokenReferences(tokenId)
-    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+    const { changes } = db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
     db.prepare('DELETE FROM tokens WHERE id = ?').run(tokenId)
     // Signed-out rows count here: they keep the role for the next sign-in.
     if (target.app_user_id) {
@@ -283,7 +298,9 @@ export function disconnectToken(tokenId: string): void {
     }
     // ...but not here: an erased token has nothing to revoke, and sign-in re-registers.
     if (countStoredTokensForInstance(target.instance_id) === 0) clearInstanceCredentials(target.instance_id)
+    return changes
   })()
+  logSessionsEnded(reason, ended, `token ${tokenId}`)
 }
 
 // Used by /auth/downgrade only. Mastodon has no "reduce scope in place"
@@ -295,21 +312,25 @@ export function disconnectToken(tokenId: string): void {
 // preferred_token_id is nulled too: a downgraded token can't do write, so
 // each feature should fall back to another admin's token.
 export function downgradeToken(tokenId: string): void {
-  db.transaction(() => {
+  const ended = db.transaction(() => {
     clearPreferredTokenReferences(tokenId)
-    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+    const { changes } = db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
     db.prepare('UPDATE tokens SET scope = NULL WHERE id = ?').run(tokenId)
+    return changes
   })()
+  logSessionsEnded('write access given up', ended, `token ${tokenId}`)
 }
 
 // Destroys a token's credential and sessions but keeps its row and pins.
 // The row is what ties (instance_id, username) to the app user, so the
 // same person can sign in again and upsertToken refills it.
-export function clearStoredCredential(tokenId: string): void {
-  db.transaction(() => {
-    db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+export function clearStoredCredential(tokenId: string, reason = 'token erased'): void {
+  const ended = db.transaction(() => {
+    const { changes } = db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
     db.prepare('UPDATE tokens SET access_token = ?, scope = NULL WHERE id = ?').run(ERASED_CREDENTIAL, tokenId)
+    return changes
   })()
+  logSessionsEnded(reason, ended, `token ${tokenId}`)
 }
 
 // "Orphan" = a token whose sessions all expired without explicit logout —

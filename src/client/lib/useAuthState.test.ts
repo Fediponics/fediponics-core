@@ -106,4 +106,31 @@ describe('useAuthState', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(result.current.auth?.username).toBe('frank')
   })
+
+  it('makes one request when focus and visibilitychange fire together', async () => {
+    mockAuthResponse({ authenticated: true })
+    const { result } = renderHook(() => useAuthState())
+    await waitFor(() => expect(result.current.auth).not.toBeNull())
+
+    mockAuthResponse({ authenticated: true })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await new Promise(r => setTimeout(r, 20))
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports a sign-out once per tab, not on every check', async () => {
+    sessionStorage.clear()
+    mockAuthResponse({ authenticated: false, signed_out: true })
+    const { result } = renderHook(() => useAuthState())
+    await waitFor(() => expect(result.current.auth?.signed_out).toBe(true))
+
+    mockAuthResponse({ authenticated: false, signed_out: true })
+    await act(async () => { await result.current.checkAuth() })
+    expect(result.current.auth?.signed_out).toBe(false)
+  })
 })

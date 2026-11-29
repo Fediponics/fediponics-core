@@ -4,15 +4,15 @@ import InstanceChrome from './InstanceChrome.tsx'
 import AccountsTab from './AccountsTab.tsx'
 import WarningPresetsTab from './WarningPresetsTab.tsx'
 import ReportsTab from './ReportsTab.tsx'
-import FederationTab from './FederationTab.tsx'
-import EmailDomainBlocksTab from './EmailDomainBlocksTab.tsx'
-import IpBlocksTab from './IpBlocksTab.tsx'
+import BlocksTab from './BlocksTab.tsx'
+import { blockSection } from '../lib/blockSections.ts'
 import BotScannerTab from './BotScannerTab.tsx'
 import OnboardingTab from './OnboardingTab.tsx'
 import OnboardingActivityTab from './OnboardingActivityTab.tsx'
 import TimelineScanTab from './timeline-scan/TimelineScanTab.tsx'
 import FeatureUpsell, { type UpsellFeature } from 'saas_else_core/components/FeatureUpsell'
 import SettingsTab from 'saas_else_core/components/SettingsTab'
+import AccountTab from 'saas_else_core/components/AccountTab'
 import ScannerActionsTab from './ScannerActionsTab.tsx'
 import NotificationsTab, { ActionLogBackLink } from './NotificationsTab.tsx'
 import ScannerStatsTab from './ScannerStatsTab.tsx'
@@ -37,8 +37,8 @@ function GatedTab({ locked, feature, children }: { locked: boolean; feature: Ups
 }
 
 const CORE_RENDERED_IDS = new Set([
-  'overview', 'bot_scanner', 'timeline_scan', 'onboarding', 'onboarding_activity', 'review_log', 'scanner_actions', 'scanner_stats', 'accounts', 'warning_presets', 'federation',
-  'email_domain_blocks', 'ip_blocks', 'reports', 'settings',
+  'overview', 'bot_scanner', 'timeline_scan', 'onboarding', 'onboarding_activity', 'review_log', 'scanner_actions', 'scanner_stats', 'accounts', 'warning_presets', 'blocks',
+  'reports', 'settings', 'account',
   'app_settings', 'app_users', 'app_stats', 'cache',
 ])
 
@@ -88,9 +88,7 @@ export default function DashboardContent({
           </GatedTab>
         )}
         {isCurrentAuthedHost && activeTab === 'warning_presets' && <WarningPresetsTab instanceUrl={auth.instance_url ?? ''} />}
-        {isCurrentAuthedHost && activeTab === 'federation' && <FederationTab />}
-        {isCurrentAuthedHost && activeTab === 'email_domain_blocks' && <EmailDomainBlocksTab />}
-        {isCurrentAuthedHost && activeTab === 'ip_blocks' && <IpBlocksTab />}
+        {isCurrentAuthedHost && activeTab === 'blocks' && instanceHost && <BlocksTab instanceHost={instanceHost} section={blockSection(detailSegment)} />}
         {isCurrentAuthedHost && activeTab === 'timeline_scan' && (
           <GatedTab locked={auth.entitlements?.timelineScan === false} feature="timeline_scan">
             <TimelineScanTab />
@@ -110,6 +108,7 @@ export default function DashboardContent({
           </GatedTab>
         )}
         {isCurrentAuthedHost && activeTab === 'settings' && <SettingsTab auth={auth} onLogout={onLogout} onRefresh={onRefresh} />}
+        {isCurrentAuthedHost && activeTab === 'account' && <AccountTab auth={auth} onLogout={onLogout} onRefresh={onRefresh} />}
         {isCurrentAuthedHost && activeTab === 'review_log' && <ReviewLogTab instanceUrl={auth.instance_url ?? ''} />}
         {isCurrentAuthedHost && activeTab === 'scanner_actions' && (
           scannerActionsNotifications

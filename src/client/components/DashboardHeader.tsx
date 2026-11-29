@@ -54,7 +54,7 @@ export default function DashboardHeader({
         <div className="absolute top-full right-0 mt-1 hidden group-hover:block z-50 pointer-events-none">
           <div className="w-56 bg-gray-800 text-white text-xs rounded-lg px-2.5 py-2 leading-snug">
             {ephemeralTokenMode
-              ? 'Bot Scanner token storage is set to Ephemeral: signing out deletes the stored Mastodon auth token from this app.'
+              ? 'Bot Scanner token storage is set to Ephemeral: signing out deletes the stored Mastodon auth token from this app, which signs out your other devices too.'
               : tokenWillBeDeletedOnLogout
                 ? "Bot Scanner token storage is set to Store OAuth token, but nothing is currently using this token: signing out will delete it."
                 : tokenKeptFor.length > 0
