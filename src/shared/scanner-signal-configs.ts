@@ -82,6 +82,7 @@ export interface ActivitySignalsConfig {
   inviteRequestShort: SignalCheck  // invite request text <10 chars
   inviteRequestTooShort: SignalCheck // invite request text 10–24 chars (short, low-effort)
   inviteRequestEmpty: SignalCheck  // no invite request text on an approval-required signup
+  inviteRequestNoField: SignalCheck // invite request text on an open/closed-registration signup (the web form has no reason field, so it came via the API)
   inviteRequestPromoKeywords: SignalCheck // invite request contains promo keywords or a link
   inviteRequestRepeats: SignalCheck // repeated characters in invite request
   inviteRequestEqualsUsername: SignalCheck // invite request text matches the username (low-effort signup)
@@ -220,6 +221,7 @@ export const DEFAULT_ACTIVITY_SIGNALS: ActivitySignalsConfig = {
   inviteRequestShort: { enabled: true, score: 10 },
   inviteRequestTooShort: { enabled: true, score: 25 },
   inviteRequestEmpty: { enabled: true, score: 30 },
+  inviteRequestNoField: { enabled: false, score: 30 },
   inviteRequestPromoKeywords: { enabled: true, score: 25 },
   inviteRequestRepeats: { enabled: true, score: 10 },
   inviteRequestEqualsUsername: { enabled: true, score: 20 },

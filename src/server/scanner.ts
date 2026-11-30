@@ -4,7 +4,7 @@ import { nowUnix } from './db/time.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
-import { buildInviteRequestBatch, withInviteRequest } from './scanner-scoring-account.js'
+import { buildInviteRequestBatch, withInviteRequest, type RegistrationMode } from './scanner-scoring-account.js'
 import { getScannerScoringHook } from './scanner-hooks.js'
 import { buildScoringOptions, getActiveIpReputationConfig, getSfsRegion } from './scanner-scoring-options.js'
 import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
@@ -22,18 +22,25 @@ import type { ScannerAction, ScannerActionTrigger } from '../shared/scanner-acti
 export type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 export { getScannerState, clearScannerError, buildScannerStatePayload, isScannerGloballyDisabled, willDeleteTokenOnLogout, withTokenFate, broadcastState } from './scanner-state.js'
 
-// /api/v1/instance and /api/v2/instance disagree on where the approval flag
-// lives: v1 exposes a top-level `approval_required`, v2 nests it under
-// `registrations`. Read both so the invite-request "empty reason" signal only
-// fires on instances that actually require approval.
-interface InstanceInfo {
+// /api/v1/instance and /api/v2/instance disagree on shape: v1 has a boolean
+// `registrations` plus top-level `approval_required`, v2 nests both under
+// `registrations`. Read both; anything missing reads as 'unknown'.
+export interface InstanceInfo {
   languages?: string[]
   approval_required?: boolean
-  registrations?: { approval_required?: boolean }
+  registrations?: boolean | { enabled?: boolean; approval_required?: boolean } | null
 }
 
-function isApprovalRequired(info: InstanceInfo): boolean {
-  return info.registrations?.approval_required ?? info.approval_required ?? false
+// Exported for tests. `enabled` wins: single-user mode reports approval_required
+// with registrations off, and no form is shown.
+export function registrationModeOf(info: InstanceInfo): RegistrationMode {
+  const nested = typeof info.registrations === 'object' ? info.registrations : null
+  const enabled = nested ? nested.enabled : info.registrations
+  const approval = nested?.approval_required ?? info.approval_required
+  if (enabled === false) return 'closed'
+  if (approval === true) return 'approval'
+  if (enabled === true && approval === false) return 'open'
+  return 'unknown'
 }
 
 // ── Setup shared by every scan entry point ──────────────────────────────────
@@ -42,16 +49,16 @@ function accessTokenFor(instanceId: string, options: RunScanOptions): string | n
   return options.tokenOverride?.access_token ?? getLatestTokenForInstance(instanceId)?.access_token ?? null
 }
 
-// Language and approval-required signals from /api/v1/instance. Best-effort,
-// since they only feed two signals, but a 429 is rethrown so the run stops.
-async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; approvalRequired: boolean }> {
+// Language and registration-mode signals from /api/v1/instance. Best-effort,
+// since they only feed a few signals, but a 429 is rethrown so the run stops.
+async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; registrationMode: RegistrationMode }> {
   try {
     const { data } = await mastodonFetch(instanceUrl, accessToken, '/api/v1/instance')
     const info = data as InstanceInfo
-    return { instanceLanguage: info.languages?.[0] ?? null, approvalRequired: isApprovalRequired(info) }
+    return { instanceLanguage: info.languages?.[0] ?? null, registrationMode: registrationModeOf(info) }
   } catch (err) {
     if (err instanceof RateLimitError) throw err
-    return { instanceLanguage: null, approvalRequired: false }
+    return { instanceLanguage: null, registrationMode: 'unknown' }
   }
 }
 
@@ -254,7 +261,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const { sinceMs, beforeMs } = signupWindow(filter, config.timezone || 'UTC')
     const listingPath = accountsListingPath(scope, { match: filter.match, beforeMs })
     const realRunListingPath = accountsListingPath('recent')
-    const [{ instanceLanguage, approvalRequired }, { data: accountsData }] = await Promise.all([
+    const [{ instanceLanguage, registrationMode }, { data: accountsData }] = await Promise.all([
       fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, listingPath),
     ])
@@ -320,7 +327,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       : listingPath === realRunListingPath ? accounts
       : null
     const realRunBatch = realRunListing ? realRunListing.filter(isRealRunCandidate) : toScan
-    const realRunSignals = { ...batchFrequencies(realRunBatch), inviteBatch: buildInviteRequestBatch(realRunBatch, approvalRequired) }
+    const realRunSignals = { ...batchFrequencies(realRunBatch), inviteBatch: buildInviteRequestBatch(realRunBatch, registrationMode) }
     const realRunIds = new Set(realRunBatch.map((a) => a.id))
     // An account a real run wouldn't list is scored as if it had joined that batch.
     const signalsFor = (a: AdminAccount) => {
@@ -568,7 +575,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
   const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
 
   try {
-    const [{ instanceLanguage, approvalRequired }, accountLookup] = await Promise.all([
+    const [{ instanceLanguage, registrationMode }, accountLookup] = await Promise.all([
       fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${encodeURIComponent(accountId)}`)
         .then((r) => ({ ok: true as const, account: r.data as AdminAccount }))
@@ -584,7 +591,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
     const account = accountLookup.account
 
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
-    const inviteBatch = buildInviteRequestBatch([account], approvalRequired)
+    const inviteBatch = buildInviteRequestBatch([account], registrationMode)
     await resolveInviteChain(scoringOptions, instanceId, [account], instance_url, access_token)
 
     // Admin-tool preview: surface cross-instance reasons. scoreBatch is read-only,
@@ -692,7 +699,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
   const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
 
   try {
-    const { instanceLanguage, approvalRequired } = await fetchInstanceSignals(instance_url, access_token)
+    const { instanceLanguage, registrationMode } = await fetchInstanceSignals(instance_url, access_token)
 
     const lookups = await mapWithConcurrency(cleaned, SCAN_CONCURRENCY, async (username) => {
       try {
@@ -710,7 +717,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
 
     const foundAccounts = found.map((f) => f.account)
     const { seenIps, seenDisplayNames } = batchFrequencies(foundAccounts)
-    const inviteBatch = buildInviteRequestBatch(foundAccounts, approvalRequired)
+    const inviteBatch = buildInviteRequestBatch(foundAccounts, registrationMode)
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
     await resolveInviteChain(scoringOptions, instanceId, foundAccounts, instance_url, access_token)
 

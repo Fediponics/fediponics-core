@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getScannerState, computeInitialDelay, applyStartupJitter, hashUnitInterval } from './scanner.js'
+import { getScannerState, computeInitialDelay, applyStartupJitter, hashUnitInterval, registrationModeOf, type InstanceInfo } from './scanner.js'
 import { parseLinkNext } from './mastodon-instance.js'
 
 describe('parseLinkNext', () => {
@@ -22,6 +22,24 @@ describe('parseLinkNext', () => {
 
   it('handles extra whitespace around the rel attribute', () => {
     expect(parseLinkNext('<https://example.com/page2>;  rel="next"')).toBe('https://example.com/page2')
+  })
+})
+
+describe('registrationModeOf', () => {
+  it.each<[string, InstanceInfo, string]>([
+    ['v1 open', { registrations: true, approval_required: false }, 'open'],
+    ['v1 approval', { registrations: true, approval_required: true }, 'approval'],
+    ['v1 closed', { registrations: false, approval_required: false }, 'closed'],
+    ['v1 single-user mode with approval set', { registrations: false, approval_required: true }, 'closed'],
+    ['v2 open', { registrations: { enabled: true, approval_required: false } }, 'open'],
+    ['v2 approval', { registrations: { enabled: true, approval_required: true } }, 'approval'],
+    ['v2 closed', { registrations: { enabled: false, approval_required: false } }, 'closed'],
+    ['empty body', {}, 'unknown'],
+    ['null registrations', { registrations: null }, 'unknown'],
+    ['enabled without approval flag', { registrations: true }, 'unknown'],
+    ['approval flag without enabled', { approval_required: false }, 'unknown'],
+  ])('%s → %s', (_, info, expected) => {
+    expect(registrationModeOf(info)).toBe(expected)
   })
 })
 

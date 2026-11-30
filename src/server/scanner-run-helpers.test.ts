@@ -367,7 +367,7 @@ describe('scoreAccountForPreview', () => {
     scoringOptions: {},
     seenIps: new Map<string, number>(),
     seenDisplayNames: new Map<string, number>(),
-    inviteBatch: { approvalRequired: false, exact: new Map(), skeleton: new Map() },
+    inviteBatch: { registrationMode: 'unknown' as const, exact: new Map(), skeleton: new Map() },
     crossInstanceContrib: null,
   }
 
@@ -437,7 +437,7 @@ describe('scoreAccountForPreview', () => {
     const account = makeAccount()
     const seenIps = new Map([['bucket', 3]])
     const seenDisplayNames = new Map([['test user', 2]])
-    const inviteBatch = { approvalRequired: true, exact: new Map(), skeleton: new Map() }
+    const inviteBatch = { registrationMode: 'approval' as const, exact: new Map(), skeleton: new Map() }
 
     await scoreAccountForPreview({ ...baseParams, account, seenIps, seenDisplayNames, inviteBatch })
 

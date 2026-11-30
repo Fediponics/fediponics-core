@@ -124,6 +124,7 @@ export const ACTIVITY_SIGS: KeyedSigDef<keyof ActivitySignalsConfig>[] = [
   { key: 'inviteRequestShort', label: 'Short invite request', desc: 'Invite request text is under 10 characters' },
   { key: 'inviteRequestTooShort', label: 'Low-effort invite request', desc: 'Invite request text is 10–24 characters (too short to be a real reason)' },
   { key: 'inviteRequestEmpty', label: 'Empty invite request', desc: 'No reason given even though the instance requires approval for signups' },
+  { key: 'inviteRequestNoField', label: 'Reason with no reason field', desc: 'Reason submitted while registrations are open or closed, where the signup form has no reason field, so it came via the API. Skips pending accounts. Off by default: approved accounts from before a switch away from approval mode also match.' },
   { key: 'inviteRequestPromoKeywords', label: 'Promo/link in invite request', desc: 'Invite request contains promotional keywords or a link' },
   { key: 'inviteRequestRepeats', label: 'Repeated chars in invite', desc: 'Invite request contains repeated character sequences' },
   { key: 'inviteRequestEqualsUsername', label: 'Invite request matches username', desc: "Invite request text is identical to the account's username (low-effort signup)" },

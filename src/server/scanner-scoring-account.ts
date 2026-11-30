@@ -88,11 +88,14 @@ const PHONE_RE = /(?<!\d)(?:(?:\+\d{1,3}[\s.-])?\(?\d{2,4}\)?[\s.-]\d{3,4}[\s.-]
 const BIO_URL_RE = /https?:\/\/[^\s]+|(?:^|[^\w@.])(?:www\.)?[a-z0-9-]+\.(?:com|net|org|io|xyz|ru|cn|shop|store|link|click|info|biz|top|online|site|me|co|app)\b/i
 const BIO_EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i
 
+// 'unknown' when /api/v1/instance couldn't be read, so neither mode-specific
+// signal fires on a guess.
+export type RegistrationMode = 'approval' | 'open' | 'closed' | 'unknown'
+
 export interface InviteRequestBatch {
-  // True only when the instance has approval-required registration. The "empty
-  // request" signal must NOT fire on open-registration instances, where every
-  // account legitimately has no invite_request.
-  approvalRequired: boolean
+  // The "empty request" signal fires only under 'approval', and "reason with no
+  // reason field" only under 'open'/'closed' (the web form has no field there).
+  registrationMode: RegistrationMode
   // Keyed by the exact normalized request → cluster size and creation span.
   exact: Map<string, { count: number; minTime: number; maxTime: number }>
   // Keyed by the request "skeleton" (sorted word tokens, number-only tokens
@@ -133,8 +136,8 @@ function isSubstantialInvite(keys: InviteRequestKeys): boolean {
 
 // Pre-aggregate invite-request clusters across a scan batch so the per-account
 // scorer can flag duplicates/near-duplicates/bursts in O(1).
-export function buildInviteRequestBatch(accounts: AdminAccount[], approvalRequired: boolean): InviteRequestBatch {
-  const batch: InviteRequestBatch = { approvalRequired, exact: new Map(), skeleton: new Map() }
+export function buildInviteRequestBatch(accounts: AdminAccount[], registrationMode: RegistrationMode): InviteRequestBatch {
+  const batch: InviteRequestBatch = { registrationMode, exact: new Map(), skeleton: new Map() }
   for (const a of accounts) addInviteRequest(batch, a)
   return batch
 }
@@ -161,7 +164,7 @@ function addInviteRequest({ exact, skeleton }: InviteRequestBatch, a: AdminAccou
   if (keys.skeleton) skeleton.set(keys.skeleton, (skeleton.get(keys.skeleton) ?? 0) + 1)
 }
 
-const EMPTY_INVITE_BATCH: InviteRequestBatch = { approvalRequired: false, exact: new Map(), skeleton: new Map() }
+const EMPTY_INVITE_BATCH: InviteRequestBatch = { registrationMode: 'unknown', exact: new Map(), skeleton: new Map() }
 
 export function scoreAccountSignals(params: {
   account: AdminAccount
@@ -683,31 +686,43 @@ export function scoreAccountSignals(params: {
   if (!account.invite_request?.trim()) {
     // Only suspicious when the instance actually asked for a reason — on
     // open-registration instances every account legitimately has none.
-    if (activitySignalConfig.inviteRequestEmpty.enabled && inviteBatch.approvalRequired) {
+    if (activitySignalConfig.inviteRequestEmpty.enabled && inviteBatch.registrationMode === 'approval') {
       const pts = activitySignalConfig.inviteRequestEmpty.score; score += pts
       sig('inviteRequestEmpty', pts)
       reasons.push(`No reason given on an approval-required signup (+${pts})`)
     }
   } else {
+    // Open/closed-mode web signups have no reason field, so any reason came via the API.
+    // Pending accounts signed up before a switch away from approval mode, so they're skipped.
+    const mode = inviteBatch.registrationMode
+    const noField = activitySignalConfig.inviteRequestNoField.enabled && (mode === 'open' || mode === 'closed') && account.approved
+    if (noField) {
+      const pts = activitySignalConfig.inviteRequestNoField.score; score += pts
+      sig('inviteRequestNoField', pts, mode)
+      reasons.push(`Reason given on a signup with no reason field (registrations: ${mode}) (+${pts})`)
+    }
     const req = normalizeForMatching(account.invite_request)
     // Edge case: NFKD can expand ligatures (ﬃ → ffi), so a 9-char request
     // containing them may normalize past the threshold and miss the "short"
     // signal. Tradeoff accepted; nobody types ligatures into invite requests.
-    if (activitySignalConfig.inviteRequestShort.enabled && req.length < 10) {
-      const pts = activitySignalConfig.inviteRequestShort.score; score += pts
-      sig('inviteRequestShort', pts)
-      reasons.push(`Very short invite request text (+${pts})`)
-    } else if (activitySignalConfig.inviteRequestTooShort.enabled && req.length < 25) {
-      const pts = activitySignalConfig.inviteRequestTooShort.score; score += pts
-      sig('inviteRequestTooShort', pts)
-      reasons.push(`Short, low-effort invite request text (+${pts})`)
+    // Low-effort checks are skipped when noField fired: one bot reason shouldn't score twice.
+    if (!noField) {
+      if (activitySignalConfig.inviteRequestShort.enabled && req.length < 10) {
+        const pts = activitySignalConfig.inviteRequestShort.score; score += pts
+        sig('inviteRequestShort', pts)
+        reasons.push(`Very short invite request text (+${pts})`)
+      } else if (activitySignalConfig.inviteRequestTooShort.enabled && req.length < 25) {
+        const pts = activitySignalConfig.inviteRequestTooShort.score; score += pts
+        sig('inviteRequestTooShort', pts)
+        reasons.push(`Short, low-effort invite request text (+${pts})`)
+      }
     }
-    if (activitySignalConfig.inviteRequestRepeats.enabled && /(.)\1{3,}/.test(req)) {
+    if (!noField && activitySignalConfig.inviteRequestRepeats.enabled && /(.)\1{3,}/.test(req)) {
       const pts = activitySignalConfig.inviteRequestRepeats.score; score += pts
       sig('inviteRequestRepeats', pts)
       reasons.push(`Repeated characters in invite request (+${pts})`)
     }
-    if (activitySignalConfig.inviteRequestEqualsUsername.enabled && req.trim() === normalizeForMatching(account.username)) {
+    if (!noField && activitySignalConfig.inviteRequestEqualsUsername.enabled && req.trim() === normalizeForMatching(account.username)) {
       const pts = activitySignalConfig.inviteRequestEqualsUsername.score; score += pts
       sig('inviteRequestEqualsUsername', pts)
       reasons.push(`Invite request text matches the username (+${pts})`)
