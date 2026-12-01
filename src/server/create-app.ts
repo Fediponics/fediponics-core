@@ -486,7 +486,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
     console.error(err)
     const sentryId = (res as Response & { sentry?: string }).sentry
-    const isApiPath = /^\/(api|webhooks|bot-scanner|public|health|ready)/.test(req.path)
+    const isApiPath = /^\/(api|webhooks|bot-scanner|signals|public|health|ready)/.test(req.path)
     if (isApiPath) {
       res.status(500).json({ error: 'Internal server error', sentryId })
       return

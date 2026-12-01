@@ -22,6 +22,7 @@ import { ScannerActionRow } from './scanner/ScannerActionRow.tsx'
 import { SIGNAL_FOCUS_PARAM, signalFilterText, ipqsSigs } from './scanner/scoring-signal-defs.ts'
 import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
 import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
+import SharedSignalsStatus from './scanner/SharedSignalsStatus.tsx'
 import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
 import { validateRegexGroup, MAX_REGEX_LINES } from '../../shared/scanner-regex.ts'
 import type { ClientEntitlements } from '../auth-types.ts'
@@ -788,6 +789,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
         {/* Deployment-specific extra sections (e.g. SaaS cross-instance signals).
             Empty in the self-hosted build. */}
         <div id="scanner-extra-sections">{extraSections}</div>
+
+        <SharedSignalsStatus />
 
         {/* IP reputation integration */}
         <IpqsConfigSection

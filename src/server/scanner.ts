@@ -346,7 +346,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Cross-instance (or other deployment-specific) signals: computed once for
     // the whole batch, merged per account below. No-op when no hook is registered
-    // (e.g. the self-hosted build).
+    // (a self-hosted install without FEDIPONICS_API_KEY).
     const crossInstanceContrib = (await getScannerScoringHook()?.scoreBatch({
       instanceId, instanceUrl: instance_url, accounts: toScore,
     })) ?? null
