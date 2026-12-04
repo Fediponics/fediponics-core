@@ -261,11 +261,13 @@ describe('app-admin routes', () => {
       const row = async () => (await request(env.app).get('/api/app/instances').set('Cookie', cookie)).body.instances
         .find((i: { instance_id: string }) => i.instance_id === instanceId)
 
-      ts.setTimelineScanAccessHook(() => false)
+      const hooks = await import('../entitlements-hooks.js')
+      const plan = hooks.getScannerEntitlements(instanceId)
+      hooks.setEntitlementsHook(() => ({ ...plan, timelineScanEnabled: false }))
       expect(await row()).toMatchObject({ timeline_scan_enabled: true, timeline_scan_running: false })
-      ts.setTimelineScanAccessHook(() => true)
+      hooks.setEntitlementsHook(() => ({ ...plan, timelineScanEnabled: true }))
       expect(await row()).toMatchObject({ timeline_scan_enabled: true, timeline_scan_running: true })
-      ts.setTimelineScanAccessHook(null)
+      hooks.setEntitlementsHook(null)
     })
   })
 

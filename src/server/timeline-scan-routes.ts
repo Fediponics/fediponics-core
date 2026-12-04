@@ -13,7 +13,6 @@ import {
   type RuleCondition, type RuleMode, type ScanScope,
 } from '../shared/timeline-scan-rules.js'
 import {
-  hasTimelineScanAccess,
   getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope, setTimelineScanEphemeral, setTimelineScanAccount,
   getTimelineScanAccount, isUsableTimelineScanToken, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
   listPosts, countPosts, atMatchLimit, getPost, setPostState, statusReported, accountReportedRecently, clearPosts, upsertPost, TEXT_SNAPSHOT_MAX,
@@ -27,19 +26,12 @@ import { extractPostFacts, type StreamStatus } from './timeline-scan/post-facts.
 import { recordSample, sampleFor } from './timeline-scan/samples.js'
 import { syncTimelineScanNow } from './timeline-scan/supervisor.js'
 
-// Timeline scan (plans/TIMELINE_SCAN_PLAN.md). Hidden: an instance without
-// access (see hasTimelineScanAccess) gets a 404, as if the routes didn't exist.
+// Timeline scan (plans/TIMELINE_SCAN_PLAN.md).
 
 const NO_ACCOUNT = 'Choose the account timeline scan runs as first'
 const TEST_TIMELINE_PAGES = 10
 const TEST_SEARCH_QUERIES = 10
 const DRY_RUN_EXAMPLES = 10
-
-function allowed(instanceId: string, res: Response): boolean {
-  if (hasTimelineScanAccess(instanceId)) return true
-  res.status(404).json({ error: 'Not found' })
-  return false
-}
 
 // The first pattern condition that won't compile, explained, so the editor can show why.
 function patternProblem(groups: unknown): string | null {
@@ -121,7 +113,6 @@ function release(instanceId: string, tokenId: string | null, username: string | 
 
 timelineScanRouter.get('/timeline-scan', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   res.json({
     ...settings(s), rules: listRules(s.instance.id), limits: RULE_LIMITS,
     review_count: countPosts(s.instance.id, 'review'),
@@ -132,13 +123,11 @@ timelineScanRouter.get('/timeline-scan', (req: Request, res: Response) => {
 // Posts waiting for review, for the sidebar badge.
 timelineScanRouter.get('/timeline-scan/review-count', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   res.json({ count: countPosts(s.instance.id, 'review') })
 })
 
 timelineScanRouter.put('/timeline-scan/enabled', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled
   if (typeof enabled !== 'boolean') { res.status(400).json({ error: 'enabled must be a boolean' }); return }
   if (enabled && !getTimelineScanAccount(s.instance.id).token_id) { res.status(409).json({ error: NO_ACCOUNT }); return }
@@ -151,7 +140,6 @@ timelineScanRouter.put('/timeline-scan/enabled', (req: Request, res: Response) =
 // Instance administrators only: it lets more reports reach their moderators.
 timelineScanRouter.put('/timeline-scan/report-limit', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   if (s.token.is_instance_admin !== 1) { res.status(403).json({ error: 'Only an instance administrator can change the report limit' }); return }
   const limit = (req.body as { limit?: unknown } | undefined)?.limit
   if (limit !== null && !(RAISED_REPORT_LIMITS as readonly unknown[]).includes(limit)) {
@@ -163,7 +151,6 @@ timelineScanRouter.put('/timeline-scan/report-limit', (req: Request, res: Respon
 
 timelineScanRouter.put('/timeline-scan/scope', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const scope = (req.body as { scope?: unknown } | undefined)?.scope
   if (!(SCAN_SCOPES as readonly unknown[]).includes(scope)) { res.status(400).json({ error: `scope must be one of ${SCAN_SCOPES.join(', ')}` }); return }
   const stoppedReporting = setTimelineScanScope(s.instance.id, scope as ScanScope)
@@ -176,7 +163,6 @@ timelineScanRouter.put('/timeline-scan/scope', (req: Request, res: Response) => 
 // stops using is deleted if nothing else keeps it and nobody is signed in with it.
 timelineScanRouter.put('/timeline-scan/account', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const tokenId = (req.body as { token_id?: unknown } | undefined)?.token_id
   if (tokenId !== null && (typeof tokenId !== 'string' || !isUsableTimelineScanToken(s.instance.id, tokenId))) {
     res.status(400).json({ error: 'token_id must be one of this instance\'s signed-in accounts, or null' }); return
@@ -193,7 +179,6 @@ timelineScanRouter.put('/timeline-scan/account', (req: Request, res: Response) =
 // another feature keeps it. Turning it on deletes the token now if nobody is signed in with it.
 timelineScanRouter.put('/timeline-scan/ephemeral', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const on = (req.body as { on?: unknown } | undefined)?.on
   if (typeof on !== 'boolean') { res.status(400).json({ error: 'on must be a boolean' }); return }
   setTimelineScanEphemeral(s.instance.id, on)
@@ -205,7 +190,6 @@ timelineScanRouter.put('/timeline-scan/ephemeral', (req: Request, res: Response)
 
 timelineScanRouter.post('/timeline-scan/rules', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   if (listRules(s.instance.id).length >= 50) { res.status(400).json({ error: 'At most 50 rules' }); return }
   const input = parseRuleInput(req.body)
   if (typeof input === 'string') { res.status(400).json({ error: input }); return }
@@ -219,7 +203,6 @@ timelineScanRouter.post('/timeline-scan/rules', (req: Request, res: Response) =>
 
 timelineScanRouter.put('/timeline-scan/rules/:id', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const input = parseRuleInput(req.body)
   if (typeof input === 'string') { res.status(400).json({ error: input }); return }
   // The version the client edited, so a save in between is a conflict rather than overwritten.
@@ -237,7 +220,6 @@ timelineScanRouter.put('/timeline-scan/rules/:id', (req: Request, res: Response)
 
 timelineScanRouter.delete('/timeline-scan/rules/:id', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   if (!deleteRule(s.instance.id, String(req.params.id))) { res.status(404).json({ error: 'Rule not found' }); return }
   syncTimelineScanNow()
   res.json({ ok: true })
@@ -248,7 +230,6 @@ const POST_FILTERS: readonly PostFilter[] = ['review', 'reported', 'dismissed', 
 // The stored matches. Test runs store none (see /timeline-scan/test).
 timelineScanRouter.get('/timeline-scan/posts', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const filter = (POST_FILTERS as readonly unknown[]).includes(req.query.filter) ? req.query.filter as PostFilter : 'all'
   res.json(listPosts(s.instance.id, { filter, limit: Number(req.query.limit) || undefined }))
 })
@@ -300,7 +281,6 @@ function reportComment(body: unknown, res: Response): string | undefined | null 
 // 24-hour check, and the stream won't take it for a new match.
 timelineScanRouter.post('/timeline-scan/test/report', async (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const given = reportComment(req.body, res)
   if (given === null) return
   const statusId = (req.body as { status_id?: unknown } | undefined)?.status_id
@@ -359,7 +339,6 @@ timelineScanRouter.post('/timeline-scan/test/report', async (req: Request, res: 
 // it matched that's switched on, and that rule's comment unless the body gives one.
 timelineScanRouter.post('/timeline-scan/posts/:id/report', async (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const given = reportComment(req.body, res)
   if (given === null) return
   const post = undecidedPost(s.instance.id, Number(req.params.id), res)
@@ -401,7 +380,6 @@ timelineScanRouter.post('/timeline-scan/posts/:id/report', async (req: Request, 
 // Not spam: the post leaves the queue and its text is removed.
 timelineScanRouter.post('/timeline-scan/posts/:id/dismiss', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const post = undecidedPost(s.instance.id, Number(req.params.id), res)
   if (!post) return
   if (reporting.has(reportingKey(s.instance.id, post.status_id))) { res.status(409).json({ error: 'This post is being reported' }); return }
@@ -412,7 +390,6 @@ timelineScanRouter.post('/timeline-scan/posts/:id/dismiss', (req: Request, res: 
 // Keeps reported posts.
 timelineScanRouter.delete('/timeline-scan/posts', (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   clearPosts(s.instance.id)
   res.json({ ok: true })
 })
@@ -463,7 +440,6 @@ function readFailure(res: Response, err: unknown, what: string): void {
 // Stores no posts and never reports.
 timelineScanRouter.post('/timeline-scan/dry-run', async (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const conn = getConnection(s.instance.id)
   if (!conn) { res.status(409).json({ error: noConnectionMessage(s.instance.id) }); return }
   const groups = parseGroups((req.body as { groups?: unknown } | undefined)?.groups)
@@ -508,7 +484,6 @@ function testMatch(instanceId: string, st: StreamStatus, matches: ReturnType<typ
 // search results for the phrases they look for. Never reports, and stores nothing.
 timelineScanRouter.post('/timeline-scan/test', async (req: Request, res: Response) => {
   const s = req.session!
-  if (!allowed(s.instance.id, res)) return
   const conn = getConnection(s.instance.id)
   if (!conn) { res.status(409).json({ error: noConnectionMessage(s.instance.id) }); return }
   const mode = (req.body as { mode?: unknown } | undefined)?.mode === 'search' ? 'search' : 'timeline'

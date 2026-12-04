@@ -30,10 +30,8 @@ const INSTANCE_TABS: DashboardTabDef[] = [
   { id: 'scanner_stats', label: 'Stats', icon: '📈' },
   { id: 'onboarding', label: 'Onboarding', icon: '👋' },
   { id: 'onboarding_activity', label: 'Activity', icon: '📬', parentId: 'onboarding' },
-  // Experimental: only where the instance has access (see hasTimelineScanAccess).
   {
     id: 'timeline_scan', label: 'Timeline Scan', icon: '📡',
-    visible: (auth) => auth.timeline_scan === true,
     status: (auth) => (auth.timeline_scan_active ? 'on' : 'off'),
   },
   { id: 'accounts', label: 'Accounts', icon: '👤' },
@@ -99,7 +97,7 @@ export default function Dashboard({ auth, onLogout, onRefresh }: DashboardRender
   const tabBadges = useTabBadges({
     enabled: !locked,
     reportsEnabled: auth.entitlements?.reports !== false,
-    timelineScanEnabled: auth.timeline_scan === true && auth.entitlements?.timelineScan !== false,
+    timelineScanEnabled: auth.timeline_scan_in_use === true && auth.entitlements?.timelineScan !== false,
     instanceUrl: auth.instance_url ?? null,
   })
 

@@ -26,9 +26,7 @@ async function loadApp() {
   const core = await import('./db/index.js')
   const store = await import('./db/timeline-scan.js')
   const { FULL_SCOPES } = await import('./oauth-scopes.js')
-  const withAccess = new Set<string>()
-  store.setTimelineScanAccessHook((id) => withAccess.has(id))
-  return { app, seedSession, db: core.default, core, store, FULL_SCOPES, withAccess }
+  return { app, seedSession, db: core.default, core, store, FULL_SCOPES }
 }
 
 type Env = Awaited<ReturnType<typeof loadApp>>
@@ -67,43 +65,18 @@ describe('timeline scan routes', () => {
     other = await env.seedSession({ instanceUrl: 'https://other.example' })
   })
 
-  it('is hidden from an instance without access', async () => {
-    expect((await send(user, 'get', '/api/timeline-scan')).status).toBe(404)
-    expect((await send(user, 'post', '/api/timeline-scan/rules', rule)).status).toBe(404)
-    expect((await send(user, 'get', '/auth/status')).body).toMatchObject({ timeline_scan: false, timeline_scan_active: false })
-    env.withAccess.add(user.instanceId)
+  it('is open to every instance, switched off until a moderator turns it on', async () => {
     expect((await send(user, 'get', '/api/timeline-scan')).body.config).toMatchObject({ enabled: false, account_username: null })
-    expect((await send(user, 'get', '/auth/status')).body).toMatchObject({ timeline_scan: true, timeline_scan_active: false })
-    // Access is per instance.
-    expect((await send(other, 'get', '/api/timeline-scan')).status).toBe(404)
+    expect((await send(other, 'get', '/api/timeline-scan')).body.config).toMatchObject({ enabled: false })
+    expect((await send(user, 'get', '/auth/status')).body).toMatchObject({ timeline_scan_active: false, timeline_scan_in_use: false })
   })
 
-  it('hides every route from an instance without access, changing nothing', async () => {
-    env.store.setTimelineScanAccount(user.instanceId, user.tokenId)
-    const id = addRule()
-    const routes: ['get' | 'post' | 'put' | 'delete', string, unknown?][] = [
-      ['get', '/api/timeline-scan'], ['get', '/api/timeline-scan/review-count'],
-      ['put', '/api/timeline-scan/enabled', { enabled: true }], ['put', '/api/timeline-scan/report-limit', { limit: 60 }],
-      ['put', '/api/timeline-scan/scope', { scope: 'local' }], ['put', '/api/timeline-scan/account', { token_id: null }],
-      ['put', '/api/timeline-scan/ephemeral', { on: true }], ['post', '/api/timeline-scan/rules', rule],
-      ['put', `/api/timeline-scan/rules/${id}`, rule], ['delete', `/api/timeline-scan/rules/${id}`],
-      ['get', '/api/timeline-scan/posts'], ['post', '/api/timeline-scan/test/report', { status_id: '7' }],
-      ['post', '/api/timeline-scan/posts/1/report'], ['post', '/api/timeline-scan/posts/1/dismiss'],
-      ['delete', '/api/timeline-scan/posts'], ['post', '/api/timeline-scan/dry-run', { groups: rule.groups }],
-      ['post', '/api/timeline-scan/test', { mode: 'timeline' }],
-    ]
-    const before = env.store.getTimelineScanConfig(user.instanceId)
-    for (const [method, path, body] of routes) {
-      expect([method, path, (await send(user, method, path, body)).status]).toEqual([method, path, 404])
-    }
-    expect(env.store.getTimelineScanConfig(user.instanceId)).toEqual(before)
-    expect(env.store.listRules(user.instanceId)).toHaveLength(1)
-    expect(instanceFetchSpy).not.toHaveBeenCalled()
+  it('counts as in use, for its review badge, while switched on even when it cannot run', async () => {
+    env.store.setTimelineScanEnabled(user.instanceId, true, null)
+    expect((await send(user, 'get', '/auth/status')).body).toMatchObject({ timeline_scan_active: false, timeline_scan_in_use: true })
   })
 
-  describe('with access', () => {
-    beforeEach(() => { env.withAccess.add(user.instanceId) })
-
+  describe('routes', () => {
     it('allows at most 50 rules', async () => {
       for (let i = 0; i < 50; i++) addRule(`r${i}`)
       const res = await send(user, 'post', '/api/timeline-scan/rules', rule)

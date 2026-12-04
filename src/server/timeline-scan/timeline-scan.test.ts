@@ -13,9 +13,6 @@ async function load() {
   initEncryption()
   db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run('inst1', INSTANCE_URL, 'cid', 'csec')
   const store = await import('../db/timeline-scan.js')
-  let access = true
-  store.setTimelineScanAccessHook(() => access)
-  const setAccess = (on: boolean) => { access = on }
   const processor = await import('./processor.js')
   const supervisor = await import('./supervisor.js')
   const tokens = await import('../db/tokens.js')
@@ -30,7 +27,7 @@ async function load() {
     return id
   }
   const signOut = (tokenId: string) => db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
-  return { db, store, processor, supervisor, tokens, signIn, signOut, setAccess }
+  return { db, store, processor, supervisor, tokens, signIn, signOut }
 }
 
 const FULL = 'read:accounts read:statuses read:search write:reports admin:read admin:write'
@@ -59,7 +56,7 @@ describe('timeline scan store', () => {
   let m: Awaited<ReturnType<typeof load>>
   beforeEach(async () => { m = await load() })
 
-  it('runs as the chosen sign-in token only, and streams only enabled instances with access', () => {
+  it('runs as the chosen sign-in token only, and streams only enabled instances', () => {
     m.signIn('latest')
     m.store.setTimelineScanEnabled('inst1', true, 'u1')
     // Never the latest token by default.
@@ -71,10 +68,6 @@ describe('timeline scan store', () => {
     expect(m.store.getConnection('inst1')).toMatchObject({ accessToken: 'secret-token', tokenId: tok, username: 'spam-reports', canReport: true })
     expect(m.store.listActiveStreams()).toEqual([{ instanceId: 'inst1', tokenId: tok, scope: 'all' }])
     expect(m.store.getTimelineScanConfig('inst1').account_username).toBe('spam-reports')
-    m.setAccess(false)
-    expect(m.store.listActiveStreams()).toEqual([])
-    m.setAccess(true)
-    expect(m.store.listActiveStreams()).toHaveLength(1)
 
     // Choosing another hands back the one it replaced; choosing none switches it off.
     expect(m.store.setTimelineScanAccount('inst1', m.signIn('other'))).toBe(tok)
@@ -173,27 +166,6 @@ describe('timeline scan store', () => {
     m.store.setTimelineScanAccount('inst1', live)
     m.store.releaseTimelineScanAccount('inst1')
     expect(stored(live)).toBe(true)
-  })
-
-  it('is off unless TIMELINE_SCAN_ENABLED=1, when no deployment sets its own rule', () => {
-    m.store.setTimelineScanAccessHook(null)
-    vi.stubEnv('TIMELINE_SCAN_ENABLED', '')
-    expect(m.store.hasTimelineScanAccess('inst1')).toBe(false)
-    vi.stubEnv('TIMELINE_SCAN_ENABLED', '1')
-    expect(m.store.hasTimelineScanAccess('inst1')).toBe(true)
-    vi.unstubAllEnvs()
-  })
-
-  it('lets go of the account once the instance loses access', () => {
-    const tok = m.signIn('mod', { signedIn: false })
-    m.store.setTimelineScanAccount('inst1', tok)
-    m.store.setTimelineScanEnabled('inst1', true, 'u1')
-    expect(m.store.releaseTimelineScanWithoutAccess()).toEqual([])
-    m.setAccess(false)
-    expect(m.store.releaseTimelineScanWithoutAccess()).toEqual(['inst1'])
-    expect(m.store.getTimelineScanConfig('inst1').enabled).toBe(false)
-    expect(m.store.getTimelineScanAccount('inst1').token_id).toBeNull()
-    expect(m.tokens.isTokenInUseByAnyFeature('inst1', tok)).toBe(false)
   })
 
   it('deletes everything for a deleted instance', async () => {
@@ -523,7 +495,7 @@ describe('TimelineScanSupervisor', () => {
     await sup.stop()
   })
 
-  it('stops when the plan stops allowing it or the instance loses access', async () => {
+  it('stops when the plan stops allowing it', async () => {
     choose()
     m.store.setTimelineScanEnabled('inst1', true, 'u1')
     let subscribed = true
@@ -531,11 +503,6 @@ describe('TimelineScanSupervisor', () => {
     sup.sync()
     expect(sup.instanceIds).toEqual(['inst1'])
     subscribed = false
-    sup.sync()
-    expect(sup.instanceIds).toEqual([])
-    subscribed = true
-    sup.sync()
-    m.setAccess(false)
     sup.sync()
     expect(sup.instanceIds).toEqual([])
     await sup.stop()
@@ -860,9 +827,6 @@ describe('timelineScanBlocker', () => {
     const { setEntitlementsHook, getScannerEntitlements } = await import('../entitlements-hooks.js')
     expect(timelineScanBlocker('inst1')).toBe('off')
     m.store.setTimelineScanEnabled('inst1', true, 'u1')
-    m.setAccess(false)
-    expect(timelineScanBlocker('inst1')).toBe('no_access')
-    m.setAccess(true)
     expect(timelineScanBlocker('inst1')).toBe('no_account')
     const token = m.signIn('r', { signedIn: false })
     m.store.setTimelineScanAccount('inst1', token)

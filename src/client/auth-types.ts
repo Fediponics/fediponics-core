@@ -27,8 +27,8 @@ export interface AuthStatus {
   subscription_active?: boolean
   // SaaS-only: unix seconds of the instance's first activation; null if not activated.
   instance_activated_at?: number | null
-  // Experimental, hidden unless the instance has access (see hasTimelineScanAccess).
-  timeline_scan?: boolean
   // Switched on with an account it can run as now: the tab's green dot.
   timeline_scan_active?: boolean
+  // Switched on (even if blocked), or with matches awaiting review: the tab's badge.
+  timeline_scan_in_use?: boolean
 }

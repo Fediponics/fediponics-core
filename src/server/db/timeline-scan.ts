@@ -23,27 +23,6 @@ registerPinnableFeature({
   keepsToken: (instanceId) => getRow(instanceId)?.ephemeral_token_mode !== 1,
 })
 
-// ── Access: experimental, so off unless TIMELINE_SCAN_ENABLED=1; a deployment can set its own rule ──
-
-let accessHook: ((instanceId: string) => boolean) | null = null
-
-export function setTimelineScanAccessHook(fn: ((instanceId: string) => boolean) | null): void {
-  accessHook = fn
-}
-
-export function hasTimelineScanAccess(instanceId: string): boolean {
-  return accessHook ? accessHook(instanceId) : process.env.TIMELINE_SCAN_ENABLED === '1'
-}
-
-// Lets go of the account of every instance that lost access, as the pin
-// would otherwise keep its token stored. Returns those instances.
-export function releaseTimelineScanWithoutAccess(): string[] {
-  const ids = (db.prepare('SELECT instance_id FROM timeline_scan_config WHERE preferred_token_id IS NOT NULL').pluck().all() as string[])
-    .filter((id) => !hasTimelineScanAccess(id))
-  for (const id of ids) releaseTimelineScanAccount(id)
-  return ids
-}
-
 // ── Config and account ──
 
 export interface TimelineScanConfig {
@@ -362,12 +341,11 @@ export function getConnection(instanceId: string): Connection | null {
   }
 }
 
-// Instances the worker should be streaming: with access, switched on
-// and with a usable account. A different token or scope means reconnecting.
+// Instances the worker should be streaming: switched on and with a usable account. A different token or scope means reconnecting.
 export function listActiveStreams(): { instanceId: string; tokenId: string; scope: ScanScope }[] {
   const rows = db.prepare('SELECT instance_id, scope FROM timeline_scan_config WHERE enabled = 1').all() as { instance_id: string; scope: ScanScope }[]
   return rows.flatMap((r) => {
-    const conn = hasTimelineScanAccess(r.instance_id) ? getConnection(r.instance_id) : null
+    const conn = getConnection(r.instance_id)
     return conn ? [{ instanceId: r.instance_id, tokenId: conn.tokenId, scope: r.scope }] : []
   })
 }

@@ -1,5 +1,5 @@
 import {
-  getTimelineScanConfig, hasTimelineScanAccess, latestStreamHeartbeat, timelineScanAccountDetails, timelineScanTokenReadable,
+  countPosts, getTimelineScanConfig, latestStreamHeartbeat, timelineScanAccountDetails, timelineScanTokenReadable,
   type AccountDetails, type TimelineScanConfig,
 } from '../db/timeline-scan.js'
 import { getScannerEntitlementsMany } from '../entitlements-hooks.js'
@@ -11,7 +11,6 @@ export type { StreamHealth, TimelineScanBlocker }
 
 export interface TimelineScanStatus {
   blocker: TimelineScanBlocker | null
-  has_access: boolean
   plan_allows: boolean
   account: AccountDetails
 }
@@ -24,14 +23,12 @@ export function timelineScanStatuses(configs: Pick<TimelineScanConfig, 'instance
   const plans = getScannerEntitlementsMany(ids)
   const accounts = timelineScanAccountDetails(ids)
   return new Map(configs.map((c) => {
-    const has_access = hasTimelineScanAccess(c.instance_id)
     const plan_allows = plans.get(c.instance_id)?.timelineScanEnabled === true
     const account = accounts.get(c.instance_id)!
     const blocker: TimelineScanBlocker | null = !c.enabled ? 'off'
-      : !has_access ? 'no_access'
       : !plan_allows ? 'plan'
       : account.state === 'ok' ? null : account.state
-    return [c.instance_id, { blocker, has_access, plan_allows, account }]
+    return [c.instance_id, { blocker, plan_allows, account }]
   }))
 }
 
@@ -72,8 +69,13 @@ export function timelineScanBlocker(instanceId: string, config: TimelineScanConf
   return timelineScanBlockers([config]).get(instanceId)!
 }
 
-// Switched on, with access, allowed by the plan, and with an account it can run
+// Switched on, allowed by the plan, and with an account it can run
 // as now, whose token decrypts. For one instance's own session, not polled lists.
 export function timelineScanRunnable(instanceId: string): boolean {
   return timelineScanBlocker(instanceId) === null && timelineScanTokenReadable(instanceId)
+}
+
+// Switched on (even if blocked), or with matches still awaiting review.
+export function timelineScanInUse(instanceId: string): boolean {
+  return getTimelineScanConfig(instanceId).enabled || countPosts(instanceId, 'review') > 0
 }

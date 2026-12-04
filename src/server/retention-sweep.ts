@@ -1,16 +1,15 @@
 import * as Sentry from '@sentry/node'
 import { pruneDomainRdapCache, pruneExpiredSessions, pruneIpqsCache, pruneSfsCache } from './db/index.js'
-import { pruneTimelineScanDailyStats, pruneTimelineScanPosts, releaseTimelineScanWithoutAccess } from './db/timeline-scan.js'
+import { pruneTimelineScanDailyStats, pruneTimelineScanPosts } from './db/timeline-scan.js'
 
 const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
 
 export type RetentionTask = () => Promise<void>
 
-// Matches and daily totals past their retention, and the stored account of an instance that lost access.
+// Matches and daily totals past their retention.
 async function pruneTimelineScan(): Promise<void> {
   pruneTimelineScanPosts()
   pruneTimelineScanDailyStats()
-  releaseTimelineScanWithoutAccess()
 }
 
 // Deletes expired rows once a day. The caches otherwise prune only when

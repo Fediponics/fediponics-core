@@ -16,8 +16,7 @@ import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
 import { timelineScanRouter } from './timeline-scan-routes.js'
-import { hasTimelineScanAccess } from './db/timeline-scan.js'
-import { timelineScanRunnable } from './timeline-scan/runnable.js'
+import { timelineScanInUse, timelineScanRunnable } from './timeline-scan/runnable.js'
 import { TimelineScanSupervisor } from './timeline-scan/supervisor.js'
 import {
   getSessionById,
@@ -422,7 +421,10 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       scope: session.token.scope,
       app_role: getAppRole(session),
       instance_color: session.token.color,
-      ...timelineScanAuthStatus(session.instance.id),
+      // The Timeline Scan tab's green dot.
+      timeline_scan_active: timelineScanRunnable(session.instance.id),
+      // Its review-count badge, so instances that never use it don't poll.
+      timeline_scan_in_use: timelineScanInUse(session.instance.id),
       ...hooks.authStatusExtra?.(session),
     })
   })
@@ -572,11 +574,6 @@ export function reconcileSingleInstance(multiTenant: boolean): void {
     )
     process.exit(1)
   }
-}
-
-// /auth/status fields for the Timeline Scan tab: whether it shows, and its green dot.
-function timelineScanAuthStatus(instanceId: string): { timeline_scan: boolean; timeline_scan_active: boolean } {
-  return { timeline_scan: hasTimelineScanAccess(instanceId), timeline_scan_active: timelineScanRunnable(instanceId) }
 }
 
 // Initialise encryption, run at-rest migration, start listening, boot
