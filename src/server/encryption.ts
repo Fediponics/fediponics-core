@@ -12,6 +12,11 @@ let _key: Buffer | null = null
  * Generate a key with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
  */
 export function initEncryption(): void {
+  _key = loadKeyFromEnv()
+  console.log('[encryption] Loaded encryption key from environment')
+}
+
+function loadKeyFromEnv(): Buffer {
   const keyB64 = process.env.FEDIPONICS_ENCRYPTION_KEY
   if (!keyB64) {
     throw new Error(
@@ -24,12 +29,16 @@ export function initEncryption(): void {
   if (key.byteLength !== 32) {
     throw new Error('[encryption] FEDIPONICS_ENCRYPTION_KEY must be a base64-encoded 32-byte value')
   }
-  _key = key
-  console.log('[encryption] Loaded encryption key from environment')
+  return key
 }
 
+// Tests only: many touch a hashed cache without calling initEncryption().
+// Elsewhere a missing initEncryption() (and its boot canary) must fail loudly.
 function requireKey(): Buffer {
-  if (!_key) throw new Error('[encryption] Not initialized — call initEncryption() first')
+  if (!_key) {
+    if (!process.env.VITEST) throw new Error('[encryption] Not initialized — call initEncryption() first')
+    _key = loadKeyFromEnv()
+  }
   return _key
 }
 

@@ -654,6 +654,29 @@ describe('initializeEncryptionAtBoot', () => {
     exitSpy.mockRestore()
   })
 
+  it('catches a wrong key via an encrypted HMAC secret when no other encrypted row exists', async () => {
+    process.env.DB_PATH = ':memory:'
+    vi.resetModules()
+    process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+    const { initEncryption, encrypt } = await import('./encryption.js')
+    initEncryption()
+    const { setAppSetting } = await import('./db/index.js')
+    setAppSetting('ipqs_cache_key_secret', encrypt('ab'.repeat(32)))
+
+    const { initializeEncryptionAtBoot } = await import('./create-app.js')
+    const wrongKey = crypto.randomBytes(32).toString('base64')
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await initializeEncryptionAtBoot(async () => {
+      process.env.FEDIPONICS_ENCRYPTION_KEY = wrongKey
+    })
+
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    consoleSpy.mockRestore()
+    exitSpy.mockRestore()
+  })
+
   it('skips the canary and does not exit when no encrypted row exists yet (fresh install)', async () => {
     process.env.DB_PATH = ':memory:'
     vi.resetModules()

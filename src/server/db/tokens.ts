@@ -112,7 +112,10 @@ export function verifyEncryptionKeyAgainstExistingData(): void {
       .get(`${ENC_PREFIX}%`) as { value: string } | undefined) ??
     (db.prepare(
       `SELECT value FROM instance_settings WHERE key IN (${sensitiveKeys.map(() => '?').join(',')}) AND value LIKE ? LIMIT 1`
-    ).get(...sensitiveKeys, `${ENC_PREFIX}%`) as { value: string } | undefined)
+    ).get(...sensitiveKeys, `${ENC_PREFIX}%`) as { value: string } | undefined) ??
+    // HMAC secrets (hmac-secret.ts): a wrong key would otherwise only fail on the first hash.
+    (db.prepare('SELECT value FROM app_settings WHERE value LIKE ? LIMIT 1')
+      .get(`${ENC_PREFIX}%`) as { value: string } | undefined)
   if (!row) return
   try {
     decrypt(row.value)
