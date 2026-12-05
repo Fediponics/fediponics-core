@@ -162,7 +162,7 @@ function usableToken(where: string, ...params: unknown[]): UsableToken | null {
     `SELECT id, access_token, scope, username FROM tokens t WHERE ${where} AND ${USABLE_TOKEN} ORDER BY created_at DESC`
   ).all(...params) as TokenRow[]
   for (const row of rows) {
-    const accessToken = readCredential(row.access_token)
+    const accessToken = readCredential(row.access_token, row.id)
     if (accessToken) return { ...row, accessToken }
   }
   return null
@@ -192,7 +192,7 @@ function chosenToken(instanceId: string, save = true): ChosenToken | null {
      FROM timeline_scan_config c JOIN tokens t ON ${CHOSEN_TOKEN_WHERE} WHERE c.instance_id = @id ORDER BY ${CHOSEN_TOKEN_ORDER}`
   ).all({ id: instanceId, sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as (TokenRow & { preferred_token_id: string | null; signed_in_since: number | null })[]
   for (const { preferred_token_id, ...row } of rows) {
-    const accessToken = readCredential(row.access_token)
+    const accessToken = readCredential(row.access_token, row.id)
     if (!accessToken) continue
     if (save && row.id !== preferred_token_id) db.prepare('UPDATE timeline_scan_config SET preferred_token_id = ? WHERE instance_id = ?').run(row.id, instanceId)
     return { ...row, accessToken }

@@ -31,6 +31,7 @@ import {
   getAllEnabledScannerInstanceIds,
   getAllInstanceUrls,
   migrateEncryptAtRest,
+  reencryptWithCurrentKey,
   verifyEncryptionKeyAgainstExistingData,
   recordWebhookDelivery,
   hasScannerActionForAccount,
@@ -551,6 +552,7 @@ export async function initializeEncryptionAtBoot(resolveEncryptionKey?: () => Pr
     // already copied it into its own module-private variable, and nothing
     // else in the app reads this env var again.
     delete process.env.FEDIPONICS_ENCRYPTION_KEY
+    delete process.env.FEDIPONICS_ENCRYPTION_KEY_PREVIOUS
   } catch (err) {
     console.error(err)
     process.exit(1)
@@ -583,6 +585,7 @@ export async function startServer(app: express.Express, options: StartServerOpti
 
   await initializeEncryptionAtBoot(options.resolveEncryptionKey)
   migrateEncryptAtRest()
+  reencryptWithCurrentKey()
   reconcileSingleInstance(options.multiTenant ?? false)
   loadDisposableDomains().catch(() => {})
   loadDisposableAltDomains().catch(() => {})

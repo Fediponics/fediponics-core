@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { getAppSetting, setAppSetting, setAppSettingIfAbsent } from './app-settings.js'
 import { decrypt, encrypt, isEncrypted } from '../encryption.js'
+import { appSettingContext } from './encryption-contexts.js'
 
 // Build an HMAC-SHA256 hasher backed by a per-install secret in
 // app_settings. Storing only the HMAC means a row carries no recoverable
@@ -11,15 +12,16 @@ export function createHmacHasher(settingKey: string): (value: string) => string 
   let cachedSecret: string | null = null
   const getSecret = (): string => {
     if (cachedSecret) return cachedSecret
+    const context = appSettingContext(settingKey)
     let stored = getAppSetting(settingKey)
     if (!stored) {
       // Re-read, so a process racing us to create the secret ends up with the same one.
-      setAppSettingIfAbsent(settingKey, encrypt(randomBytes(32).toString('hex')))
+      setAppSettingIfAbsent(settingKey, encrypt(randomBytes(32).toString('hex'), context))
       stored = getAppSetting(settingKey)!
     }
-    const secret = decrypt(stored)
+    const secret = decrypt(stored, context)
     // Encrypt a secret stored before secrets were encrypted; its hashes stay valid.
-    if (!isEncrypted(stored)) setAppSetting(settingKey, encrypt(secret))
+    if (!isEncrypted(stored)) setAppSetting(settingKey, encrypt(secret, context))
     cachedSecret = secret
     return secret
   }

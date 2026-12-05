@@ -42,7 +42,7 @@ describe('notification channels', () => {
 
       // Raw row must not contain the plaintext URL.
       const raw = db.default.prepare('SELECT webhook_url FROM notification_channels WHERE id = ?').get(ch.id) as { webhook_url: string }
-      expect(raw.webhook_url.startsWith('enc:v1:')).toBe(true)
+      expect(raw.webhook_url.startsWith('enc:v2:')).toBe(true)
       expect(raw.webhook_url).not.toContain('hooks.slack.com')
     })
 
@@ -167,7 +167,7 @@ describe('notification channels', () => {
       const ch = await db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/OLD')
       await db.updateNotificationChannel(ch.id, instanceId, { webhook_url: 'https://hooks.slack.com/services/NEW' })
       const raw = db.default.prepare('SELECT webhook_url FROM notification_channels WHERE id = ?').get(ch.id) as { webhook_url: string }
-      expect(raw.webhook_url.startsWith('enc:v1:')).toBe(true)
+      expect(raw.webhook_url.startsWith('enc:v2:')).toBe(true)
       expect(raw.webhook_url).not.toContain('NEW')
 
       const dispatch = await db.listEnabledNotificationChannelsForDispatch(instanceId, 'scanner_action')

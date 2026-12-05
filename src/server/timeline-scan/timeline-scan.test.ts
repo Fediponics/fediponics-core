@@ -17,12 +17,13 @@ async function load() {
   const supervisor = await import('./supervisor.js')
   const tokens = await import('../db/tokens.js')
   const { encrypt } = await import('../encryption.js')
+  const { tokenContext } = await import('../db/encryption-contexts.js')
   let n = 0
   // A sign-in token, as core's /auth/callback stores it, with a live session unless signedIn is false.
   const signIn = (username: string, opts: { token?: string; scope?: string; signedIn?: boolean } = {}) => {
     const id = `tok${++n}`
     db.prepare('INSERT INTO tokens (id, instance_id, access_token, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, 'inst1', encrypt(opts.token ?? `${username}-token`), opts.scope ?? FULL, username, 1000 + n)
+      .run(id, 'inst1', encrypt(opts.token ?? `${username}-token`, tokenContext(id)), opts.scope ?? FULL, username, 1000 + n)
     if (opts.signedIn !== false) db.prepare('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, unixepoch())').run(`s${id}`, id)
     return id
   }

@@ -49,7 +49,7 @@ describe('createHmacHasher', () => {
     const stored = getAppSetting('my_secret_key')
     const { decrypt, isEncrypted } = await import('../encryption.js')
     expect(isEncrypted(stored!)).toBe(true)
-    expect(decrypt(stored!)).toMatch(/^[0-9a-f]{64}$/) // 32 bytes → 64 hex chars
+    expect(decrypt(stored!, 'app_settings:my_secret_key')).toMatch(/^[0-9a-f]{64}$/) // 32 bytes → 64 hex chars
   })
 
   it('encrypts a plaintext secret from before encryption, keeping its hashes', () => {
@@ -59,7 +59,7 @@ describe('createHmacHasher', () => {
     expect(createHmacHasher('legacy_key')('value')).toBe(expected)
     const stored = getAppSetting('legacy_key')!
     expect(stored).not.toBe(legacy)
-    expect(stored.startsWith('enc:v1:')).toBe(true)
+    expect(stored.startsWith('enc:v2:')).toBe(true)
     // A fresh hasher reads the encrypted secret back to the same hashes.
     expect(createHmacHasher('legacy_key')('value')).toBe(expected)
   })

@@ -95,7 +95,9 @@ async function setup() {
   const instanceId = globalThis.crypto.randomUUID();
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://example.social', 'cid', 'csec')
 
-  rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(globalThis.crypto.randomUUID(), instanceId, encrypt('test-token'), 'Bearer', 'read write admin:read admin:write')
+  const { tokenContext } = await import('./db/encryption-contexts.js')
+  const tokenId = globalThis.crypto.randomUUID()
+  rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read admin:write')
 
   const { runScanForAccountId } = await import('./scanner.js')
   return { db, instanceId, runScanForAccountId }

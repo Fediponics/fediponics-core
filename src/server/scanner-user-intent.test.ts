@@ -684,7 +684,7 @@ describe('GET /auth/callback — keeps a stronger stored token', () => {
 
   function storedToken(rawDb: typeof import('./db/index.js').default, tokenId: string) {
     const row = rawDb.prepare('SELECT access_token, scope FROM tokens WHERE id = ?').get(tokenId) as { access_token: string; scope: string }
-    return { token: env.db.readCredential(row.access_token), scope: row.scope }
+    return { token: env.db.readCredential(row.access_token, tokenId), scope: row.scope }
   }
 
   it('keeps the stored write token, revokes the new read-only one, and skips re-consent', async () => {

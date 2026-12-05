@@ -368,9 +368,10 @@ describe('runStaffReverifyTick', () => {
   // Simulates the user re-signing in while the check is in flight: new token ciphertext, new session.
   async function signInAgainDuringCheck(tokenId: string, respond: () => Response) {
     const { encrypt } = await import('./encryption.js')
+    const { tokenContext } = await import('./db/encryption-contexts.js')
     let newSessionId = ''
     instanceFetchSpy.mockImplementation(async () => {
-      env.rawDb.prepare('UPDATE tokens SET access_token = ?, staff_verified_at = NULL WHERE id = ?').run(encrypt('fresh-token'), tokenId)
+      env.rawDb.prepare('UPDATE tokens SET access_token = ?, staff_verified_at = NULL WHERE id = ?').run(encrypt('fresh-token', tokenContext(tokenId)), tokenId)
       newSessionId = await env.db.createSession(tokenId)
       return respond()
     })

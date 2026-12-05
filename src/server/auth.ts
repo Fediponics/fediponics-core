@@ -82,12 +82,12 @@ function scopeList(scope: string): string[] {
 // The stored token if it grants more than `newScope` and verifies as `username`.
 // Null when unverifiable: the new token just worked, and re-consent can restore scope.
 async function strongerStoredToken(
-  instanceUrl: string, username: string, stored: { access_token: string; scope: string | null } | undefined, newScope: string,
+  instanceUrl: string, username: string, stored: { id: string; access_token: string; scope: string | null } | undefined, newScope: string,
 ): Promise<string | null> {
   if (!stored?.scope) return null
   if (!scopeList(newScope).every(s => tokenHasScope(stored.scope, s))) return null
   if (scopeList(stored.scope).every(s => tokenHasScope(newScope, s))) return null
-  const token = readCredential(stored.access_token)
+  const token = readCredential(stored.access_token, stored.id)
   if (!token) return null
   const check = await verifyCredentials(instanceUrl, token)
   if (check.result !== 'account' || check.account.username?.toLowerCase() !== username.toLowerCase()) return null
@@ -618,7 +618,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // scope so auto-elevate below can restore write access the stored
     // token already had (downgradeToken clears scope specifically to
     // block this).
-    const existingTokenEarly = db.prepare('SELECT app_user_id, access_token, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { app_user_id: string | null; access_token: string; scope: string | null } | undefined
+    const existingTokenEarly = db.prepare('SELECT id, app_user_id, access_token, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { id: string; app_user_id: string | null; access_token: string; scope: string | null } | undefined
 
     // Link only on an explicit POST /auth/link, and only while the app user
     // that asked for it still holds this browser's session. Any other flow
@@ -1020,7 +1020,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       else res.status(403).json({ error: DELETE_INSTANCE_FORBIDDEN })
       return
     }
-    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: readCredential(target.access_token) })
+    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: readCredential(target.access_token, target_token_id) })
     if (allowed !== 'allowed') {
       refuseInstanceDeletion(res, allowed)
       return

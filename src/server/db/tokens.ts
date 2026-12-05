@@ -1,8 +1,9 @@
 import db from './client.js'
-import { decrypt, ENC_PREFIX } from '../encryption.js'
+import { decrypt } from '../encryption.js'
+import { tokenContext } from './encryption-contexts.js'
 import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS, logSessionsEnded } from './sessions.js'
-import { SENSITIVE_INSTANCE_KEYS, clearInstanceCredentials } from './instances.js'
+import { clearInstanceCredentials } from './instances.js'
 import { nowUnix } from './time.js'
 import { ensureScannerConfigRow } from './scanner-config.js'
 
@@ -26,7 +27,7 @@ function* usableTokenRows(instanceId: string, preferredId: string | null, column
   const rows = db.prepare(`SELECT ${columns} FROM tokens WHERE instance_id = ? AND ${storedTokenSql()} ORDER BY (id = ?) DESC, created_at DESC`)
     .all(instanceId, preferredId) as Record<string, unknown>[]
   for (const row of rows) {
-    const accessToken = readCredential(row.access_token as string)
+    const accessToken = readCredential(row.access_token as string, row.id as string)
     if (accessToken) yield { ...row, accessToken }
   }
 }
@@ -52,15 +53,16 @@ export function countStoredTokensForInstance(instanceId: string): number {
   return db.prepare(`SELECT COUNT(*) FROM tokens WHERE instance_id = ? AND ${storedTokenSql()}`).pluck().get(instanceId) as number
 }
 
-// '' = erased by clearStoredCredential; null = can't be decrypted.
-export function readCredential(stored: string): string | null {
-  try { return decrypt(stored) } catch { return null }
+// '' = erased by clearStoredCredential; null = can't be decrypted, or was
+// copied in from another token's row.
+export function readCredential(stored: string, tokenId: string): string | null {
+  try { return decrypt(stored, tokenContext(tokenId)) } catch { return null }
 }
 
 // Mastodon hands back an existing token for the same app, user and scopes,
 // so a token from a refused sign-in may be one already stored here.
 export function isStoredToken(instanceId: string, accessToken: string): boolean {
-  for (const row of usableTokenRows(instanceId, null, 'access_token')) {
+  for (const row of usableTokenRows(instanceId, null, 'id, access_token')) {
     if (row.accessToken === accessToken) return true
   }
   return false
@@ -89,44 +91,6 @@ export function resolvePreferredOrLatestToken(instanceId: string, preferredId: s
     app_user_id: row.app_user_id as string | null,
     is_instance_admin: row.is_instance_admin as number | null,
   }
-}
-
-// Boot-time canary: confirms the just-loaded encryption key actually
-// decrypts existing production data, not just that it's a well-formed
-// 32-byte value. A self encrypt-then-decrypt round trip on a fresh string
-// would NOT catch this — it's internally consistent by construction and
-// always passes even with a completely wrong key. Checks tokens, instance
-// client secrets, and sensitive instance_settings (everything
-// migrateEncryptAtRest ever encrypts, see db/encryption-migration.ts) since
-// a DB can hold an encrypted instance row with zero tokens (e.g. onboarding
-// started but no completed OAuth login yet) — checking only `tokens` would
-// let a wrong key pass boot undetected in that case. Skipped only when none
-// of those tables have an encrypted row yet — a fresh install, which also
-// means neither log line below appears.
-export function verifyEncryptionKeyAgainstExistingData(): void {
-  const sensitiveKeys = [...SENSITIVE_INSTANCE_KEYS]
-  const row =
-    (db.prepare('SELECT access_token AS value FROM tokens WHERE access_token LIKE ? ORDER BY created_at DESC LIMIT 1')
-      .get(`${ENC_PREFIX}%`) as { value: string } | undefined) ??
-    (db.prepare('SELECT client_secret AS value FROM instances WHERE client_secret LIKE ? ORDER BY created_at DESC LIMIT 1')
-      .get(`${ENC_PREFIX}%`) as { value: string } | undefined) ??
-    (db.prepare(
-      `SELECT value FROM instance_settings WHERE key IN (${sensitiveKeys.map(() => '?').join(',')}) AND value LIKE ? LIMIT 1`
-    ).get(...sensitiveKeys, `${ENC_PREFIX}%`) as { value: string } | undefined) ??
-    // HMAC secrets (hmac-secret.ts): a wrong key would otherwise only fail on the first hash.
-    (db.prepare('SELECT value FROM app_settings WHERE value LIKE ? LIMIT 1')
-      .get(`${ENC_PREFIX}%`) as { value: string } | undefined)
-  if (!row) return
-  try {
-    decrypt(row.value)
-  } catch (err) {
-    throw new Error(
-      '[encryption] Resolved key failed to decrypt existing data — this is not the key that encrypted ' +
-      `production rows. Refusing to start. (${err instanceof Error ? err.message : String(err)})`,
-      { cause: err }
-    )
-  }
-  console.log('[encryption] Canary passed — resolved key decrypts existing data')
 }
 
 // The bot scanner's effective token: preferred if still valid, else latest.

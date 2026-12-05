@@ -1,5 +1,6 @@
 import db from './client.js'
 import { encrypt, decrypt } from '../encryption.js'
+import { instanceAppSecretContext, instanceSettingContext } from './encryption-contexts.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
 import { escapeLikePattern } from './like-utils.js'
@@ -195,11 +196,11 @@ export function recordSignInFailure(instanceId: string, failCode: string): void 
   `).run({ failCode, now: nowUnix(), turnedAway, instanceId })
 }
 
-export function previousApp(row: Record<string, unknown>): Pick<Instance, 'prev_client_id' | 'prev_client_secret'> {
+export function previousApp(row: Record<string, unknown>, instanceId: string): Pick<Instance, 'prev_client_id' | 'prev_client_secret'> {
   const rawSecret = row.prev_client_secret as string | null
   return {
     prev_client_id: (row.prev_client_id as string | null) || null,
-    prev_client_secret: rawSecret ? decrypt(rawSecret) : null,
+    prev_client_secret: rawSecret ? decrypt(rawSecret, instanceAppSecretContext(instanceId)) : null,
   }
 }
 
@@ -213,10 +214,10 @@ export function getInstanceById(instanceId: string): Instance | null {
     id: row.id as string,
     instance_url: row.instance_url as string,
     client_id: row.client_id as string,
-    client_secret: rawSecret != null ? decrypt(rawSecret) : null,
+    client_secret: rawSecret != null ? decrypt(rawSecret, instanceAppSecretContext(row.id as string)) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
-    ...previousApp(row),
+    ...previousApp(row, row.id as string),
   }
 }
 
@@ -230,10 +231,10 @@ export function getInstanceByUrl(instanceUrl: string): Instance | null {
     id: row.id as string,
     instance_url: row.instance_url as string,
     client_id: row.client_id as string | null,
-    client_secret: rawSecret != null ? decrypt(rawSecret) : null,
+    client_secret: rawSecret != null ? decrypt(rawSecret, instanceAppSecretContext(row.id as string)) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
-    ...previousApp(row),
+    ...previousApp(row, row.id as string),
   }
 }
 
@@ -282,7 +283,7 @@ export function insertInstance(instanceUrl: string, clientId: string, clientSecr
   const id = newId()
   setUpNewInstance(id, () => {
     db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
-      .run(id, instanceUrl, clientId, encrypt(clientSecret), scope)
+      .run(id, instanceUrl, clientId, encrypt(clientSecret, instanceAppSecretContext(id)), scope)
   })
   return getInstanceByUrl(instanceUrl)!
 }
@@ -342,7 +343,7 @@ export function updateInstanceCredentials(instanceId: string, clientId: string, 
       prev_client_secret = CASE WHEN client_id != '' AND client_id != ? THEN client_secret ELSE prev_client_secret END,
       client_id = ?, client_secret = ?, registered_scope = ?
     WHERE id = ?
-  `).run(clientId, clientId, clientId, encrypt(clientSecret), scope, instanceId)
+  `).run(clientId, clientId, clientId, encrypt(clientSecret, instanceAppSecretContext(instanceId)), scope, instanceId)
 }
 
 // Includes the previous OAuth app kept for revoking older tokens: with no
@@ -378,14 +379,14 @@ export function getInstanceSetting(instanceUrl: string, key: InstanceSettingKey)
     .prepare('SELECT value FROM instance_settings WHERE instance_url = ? AND key = ?')
     .get(instanceUrl, key) as { value: string } | undefined
   if (!row) return null
-  return SENSITIVE_INSTANCE_KEYS.has(key) ? decrypt(row.value) : row.value
+  return SENSITIVE_INSTANCE_KEYS.has(key) ? decrypt(row.value, instanceSettingContext(key, instanceUrl)) : row.value
 }
 
 export function setInstanceSetting(instanceUrl: string, key: InstanceSettingKey, value: string | null): void {
   if (value === null) {
     db.prepare('DELETE FROM instance_settings WHERE instance_url = ? AND key = ?').run(instanceUrl, key)
   } else {
-    const stored = SENSITIVE_INSTANCE_KEYS.has(key) ? encrypt(value) : value
+    const stored = SENSITIVE_INSTANCE_KEYS.has(key) ? encrypt(value, instanceSettingContext(key, instanceUrl)) : value
     db.prepare(`
       INSERT INTO instance_settings (instance_url, key, value) VALUES (?, ?, ?)
       ON CONFLICT (instance_url, key) DO UPDATE SET value = excluded.value

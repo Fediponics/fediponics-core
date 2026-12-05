@@ -611,8 +611,10 @@ describe('initializeEncryptionAtBoot', () => {
     const instanceId = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
       .run(instanceId, 'https://test.social', 'cid', 'csec')
+    const { tokenContext } = await import('./db/encryption-contexts.js')
+    const tokenId = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
-      .run(globalThis.crypto.randomUUID(), instanceId, encrypt('super-secret-token'), 'Bearer', 'read')
+      .run(tokenId, instanceId, encrypt('super-secret-token', tokenContext(tokenId)), 'Bearer', 'read')
 
     const { initializeEncryptionAtBoot } = await import('./create-app.js')
     const wrongKey = crypto.randomBytes(32).toString('base64')
@@ -637,8 +639,10 @@ describe('initializeEncryptionAtBoot', () => {
     initEncryption()
     const rawDb = (await import('./db/index.js')).default
     // No token row — e.g. onboarding started but no OAuth login completed yet.
+    const { instanceAppSecretContext } = await import('./db/encryption-contexts.js')
+    const instanceId = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
-      .run(globalThis.crypto.randomUUID(), 'https://test.social', 'cid', encrypt('csec'))
+      .run(instanceId, 'https://test.social', 'cid', encrypt('csec', instanceAppSecretContext(instanceId)))
 
     const { initializeEncryptionAtBoot } = await import('./create-app.js')
     const wrongKey = crypto.randomBytes(32).toString('base64')
@@ -661,7 +665,8 @@ describe('initializeEncryptionAtBoot', () => {
     const { initEncryption, encrypt } = await import('./encryption.js')
     initEncryption()
     const { setAppSetting } = await import('./db/index.js')
-    setAppSetting('ipqs_cache_key_secret', encrypt('ab'.repeat(32)))
+    const { appSettingContext } = await import('./db/encryption-contexts.js')
+    setAppSetting('ipqs_cache_key_secret', encrypt('ab'.repeat(32), appSettingContext('ipqs_cache_key_secret')))
 
     const { initializeEncryptionAtBoot } = await import('./create-app.js')
     const wrongKey = crypto.randomBytes(32).toString('base64')
