@@ -58,8 +58,10 @@ describe('remote shared signals hook', () => {
 
   it('does not send an account the server would skip', async () => {
     const { fetchImpl, calls } = fakeFetch(() => ({ status: 200, body: { contributions: {}, skipped: [] } }))
-    await hookWith(fetchImpl).scoreBatch(ctx([adminAccount('1', { note: 'x'.repeat(10_001) }), adminAccount('2')]))
+    const out = await hookWith(fetchImpl).scoreBatch(ctx([adminAccount('1', { note: 'x'.repeat(10_001) }), adminAccount('2')]))
     expect(calls[0].body.accounts!.map((a) => a.id)).toEqual(['2'])
+    // Left unscored, so approvals hold off for it alone.
+    expect([...out.unscored ?? []]).toEqual(['1'])
   })
 
   it('stops at sharing_off, which only the instance\'s settings can fix', async () => {
@@ -129,6 +131,27 @@ describe('remote shared signals hook', () => {
     const { fetchImpl, calls } = fakeFetch(() => ({ status: 429, body: { error: 'Too many requests', code: 'rate_limited' } }))
     await hookWith(fetchImpl).scoreBatch(ctx(accounts))
     expect(calls).toHaveLength(1)
+  })
+
+  it('marks the batch unscored when the API went unanswered, but not when it refused the account', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const accounts = [adminAccount('1'), adminAccount('2')]
+    const unscored = async (f: typeof fetch) => [...(await hookWith(f).scoreBatch(ctx(accounts))).unscored ?? []]
+    const down = vi.fn(async () => { throw new TypeError('fetch failed') }) as unknown as typeof fetch
+    expect(await unscored(down)).toEqual(['1', '2'])
+    expect(await unscored(fakeFetch(() => ({ status: 500, body: {} })).fetchImpl)).toEqual(['1', '2'])
+    expect(await unscored(fakeFetch(() => ({ status: 400, body: { error: 'Too big', code: 'invalid_request' } })).fetchImpl)).toEqual(['1', '2'])
+    expect(await unscored(fakeFetch(() => ({ status: 429, body: { error: 'Slow down', code: 'rate_limited' } })).fetchImpl)).toEqual(['1', '2'])
+    // Out of lookups for today: the signals exist, we just couldn't get them.
+    expect(await unscored(fakeFetch(() => ({ status: 429, body: { error: 'Daily limit', code: 'daily_limit' } })).fetchImpl)).toEqual(['1', '2'])
+    expect(await unscored(fakeFetch(() => ({ status: 403, body: { error: 'Not yet approved', code: 'not_approved' } })).fetchImpl)).toEqual([])
+    expect(await unscored(fakeFetch(() => ({ status: 200, body: { contributions: {} } })).fetchImpl)).toEqual([])
+  })
+
+  it('marks accounts the server skipped as unscored', async () => {
+    const { fetchImpl } = fakeFetch(() => ({ status: 200, body: { contributions: {}, skipped: ['2', 'not-ours'] } }))
+    const out = await hookWith(fetchImpl).scoreBatch(ctx([adminAccount('1'), adminAccount('2')]))
+    expect([...out.unscored ?? []]).toEqual(['2'])
   })
 
   it('treats "not approved" as a quiet stop for contributions', async () => {

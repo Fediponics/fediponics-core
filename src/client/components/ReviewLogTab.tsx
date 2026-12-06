@@ -38,7 +38,8 @@ function saveSortPref(key: SortKey, dir: SortDir) {
 }
 
 function sortResults(results: AccountScanResult[], key: SortKey, dir: SortDir): AccountScanResult[] {
-  const filtered = results.filter((r) => r.predicted_action === 'none')
+  // Accounts the scanner approved stay listed: like 'none', nothing was taken against them.
+  const filtered = results.filter((r) => r.predicted_action === 'none' || r.predicted_action === 'approved')
   return [...filtered].sort((a, b) => {
     if (key === 'score') return dir === 'desc' ? b.score - a.score : a.score - b.score
     if (key === 'username') {

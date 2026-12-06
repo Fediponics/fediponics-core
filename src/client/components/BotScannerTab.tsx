@@ -21,6 +21,9 @@ import { ScannerStatusBanners } from './scanner/ScannerStatusBanners.tsx'
 import { ScannerActionRow } from './scanner/ScannerActionRow.tsx'
 import { SIGNAL_FOCUS_PARAM, signalFilterText, ipqsSigs } from './scanner/scoring-signal-defs.ts'
 import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
+import { RejectWarningModal, ApproveWarningModal, RejectUnavailableModal } from './scanner/RejectWarningModal.tsx'
+import { registrationModeOf, type RegistrationMode } from '../../shared/registration-mode.ts'
+import { PendingRejectSlider } from './scanner/PendingRejectSlider.tsx'
 import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
 import SharedSignalsStatus from './scanner/SharedSignalsStatus.tsx'
 import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
@@ -93,6 +96,18 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   // countdowns tick themselves (TimeRemaining).
   const isRateLimited = useIsFuture(config?.rate_limited_until ? Date.parse(config.rate_limited_until) : null)
   const [actionMessagesOpen, setActionMessagesOpen] = useState(false)
+  const [unavailableAction, setUnavailableAction] = useState<'reject' | 'approve' | null>(null)
+  // 'unknown' (lookup failed) doesn't block: with no queue, neither ever fires.
+  const [registrationMode, setRegistrationMode] = useState<RegistrationMode>('unknown')
+  useEffect(() => {
+    apiFetch('/api/v2/instance', { silent: true })
+      .then((r) => r.ok ? r.json() : null)
+      // The proxy returns Mastodon's instance JSON unwrapped.
+      .then((json) => setRegistrationMode(registrationModeOf(json)))
+      .catch(() => {})
+  }, [instanceUrl])
+  // Closed sign-ups still queue invitees that need approval.
+  const rejectUnavailable = registrationMode === 'open'
   const [guideOpen, setGuideOpen] = useState(() => {
     try { return localStorage.getItem('botScanner.guideSeen') !== '1' } catch { return true }
   })
@@ -145,6 +160,15 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
   // Form state
   const form = useScannerFormState()
+  const ladderEnabled = form.silenceEnabled || form.freezeEnabled || form.suspendEnabled
+  const { rejectEnabled, approveEnabled } = form
+  const pendingRulesOn = rejectEnabled || approveEnabled
+  // The lowest enabled ladder step an approve would run straight into.
+  const approveOverlap = !approveEnabled ? undefined : [
+    { on: form.silenceEnabled, score: form.silenceThreshold, label: 'limited' },
+    { on: form.freezeEnabled, score: form.freezeThreshold, label: 'frozen' },
+    { on: form.suspendEnabled, score: form.suspendThreshold, label: 'suspended' },
+  ].find((step) => step.on && step.score <= form.approveThreshold)
   const syncFormRef = useRef(true)
   const configRef = useRef<ScannerConfig | null>(null)
   const formRef = useRef(form)
@@ -612,40 +636,91 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
         {/* Threshold toggles + slider */}
         <div className="pt-3 border-t border-gray-100">
-          <div className="flex items-center gap-4 flex-wrap mb-1">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={form.toggleSilence}
-                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${form.silenceEnabled ? 'bg-orange-400' : 'bg-gray-200'}`}
-              >
-                <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${form.silenceEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
-              </button>
-              <label className={`text-xs font-medium ${form.silenceEnabled ? 'text-orange-600' : 'text-gray-400'}`}>Silence/limit</label>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={form.toggleFreeze}
-                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${form.freezeEnabled ? 'bg-yellow-400' : 'bg-gray-200'}`}
-              >
-                <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${form.freezeEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
-              </button>
-              <label className={`text-xs font-medium ${form.freezeEnabled ? 'text-yellow-600' : 'text-gray-400'}`}>Freeze</label>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={form.toggleSuspend}
-                className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${form.suspendEnabled ? 'bg-red-400' : 'bg-gray-200'}`}
-              >
-                <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${form.suspendEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
-              </button>
-              <label className={`text-xs font-medium ${form.suspendEnabled ? 'text-red-600' : 'text-gray-400'}`}>Suspend</label>
-            </div>
-          </div>
-          <ThresholdSlider
-            silenceThreshold={form.silenceThreshold} setSilenceThreshold={form.setSilenceThreshold} silenceEnabled={form.silenceEnabled}
-            freezeThreshold={form.freezeThreshold} setFreezeThreshold={form.setFreezeThreshold} freezeEnabled={form.freezeEnabled}
-            suspendThreshold={form.suspendThreshold} setSuspendThreshold={form.setSuspendThreshold} suspendEnabled={form.suspendEnabled}
-          />
+          {(() => {
+            // One switch; `blocked` dims it and routes the click to an explanation instead.
+            const toggle = (key: string, label: string, on: boolean, onClick: () => void, onBg: string, onText: string, blocked = false) => (
+              <div key={key} className="flex items-center gap-2" title={blocked ? 'Needs sign-up approvals turned on in Mastodon — click for details' : undefined}>
+                <button
+                  onClick={onClick}
+                  aria-disabled={blocked}
+                  className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${on ? onBg : 'bg-gray-200'} ${blocked ? 'opacity-50 cursor-help' : ''}`}
+                >
+                  <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${on ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
+                </button>
+                <label className={`text-xs font-medium ${on ? onText : 'text-gray-400'}`}>{label}</label>
+              </div>
+            )
+            // Turning approve/reject on is blocked without an approval queue; turning one off never is.
+            const pendingToggle = (action: 'approve' | 'reject', label: string, on: boolean, onToggle: () => void, onBg: string, onText: string) => {
+              const blocked = rejectUnavailable && !on
+              return toggle(action, label, on, () => blocked ? setUnavailableAction(action) : onToggle(), onBg, onText, blocked)
+            }
+            const pill = (text: string, cls: string) => (
+              <span className={`inline-flex items-center rounded-full font-semibold text-xs px-2 py-0.5 ${cls}`}>{text}</span>
+            )
+            // Without an approval queue the pending group can never apply; it stays
+            // only while one of its rules is still on, so it can be turned off.
+            const showPending = !rejectUnavailable || pendingRulesOn
+            return (
+              <div className="space-y-1">
+                {/* Accounts awaiting approval: approve / reject */}
+                {showPending && <div className={`border-l-2 pl-3 ${pendingRulesOn ? 'border-violet-200' : 'border-gray-100'}`}>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    {pill('Awaiting approval', pendingRulesOn ? 'bg-violet-100 text-violet-700' : 'bg-gray-100 text-gray-500')}
+                    {pendingToggle('approve', 'Approve', approveEnabled, form.toggleApprove, 'bg-emerald-500', 'text-emerald-700')}
+                    {pendingToggle('reject', 'Reject', rejectEnabled, form.toggleReject, 'bg-violet-500', 'text-violet-700')}
+                  </div>
+                  <p className="text-xs text-gray-500 mt-1">
+                    {!pendingRulesOn
+                      ? 'Off: accounts awaiting approval follow the line below, like every other account.'
+                      : approveEnabled && rejectEnabled
+                        ? 'Approved at or below the green score, rejected at or above the purple one; in between, left in the queue for a moderator.'
+                        : approveEnabled
+                          ? 'Approved at or below this score; above it, left in the queue for a moderator.'
+                          : 'Rejected at or above this score; below it, left in the queue for a moderator.'}
+                  </p>
+                  {pendingRulesOn && (
+                    <PendingRejectSlider
+                      rejectEnabled={rejectEnabled} rejectThreshold={form.rejectThreshold} setRejectThreshold={form.setRejectThreshold}
+                      approveEnabled={approveEnabled} approveThreshold={form.approveThreshold} setApproveThreshold={form.setApproveThreshold}
+                    />
+                  )}
+                  {approveOverlap && (
+                    <p className="text-xs text-amber-700 mt-1">
+                      An account approved at {approveOverlap.score}–{form.approveThreshold} is then {approveOverlap.label} straight away.
+                      Set approve below {approveOverlap.score} to avoid that.
+                    </p>
+                  )}
+                </div>}
+                {pendingRulesOn && <p className="text-[11px] text-gray-400 pl-3">↓ once the account is approved</p>}
+                {/* Approved accounts (or every account, with no pending rules): silence / freeze / suspend */}
+                <div className={showPending ? `border-l-2 pl-3 ${pendingRulesOn ? 'border-emerald-200' : 'border-gray-100 pt-2'}` : ''}>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    {/* The pill only distinguishes this group from the pending one. */}
+                    {showPending && (pendingRulesOn ? pill('Approved', 'bg-emerald-100 text-emerald-700') : pill('All accounts', 'bg-gray-100 text-gray-600'))}
+                    {toggle('silence', 'Silence/limit', form.silenceEnabled, form.toggleSilence, 'bg-orange-400', 'text-orange-600')}
+                    {toggle('freeze', 'Freeze', form.freezeEnabled, form.toggleFreeze, 'bg-yellow-400', 'text-yellow-600')}
+                    {toggle('suspend', 'Suspend', form.suspendEnabled, form.toggleSuspend, 'bg-red-400', 'text-red-600')}
+                  </div>
+                  {pendingRulesOn && (
+                    <p className="text-xs text-gray-500 mt-1">
+                      {ladderEnabled
+                        ? 'Silenced, frozen or suspended by score, including on later rescans.'
+                        : 'All off: approved accounts are left alone.'}
+                    </p>
+                  )}
+                  {/* With only pending rules on, this slider would be all "No action" — hide it. */}
+                  {(ladderEnabled || !pendingRulesOn) && (
+                    <ThresholdSlider
+                      silenceThreshold={form.silenceThreshold} setSilenceThreshold={form.setSilenceThreshold} silenceEnabled={form.silenceEnabled}
+                      freezeThreshold={form.freezeThreshold} setFreezeThreshold={form.setFreezeThreshold} freezeEnabled={form.freezeEnabled}
+                      suspendThreshold={form.suspendThreshold} setSuspendThreshold={form.setSuspendThreshold} suspendEnabled={form.suspendEnabled}
+                    />
+                  )}
+                </div>
+              </div>
+            )
+          })()}
         </div>
 
         {/* Action messages — sent to the user via Mastodon when the scanner acts on their account */}
@@ -881,6 +956,24 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
         <SuspendWarningModal
           onCancel={() => form.setShowSuspendWarning(false)}
           onConfirm={form.confirmEnableSuspend}
+        />
+      )}
+      {unavailableAction && rejectUnavailable && (
+        <RejectUnavailableModal
+          action={unavailableAction}
+          instanceUrl={instanceUrl} onClose={() => setUnavailableAction(null)}
+        />
+      )}
+      {form.showApproveWarning && (
+        <ApproveWarningModal
+          onCancel={() => form.setShowApproveWarning(false)}
+          onConfirm={form.confirmEnableApprove}
+        />
+      )}
+      {form.showRejectWarning && (
+        <RejectWarningModal
+          onCancel={() => form.setShowRejectWarning(false)}
+          onConfirm={form.confirmEnableReject}
         />
       )}
     </div>

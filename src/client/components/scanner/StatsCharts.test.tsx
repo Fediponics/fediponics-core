@@ -27,7 +27,7 @@ describe('emptyRow', () => {
   it('builds a zeroed row with the given period and label', () => {
     expect(emptyRow('2025-06', 'Jun')).toEqual({
       label: 'Jun', period: '2025-06', runs: 0, checked: 0, actioned: 0,
-      silenced: 0, frozen: 0, suspended: 0, ipqs_api_calls: 0, ipqs_cache_hits: 0,
+      silenced: 0, frozen: 0, suspended: 0, rejected: 0, approved: 0, ipqs_api_calls: 0, ipqs_cache_hits: 0,
     })
   })
 })

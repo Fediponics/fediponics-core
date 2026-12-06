@@ -168,7 +168,8 @@ export function ScanResultPanel({
   // Excludes entries already manually actioned via Take Action — those aren't
   // predictions anymore, so counting them here would make this summary and
   // the row's own "Current Status" badge visibly disagree.
-  const actioned = preview.filter((e) => e.predicted_action !== 'none' && !statusOverrides.has(e.account_id))
+  const actioned = preview.filter((e) => e.predicted_action !== 'none' && e.predicted_action !== 'approved' && !statusOverrides.has(e.account_id))
+  const approvedCount = preview.filter((e) => e.predicted_action === 'approved' && !statusOverrides.has(e.account_id)).length
 
   return (
     <div className={`border rounded-xl overflow-hidden ${isDry ? 'bg-amber-50 border-amber-200' : 'bg-white border-gray-200'}`}>
@@ -191,8 +192,15 @@ export function ScanResultPanel({
           {actioned.length > 0 && (
             <span className="font-semibold">
               {actioned.filter((e) => e.predicted_action === 'suspended').length} {isDry ? 'would be ' : ''}suspended,{' '}
+              {actioned.filter((e) => e.predicted_action === 'frozen').length} {isDry ? 'would be ' : ''}frozen,{' '}
               {actioned.filter((e) => e.predicted_action === 'silenced').length} {isDry ? 'would be ' : ''}silenced/limited
+              {actioned.some((e) => e.predicted_action === 'rejected') && (
+                <>, {actioned.filter((e) => e.predicted_action === 'rejected').length} {isDry ? 'would be ' : ''}rejected</>
+              )}
             </span>
+          )}
+          {approvedCount > 0 && (
+            <span className="font-semibold text-emerald-700">{approvedCount} {isDry ? 'would be ' : ''}approved</span>
           )}
           <button onClick={onDismiss} className={`ml-2 ${isDry ? 'text-amber-500 hover:text-amber-800' : 'text-gray-400 hover:text-gray-700'}`}>
             ✕ Dismiss

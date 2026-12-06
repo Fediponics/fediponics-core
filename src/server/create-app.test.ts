@@ -144,6 +144,43 @@ describe('POST /webhooks/:instanceId', () => {
     expect(env.scanner.runScan).not.toHaveBeenCalled()
   })
 
+  describe('account.approved', () => {
+    const approved = Buffer.from(JSON.stringify({ event: 'account.approved', object: { id: '42', username: 'newbie' } }))
+    const send = () => request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', approved)).type('application/octet-stream').send(approved)
+
+    it('rescans just the approved handle when approve or reject is on', async () => {
+      env.db.updateScannerConfig(instanceId, { reject_enabled: true })
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).toHaveBeenCalledWith(instanceId, ['newbie'], false, { trigger: 'webhook' })
+      expect(env.scanner.runScan).not.toHaveBeenCalled()
+    })
+
+    it('does not rescan when approve and reject are off, since account.created already scanned it', async () => {
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).not.toHaveBeenCalled()
+      expect((await env.db.listWebhookDeliveries(instanceId))[0].outcome).toBe('ignored_event')
+    })
+
+    it('logs the delivery as processed when it rescans', async () => {
+      env.db.updateScannerConfig(instanceId, { approve_enabled: true })
+      await send()
+      expect((await env.db.listWebhookDeliveries(instanceId))[0].outcome).toBe('processed')
+    })
+
+    it('does not rescan an account the scanner itself just approved', async () => {
+      env.db.updateScannerConfig(instanceId, { approve_enabled: true })
+      await env.db.recordScannerAction({ instanceId, accountId: '42', action: 'approved', source: 'scanner', username: 'newbie', score: 3, notify: false })
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).not.toHaveBeenCalled()
+    })
+
+    it('does not rescan while the scanner is off', async () => {
+      env.db.updateScannerConfig(instanceId, { enabled: false, reject_enabled: true })
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).not.toHaveBeenCalled()
+    })
+  })
+
   it('falls back to a full scan when account.created has no username', async () => {
     const body = Buffer.from(JSON.stringify({ event: 'account.created', object: {} }))
     const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)

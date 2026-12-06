@@ -23,6 +23,7 @@ import {
   deadSessionReason,
   hashSessionId,
   getOrCreateScannerConfig,
+  approvedByScanner,
   getInstanceByWebhookParam,
   getInstanceIdByHostname,
   getInstanceSetting,
@@ -233,13 +234,37 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       })
       return
     }
+    // A just-approved account is rescanned at once: with approve/reject on, the
+    // ladder only applies after approval, and the account may score higher by
+    // now. Otherwise (and on open sign-ups, which fire this for every sign-up)
+    // account.created already scanned it. Our own approve was just scored.
+    const approvedUsername = payload.event === 'account.approved' ? payload.object?.username : undefined
+    let rescanApproved = false
+    if (approvedUsername) {
+      const config = getOrCreateScannerConfig(instanceId)
+      const accountId = payload.object?.id
+      if (isScannerGloballyDisabled()) {
+        console.log(`[webhook:${instanceId}] account.approved — scan skipped (globally disabled)`)
+      } else {
+        rescanApproved = config.enabled && (config.reject_enabled || config.approve_enabled)
+          && getScannerEntitlements(instanceId).webhookScanningEnabled
+          && !(accountId && await approvedByScanner(instanceId, accountId))
+      }
+    }
     await recordWebhookDelivery(instanceId, {
       event: payload.event ?? null,
       username: payload.object?.username ?? null,
       signaturePresent: true,
       signatureValid: true,
-      outcome: payload.event === 'account.created' ? 'processed' : 'ignored_event',
+      outcome: payload.event === 'account.created' || rescanApproved ? 'processed' : 'ignored_event',
     })
+    if (rescanApproved && approvedUsername) {
+      console.log(`[webhook:${instanceId}] account.approved — scanning @${approvedUsername}`)
+      runScanByHandles(instanceId, [approvedUsername], false, { trigger: 'webhook' }).catch(err => {
+        console.error(`[webhook:${instanceId}] runScanByHandles failed:`, err)
+        hooks.onWebhookError?.(err, instanceId)
+      })
+    }
     if (payload.event === 'account.created') {
       // Resolved on first use, so deliveries that act on nothing skip the lookup.
       let resolved: ReturnType<typeof getScannerEntitlements> | undefined

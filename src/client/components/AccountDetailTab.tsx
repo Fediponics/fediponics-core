@@ -429,6 +429,12 @@ export default function AccountDetailTab({ accountId, instanceUrl }: { accountId
                             <span className="text-xs text-gray-500"><span className="text-gray-400">silence threshold</span> {entry.action_thresholds.silence}</span>
                             <span className="text-xs text-gray-500"><span className="text-gray-400">freeze threshold</span> {entry.action_thresholds.freeze}</span>
                             <span className="text-xs text-gray-500"><span className="text-gray-400">suspend threshold</span> {entry.action_thresholds.suspend}</span>
+                            {entry.action_thresholds.reject != null && (
+                              <span className="text-xs text-gray-500"><span className="text-gray-400">reject threshold</span> {entry.action_thresholds.reject}</span>
+                            )}
+                            {entry.action_thresholds.approve != null && (
+                              <span className="text-xs text-gray-500"><span className="text-gray-400">approve threshold</span> {entry.action_thresholds.approve}</span>
+                            )}
                           </div>
                         )}
                         {entry.scan_reasons && entry.scan_reasons.length > 0 && (

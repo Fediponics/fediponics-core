@@ -5,13 +5,15 @@ import {
 import type { ScannerStatsHistoryRow } from './types.ts'
 import { formatDate } from '../../lib/formatDate.ts'
 
-export type ActionKey = 'silenced' | 'frozen' | 'suspended'
+export type ActionKey = 'silenced' | 'frozen' | 'suspended' | 'rejected' | 'approved'
 export type ChartType = 'stacked' | 'grouped' | 'line'
 
 export const ACTION_TYPES: { key: ActionKey; label: string; color: string }[] = [
   { key: 'silenced',  label: 'Silenced',  color: '#f59e0b' },
   { key: 'frozen',    label: 'Frozen',    color: '#6366f1' },
   { key: 'suspended', label: 'Suspended', color: '#ef4444' },
+  { key: 'rejected',  label: 'Rejected',  color: '#8b5cf6' },
+  { key: 'approved',  label: 'Approved',  color: '#10b981' },
 ]
 
 export const MONTH_NUMS = ['01','02','03','04','05','06','07','08','09','10','11','12']
@@ -32,7 +34,10 @@ const CHART_MARGIN = { top: 4, right: 4, left: -20, bottom: 0 }
 export type ChartRow = ScannerStatsHistoryRow & { label: string }
 
 export function emptyRow(period: string, label: string): ChartRow {
-  return { label, period, runs: 0, checked: 0, actioned: 0, silenced: 0, frozen: 0, suspended: 0, ipqs_api_calls: 0, ipqs_cache_hits: 0 }
+  return {
+    label, period, runs: 0, checked: 0, actioned: 0, silenced: 0, frozen: 0, suspended: 0, rejected: 0, approved: 0,
+    ipqs_api_calls: 0, ipqs_cache_hits: 0,
+  }
 }
 
 export function YearNav({ year, maxYear, onStep }: { year: number; maxYear: number; onStep: (d: 1 | -1) => void }) {

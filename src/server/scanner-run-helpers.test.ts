@@ -24,7 +24,10 @@ import {
   reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview,
   decideAction, skipForAssignedRole, buildActionMessage, buildPreviewEntry,
   applyAccountAction, resolveActionedInviterIds, combineScore, actionedWithoutHook,
+  approveHoldsFor, approveHeldReason, restrictedWhilePending, frozenByModerator, statusAfterAction,
+  APPROVE_SKIPPED_REASON, APPROVE_RESTRICTED_REASON,
 } from './scanner-run-helpers.js'
+import { failedScoreBatch } from './scanner-hooks.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
 import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError } from './scanner-mastodon.js'
@@ -111,13 +114,16 @@ describe('reversalActionToRecord', () => {
   })
 })
 
-const cleanAccount = { suspended: false, silenced: false, disabled: false }
+const cleanAccount = { suspended: false, silenced: false, disabled: false, approved: true }
+const pendingAccount = { ...cleanAccount, approved: false }
 
 function cfg(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
   return {
     silence_enabled: true, silence_threshold: 50,
     freeze_enabled: true, freeze_threshold: 75,
     suspend_enabled: true, suspend_threshold: 90,
+    reject_enabled: false, reject_threshold: 85,
+    approve_enabled: false, approve_threshold: 10,
     silence_action_message: null, freeze_action_message: null, suspend_action_message: null,
     ...overrides,
   } as unknown as ScannerConfig
@@ -130,6 +136,10 @@ describe('actionedWithoutHook', () => {
 
   it('is false when only the hook contribution would have crossed it', () => {
     expect(actionedWithoutHook(45, cfg(), cleanAccount)).toBe(false)
+  })
+
+  it('is false for an approve, which is not an action against the account', () => {
+    expect(actionedWithoutHook(5, cfg({ approve_enabled: true }), pendingAccount)).toBe(false)
   })
 
   it('is false when the only reachable action is already applied', () => {
@@ -194,6 +204,112 @@ describe('decideAction', () => {
 
   it('returns none when all actions are disabled', () => {
     expect(decideAction(99, cfg({ silence_enabled: false, freeze_enabled: false, suspend_enabled: false }), cleanAccount)).toBe('none')
+  })
+
+  describe('with reject on', () => {
+    const rejectOn = cfg({ reject_enabled: true })
+
+    it('rejects a pending account at or above the reject threshold', () => {
+      expect(decideAction(85, rejectOn, pendingAccount)).toBe('rejected')
+      expect(decideAction(99, rejectOn, pendingAccount)).toBe('rejected')
+    })
+
+    it('leaves a pending account below it for a moderator, not silencing or freezing it', () => {
+      expect(decideAction(99, rejectOn, { ...pendingAccount, suspended: true })).toBe('none')
+      expect(decideAction(60, rejectOn, pendingAccount)).toBe('none')
+      expect(decideAction(80, rejectOn, pendingAccount)).toBe('none')
+    })
+
+    it('rejects even when every other action is off', () => {
+      expect(decideAction(90, cfg({ reject_enabled: true, silence_enabled: false, freeze_enabled: false, suspend_enabled: false }), pendingAccount)).toBe('rejected')
+    })
+
+    it('never rejects an approved account; it gets the ladder', () => {
+      expect(decideAction(87, rejectOn, cleanAccount)).toBe('frozen')
+      expect(decideAction(95, rejectOn, cleanAccount)).toBe('suspended')
+    })
+  })
+
+  describe('with approve on', () => {
+    const approveOn = cfg({ approve_enabled: true, approve_threshold: 10 })
+
+    it('approves a pending account at or below the approve threshold', () => {
+      expect(decideAction(0, approveOn, pendingAccount)).toBe('approved')
+      expect(decideAction(10, approveOn, pendingAccount)).toBe('approved')
+    })
+
+    it('leaves a pending account above it for a moderator, never silencing it', () => {
+      expect(decideAction(11, approveOn, pendingAccount)).toBe('none')
+      expect(decideAction(95, approveOn, pendingAccount)).toBe('none')
+    })
+
+    it('never approves when a lookup failed', () => {
+      expect(decideAction(5, approveOn, pendingAccount, { lookupsFailed: true })).toBe('none')
+    })
+
+    it('counts a failed shared-signals lookup as a failed lookup', () => {
+      expect(approveHoldsFor('1', undefined, failedScoreBatch([{ id: '1' }])).lookupsFailed).toBe(true)
+      expect(approveHoldsFor('1', undefined, new Map()).lookupsFailed).toBe(false)
+      expect(approveHoldsFor('1', ['IPQS down'], null).lookupsFailed).toBe(true)
+      const oneUnsent = Object.assign(new Map(), { unscored: new Set(['2']) })
+      expect(approveHoldsFor('2', undefined, oneUnsent).lookupsFailed).toBe(true)
+      expect(approveHoldsFor('1', undefined, oneUnsent).lookupsFailed).toBe(false)
+    })
+
+    it('never approves an account restricted while pending, and says why', () => {
+      expect(decideAction(5, approveOn, pendingAccount, { restricted: true })).toBe('none')
+      expect(approveHeldReason(5, approveOn, pendingAccount, { restricted: true, lookupsFailed: true })).toBe(APPROVE_RESTRICTED_REASON)
+      expect(approveHeldReason(5, approveOn, pendingAccount, { lookupsFailed: true })).toBe(APPROVE_SKIPPED_REASON)
+      expect(approveHeldReason(50, approveOn, pendingAccount, { lookupsFailed: true })).toBeNull()
+    })
+
+    it('never touches an approved account', () => {
+      expect(decideAction(5, approveOn, cleanAccount)).toBe('none')
+      expect(decideAction(60, approveOn, cleanAccount)).toBe('silenced')
+    })
+
+    it('splits pending accounts three ways alongside reject', () => {
+      const both = cfg({ approve_enabled: true, approve_threshold: 10, reject_enabled: true })
+      expect(decideAction(5, both, pendingAccount)).toBe('approved')
+      expect(decideAction(50, both, pendingAccount)).toBe('none')
+      expect(decideAction(90, both, pendingAccount)).toBe('rejected')
+    })
+  })
+
+  describe('frozenByModerator / restrictedWhilePending', () => {
+    const pending = { silenced: false, disabled: false, approved: false, confirmed: true }
+    // What Mastodon creates when it postpones confirmation emails.
+    const postponed = { ...pending, disabled: true, confirmed: false }
+
+    it('counts a limit, and a freeze on a confirmed or approved account', () => {
+      expect(restrictedWhilePending({ ...pending, silenced: true })).toBe(true)
+      expect(restrictedWhilePending({ ...pending, disabled: true })).toBe(true)
+      expect(frozenByModerator({ ...pending, disabled: true, approved: true, confirmed: false })).toBe(true)
+      expect(restrictedWhilePending(pending)).toBe(false)
+    })
+
+    it("doesn't count an unconfirmed account disabled from sign-up (postponed confirmation emails)", () => {
+      expect(restrictedWhilePending(postponed)).toBe(false)
+      expect(restrictedWhilePending(postponed, { previousStatus: { disabled: true } })).toBe(false)
+      expect(frozenByModerator(postponed)).toBe(false)
+    })
+
+    it('counts an unconfirmed one once its freeze is logged or seen arriving', () => {
+      expect(restrictedWhilePending(postponed, { latestLogged: 'frozen' })).toBe(true)
+      expect(restrictedWhilePending(postponed, { previousStatus: { disabled: false } })).toBe(true)
+    })
+  })
+
+  it('stores an approved account as approved and re-enabled, only once the approve landed', () => {
+    const before = { suspended: false, silenced: false, disabled: true, approved: false, confirmed: true }
+    expect(statusAfterAction(before, 'approved', true)).toMatchObject({ approved: true, disabled: false })
+    expect(statusAfterAction(before, 'approved', false)).toBe(before)
+    expect(statusAfterAction(before, 'rejected', true)).toBe(before)
+  })
+
+  it('with reject off, a pending account still gets the ladder', () => {
+    expect(decideAction(60, cfg(), pendingAccount)).toBe('silenced')
+    expect(decideAction(95, cfg(), pendingAccount)).toBe('suspended')
   })
 })
 
@@ -477,7 +593,7 @@ describe('applyAccountAction', () => {
   it('performs the Mastodon action and records it on success', async () => {
     vi.mocked(mastodonRequest).mockResolvedValueOnce({})
     const result = await call()
-    expect(result).toEqual({ didAction: true, scopeError: false })
+    expect(result).toMatchObject({ didAction: true, scopeError: false })
     expect(mastodonRequest).toHaveBeenCalledWith(
       'https://test.social', 'token', '/api/v1/admin/accounts/a1/action', 'POST',
       { type: 'silence', text: expect.any(String) },
@@ -524,7 +640,7 @@ describe('applyAccountAction', () => {
   it('returns didAction:false without recording on a timeout', async () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -532,7 +648,7 @@ describe('applyAccountAction', () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('outside the authorized scopes'))
     vi.mocked(isOutsideScopesError).mockReturnValueOnce(true)
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: true })
+    expect(result).toMatchObject({ didAction: false, scopeError: true })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -540,7 +656,7 @@ describe('applyAccountAction', () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Validation failed: E-mail address has already been taken'))
     vi.mocked(isDuplicateEmailError).mockReturnValueOnce(true)
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -548,7 +664,7 @@ describe('applyAccountAction', () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Record not found'))
     vi.mocked(isRecordNotFoundError).mockReturnValueOnce(true)
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -556,14 +672,14 @@ describe('applyAccountAction', () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('This action is not allowed'))
     vi.mocked(isNotPermittedError).mockReturnValueOnce(true)
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
   it('swallows an unexpected error and returns didAction:false', async () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('server exploded'))
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -572,7 +688,7 @@ describe('applyAccountAction', () => {
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: true }, next: null })
     const result = await call()
-    expect(result).toEqual({ didAction: true, scopeError: false })
+    expect(result).toMatchObject({ didAction: true, scopeError: false })
     expect(mastodonFetch).toHaveBeenCalledWith('https://test.social', 'token', '/api/v1/admin/accounts/a1')
     expect(recordScannerAction).toHaveBeenCalledWith(expect.objectContaining({
       accountId: 'a1', action: 'silenced', source: 'scanner', score: 60,
@@ -585,7 +701,7 @@ describe('applyAccountAction', () => {
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: true, disabled: false }, next: null })
     const result = await call({ action: 'frozen' })
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -594,7 +710,7 @@ describe('applyAccountAction', () => {
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { silenced: false }, next: null })
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -603,7 +719,7 @@ describe('applyAccountAction', () => {
     vi.mocked(isServerError).mockReturnValueOnce(true)
     vi.mocked(mastodonFetch).mockRejectedValueOnce(new Error('still down'))
     const result = await call()
-    expect(result).toEqual({ didAction: false, scopeError: false })
+    expect(result).toMatchObject({ didAction: false, scopeError: false })
     expect(recordScannerAction).not.toHaveBeenCalled()
   })
 
@@ -627,7 +743,7 @@ describe('applyAccountAction', () => {
     const results = await Promise.all([call(), call(), call()])
     vi.mocked(mastodonRequest).mockReset()
     expect(maxInFlight).toBe(1)
-    expect(results).toEqual(Array(3).fill({ didAction: true, scopeError: false }))
+    expect(results).toMatchObject(Array(3).fill({ didAction: true, scopeError: false }))
   })
 
   it('does not hold up another instance', async () => {
@@ -637,7 +753,7 @@ describe('applyAccountAction', () => {
       .mockResolvedValueOnce({})
     const blocked = call()
     const other = await call({ instanceId: '2' })
-    expect(other).toEqual({ didAction: true, scopeError: false })
+    expect(other).toMatchObject({ didAction: true, scopeError: false })
     release()
     await blocked
   })
@@ -645,7 +761,7 @@ describe('applyAccountAction', () => {
   it('still sends the next action after one fails', async () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({})
     const results = await Promise.all([call(), call()])
-    expect(results).toEqual([
+    expect(results).toMatchObject([
       { didAction: false, scopeError: false },
       { didAction: true, scopeError: false },
     ])
@@ -655,6 +771,85 @@ describe('applyAccountAction', () => {
     vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('server exploded'))
     await call()
     expect(mastodonFetch).not.toHaveBeenCalled()
+  })
+
+  describe('approving a pending account', () => {
+    const pendingStatus = { ...accountStatus, approved: false }
+    const approve = () =>
+      applyAccountAction('1', 'https://test.social', 'token', actionAccount, 'approved', 4, 4, [], [], pendingStatus,
+        cfg({ approve_enabled: true, approve_threshold: 10 }), null, null, 'webhook')
+
+    it('calls the approve endpoint, records it, and keeps the account queued for onboarding', async () => {
+      vi.mocked(mastodonRequest).mockResolvedValueOnce({})
+      expect(await approve()).toMatchObject({ didAction: true, scopeError: false })
+      expect(mastodonRequest).toHaveBeenCalledWith('https://test.social', 'token', '/api/v1/admin/accounts/a1/approve', 'POST', {})
+      expect(recordScannerAction).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'approved', source: 'scanner', thresholds: expect.objectContaining({ approve: 10 }),
+      }))
+      expect(deleteSignupQueueEntriesForAccount).not.toHaveBeenCalled()
+    })
+
+    it('skips quietly when a moderator already approved it', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('This action is not allowed'))
+      vi.mocked(isNotPermittedError).mockReturnValueOnce(true)
+      expect(await approve()).toMatchObject({ didAction: false, scopeError: false })
+      expect(mastodonFetch).not.toHaveBeenCalled()
+      expect(recordScannerAction).not.toHaveBeenCalled()
+    })
+
+    it('records the approve when a 5xx left the account approved', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+      vi.mocked(isServerError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { ...accountStatus }, next: null })
+      expect(await approve()).toMatchObject({ didAction: true, scopeError: false })
+    })
+  })
+
+  describe('rejecting a pending account', () => {
+    const pendingStatus = { ...accountStatus, approved: false }
+    const reject = (config = cfg({ reject_enabled: true })) =>
+      applyAccountAction('1', 'https://test.social', 'token', actionAccount, 'rejected', 88, 88, ['reason'], [], pendingStatus, config, null, null, 'webhook')
+
+    it('calls the reject endpoint and records the reject with its threshold', async () => {
+      vi.mocked(mastodonRequest).mockResolvedValueOnce({})
+      expect(await reject()).toMatchObject({ didAction: true, scopeError: false })
+      expect(mastodonRequest).toHaveBeenCalledWith('https://test.social', 'token', '/api/v1/admin/accounts/a1/reject', 'POST', {})
+      expect(recordScannerAction).toHaveBeenCalledWith(expect.objectContaining({
+        accountId: 'a1', action: 'rejected', source: 'scanner', trigger: 'webhook',
+        thresholds: { silence: 50, freeze: 75, suspend: 90, reject: 85 },
+      }))
+      expect(deleteSignupQueueEntriesForAccount).toHaveBeenCalledWith('1', 'a1')
+    })
+
+    it('records nothing and tries nothing else when Mastodon refuses the reject', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('This action is not allowed'))
+      vi.mocked(isNotPermittedError).mockReturnValueOnce(true)
+      expect(await reject()).toEqual({ didAction: false, scopeError: false })
+      expect(mastodonRequest).toHaveBeenCalledTimes(1)
+      expect(recordScannerAction).not.toHaveBeenCalled()
+    })
+
+    it('records the reject when a 5xx left the account gone', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+      vi.mocked(isServerError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockRejectedValueOnce(new Error('Record not found'))
+      // Only the follow-up lookup's error is a not-found, not the 500 itself.
+      vi.mocked(isRecordNotFoundError).mockImplementation((e) => e instanceof Error && e.message === 'Record not found')
+      try {
+        expect(await reject()).toMatchObject({ didAction: true, scopeError: false })
+        expect(recordScannerAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'rejected' }))
+      } finally {
+        vi.mocked(isRecordNotFoundError).mockReturnValue(false)
+      }
+    })
+
+    it('does not record the reject when a 5xx left the account in place', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
+      vi.mocked(isServerError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { ...pendingStatus }, next: null })
+      expect(await reject()).toMatchObject({ didAction: false, scopeError: false })
+      expect(recordScannerAction).not.toHaveBeenCalled()
+    })
   })
 })
 

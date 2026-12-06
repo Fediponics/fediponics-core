@@ -88,7 +88,7 @@ export interface DryRunEntry {
   score: number
   raw_score: number
   reasons: string[]
-  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended'
+  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended' | 'rejected' | 'approved'
   account_status: { suspended: boolean; silenced: boolean; disabled: boolean; approved: boolean; confirmed: boolean }
   created_at: string
   domain: string | null

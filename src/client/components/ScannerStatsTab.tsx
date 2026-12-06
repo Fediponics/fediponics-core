@@ -27,7 +27,8 @@ export default function ScannerStatsTab({ instanceHost }: { instanceHost?: strin
   const [monthlyYear, setMonthlyYear] = useState(currentYear)
 
   // shared chart controls
-  const [visibleActions, setVisibleActions] = useState<Set<ActionKey>>(new Set(['silenced', 'frozen', 'suspended']))
+  // Approvals start hidden: stacked on the moderation actions they'd read as a spike.
+  const [visibleActions, setVisibleActions] = useState<Set<ActionKey>>(new Set(['silenced', 'frozen', 'suspended', 'rejected']))
   const [chartType, setChartType] = useState<ChartType>('stacked')
   const [actionView, setActionView] = useState<'daily' | 'monthly'>('daily')
 
@@ -138,6 +139,8 @@ export default function ScannerStatsTab({ instanceHost }: { instanceHost?: strin
                 ['↳ Silenced', 'silenced',  true],
                 ['↳ Frozen',   'frozen',    true],
                 ['↳ Suspended','suspended', true],
+                ['↳ Rejected', 'rejected',  true],
+                ['Approved',   'approved',  false],
               ] as [string, keyof typeof stats.total, boolean][]).map(([label, key, sub]) => (
                 <tr key={key} className="hover:bg-gray-50/50">
                   <td className={`text-left py-1.5 pr-4 ${sub ? 'pl-2 text-gray-400' : 'font-medium text-gray-600'}`}>{label}</td>
@@ -212,6 +215,8 @@ export default function ScannerStatsTab({ instanceHost }: { instanceHost?: strin
                   <th className="font-medium pb-2 px-3">Silenced</th>
                   <th className="font-medium pb-2 px-3">Frozen</th>
                   <th className="font-medium pb-2 px-3">Suspended</th>
+                  <th className="font-medium pb-2 px-3">Rejected</th>
+                  <th className="font-medium pb-2 px-3">Approved</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-50">
@@ -226,6 +231,8 @@ export default function ScannerStatsTab({ instanceHost }: { instanceHost?: strin
                     <td className={`py-1.5 px-3 tabular-nums ${row.silenced  === 0 ? 'text-gray-300' : 'text-gray-500'}`}>{row.silenced.toLocaleString()}</td>
                     <td className={`py-1.5 px-3 tabular-nums ${row.frozen    === 0 ? 'text-gray-300' : 'text-gray-500'}`}>{row.frozen.toLocaleString()}</td>
                     <td className={`py-1.5 px-3 tabular-nums ${row.suspended === 0 ? 'text-gray-300' : 'text-red-500'}`}>{row.suspended.toLocaleString()}</td>
+                    <td className={`py-1.5 px-3 tabular-nums ${row.rejected  === 0 ? 'text-gray-300' : 'text-violet-500'}`}>{row.rejected.toLocaleString()}</td>
+                    <td className={`py-1.5 px-3 tabular-nums ${row.approved  === 0 ? 'text-gray-300' : 'text-emerald-600'}`}>{row.approved.toLocaleString()}</td>
                   </tr>
                 ))}
               </tbody>

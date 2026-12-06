@@ -32,6 +32,34 @@ describe('stored', () => {
   })
 })
 
+describe('validatePendingThresholds', () => {
+  async function prev(overrides: Record<string, unknown> = {}) {
+    const { patch } = await loadModules()
+    const config = { approve_enabled: false, approve_threshold: 10, reject_enabled: false, reject_threshold: 90, ...overrides }
+    return { patch, config: config as unknown as Parameters<typeof patch.validatePendingThresholds>[1] }
+  }
+
+  it('accepts approve below reject with both on', async () => {
+    const { patch, config } = await prev()
+    expect(patch.validatePendingThresholds({ approve_enabled: true, reject_enabled: true, approve_threshold: 10, reject_threshold: 90 }, config)).toBeNull()
+  })
+
+  it('refuses approve at or above reject with both on, counting saved values', async () => {
+    const { patch, config } = await prev({ reject_enabled: true, reject_threshold: 40 })
+    expect(patch.validatePendingThresholds({ approve_enabled: true, approve_threshold: 40 }, config)).toMatch(/below/)
+  })
+
+  it('checks the saved reject score when the sent one is out of range and dropped', async () => {
+    const { patch, config } = await prev({ reject_enabled: true, reject_threshold: 40 })
+    expect(patch.validatePendingThresholds({ approve_enabled: true, approve_threshold: 60, reject_threshold: 101 }, config)).toMatch(/below/)
+  })
+
+  it('ignores the order while either is off', async () => {
+    const { patch, config } = await prev({ reject_threshold: 5 })
+    expect(patch.validatePendingThresholds({ approve_enabled: true, approve_threshold: 50 }, config)).toBeNull()
+  })
+})
+
 describe('applyBool / applyIntInRange', () => {
   it('applyBool only writes when value is a boolean', async () => {
     const { patch } = await loadModules()

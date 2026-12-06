@@ -138,7 +138,8 @@ export default function WebhookSection({ webhookScanningEnabled = true }: { webh
             </div>
             <p className="text-xs text-gray-500">
               Set up in your Mastodon admin panel under <strong>Administration &gt; Webhooks</strong>,
-              selecting the <strong>account.created</strong> event.
+              selecting the <strong>account.created</strong> event. If sign-ups need approval, also select{' '}
+              <strong>account.approved</strong> so the Bot Scanner rechecks each account as soon as it's approved.
             </p>
 
             <p className="text-xs font-medium text-gray-600 pt-1">2. Paste the secret Mastodon generated:</p>

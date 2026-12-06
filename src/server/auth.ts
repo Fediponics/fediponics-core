@@ -2,7 +2,7 @@ import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
 import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken, isStoredToken, recordSignInStarted, recordSignInFailure, getSessionBrowserId, endBrowserSessions, endAllOwnedSessions, logSessionsEnded, listSignedInBrowsers, endOwnedBrowser, publicBrowserId, browserTokenIds, signOutTokenIfUnneeded } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, markOauthStateCookieUsed, OAUTH_STATE_USED, oauthStateCookieName } from './session-cookie.js'
-import { stopScanner, broadcastState } from './scanner.js'
+import { stopScanner, broadcastState, applyApprovalModeDefaults } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
 import { MASTODON_TIMEOUT_MS, fetchActiveMonth } from './mastodon-instance.js'
 import { tokenHasScope } from '../shared/scope.js'
@@ -718,7 +718,10 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       ).run(appUserId, appRole)
     }
   
-    if (firstSignIn) markInstanceActivated(instance.id)
+    if (firstSignIn && markInstanceActivated(instance.id)) {
+      // Awaited (it never throws) so the settings page can't load, and save, before it lands.
+      await applyApprovalModeDefaults(instance.id, instance.instance_url, keptToken ?? tokenData.access_token)
+    }
 
     // Joins this browser's group if it's the same person's.
     const sameUser = currentSession != null && currentSessionId != null && currentSession.token.app_user_id === appUserId

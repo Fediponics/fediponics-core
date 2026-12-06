@@ -12,6 +12,12 @@ export const SCANNER_CONFIG_DEFAULTS = {
   freeze_enabled: true,
   suspend_threshold: 95,
   suspend_enabled: false,
+  // Accounts awaiting approval only; independent of the silence/freeze/suspend order.
+  reject_threshold: 90,
+  reject_enabled: false,
+  // Pending accounts at or below this score are approved; kept below reject.
+  approve_threshold: 10,
+  approve_enabled: false,
   max_account_age_days: 7,
   ephemeral_token_mode: false,
 } as const

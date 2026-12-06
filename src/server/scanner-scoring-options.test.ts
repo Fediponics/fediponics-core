@@ -16,6 +16,8 @@ function makeConfig(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
     silence_threshold: 70, silence_enabled: true,
     freeze_threshold: 80, freeze_enabled: true,
     suspend_threshold: 90, suspend_enabled: false,
+    reject_threshold: 90, reject_enabled: false,
+    approve_threshold: 10, approve_enabled: false,
     max_account_age_days: 30,
     last_run_at: null, last_run_checked: null, last_run_actioned: null,
     last_run_ipqs_api_calls: null, last_run_ipqs_cache_hits: null,

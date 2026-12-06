@@ -90,7 +90,8 @@ const BIO_EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i
 
 // 'unknown' when /api/v1/instance couldn't be read, so neither mode-specific
 // signal fires on a guess.
-export type RegistrationMode = 'approval' | 'open' | 'closed' | 'unknown'
+import type { RegistrationMode } from '../shared/registration-mode.js'
+export type { RegistrationMode }
 
 export interface InviteRequestBatch {
   // The "empty request" signal fires only under 'approval', and "reason with no

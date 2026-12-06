@@ -1,5 +1,5 @@
 import type { AccountScoreContribution, ScannerScoringHook } from './scanner-hooks.js'
-import { setScannerScoringHook } from './scanner-hooks.js'
+import { setScannerScoringHook, failedScoreBatch } from './scanner-hooks.js'
 import { normalizeDomain } from './instance-lock.js'
 import {
   SIGNALS_API_PATH, SIGNALS_INSTANCE_HEADER, SIGNALS_MAX_ACCOUNTS_PER_REQUEST, SIGNALS_MAX_IDS_PER_REQUEST,
@@ -20,6 +20,9 @@ const TIMEOUT_MS = 10_000
 const STOP_CODES: SignalsErrorCode[] = [
   'invalid_key', 'domain_mismatch', 'ip_not_allowed', 'no_subscription', 'lookup_revoked', 'sharing_off', 'not_approved', 'daily_limit',
 ]
+// Refusals meaning this instance gets no shared signals at all, rather than
+// a lookup that went missing.
+const NO_SIGNALS_CODES: SignalsErrorCode[] = STOP_CODES.filter((c) => c !== 'daily_limit')
 
 export interface RemoteSignalsOptions {
   baseUrl: string
@@ -109,12 +112,19 @@ export function createRemoteSignalsHook(opts: RemoteSignalsOptions): ScannerScor
 
   // Sends each chunk in turn, stopping at a refusal that would repeat, a
   // rate limit, or an API that didn't answer, so an outage can't stall a scan.
-  async function eachChunk<T>(path: RemoteSignalsCall, chunks: T[][], envelope: (items: T[]) => unknown, onBody?: (body: unknown) => void) {
+  // Returns false when a chunk went unanswered or was refused; only a
+  // NO_SIGNALS_CODES refusal counts as answered (no signals at all, not missing ones).
+  async function eachChunk<T>(
+    path: RemoteSignalsCall, chunks: T[][], envelope: (items: T[]) => unknown, onBody?: (body: unknown) => void,
+  ): Promise<boolean> {
+    let answered = true
     for (const chunk of chunks) {
       const result = await call(path, envelope(chunk))
-      if (result.ok) onBody?.(result.body)
-      else if (result.unreachable || result.code === 'rate_limited' || (result.code && STOP_CODES.includes(result.code))) return
+      if (result.ok) { onBody?.(result.body); continue }
+      if (!result.code || !NO_SIGNALS_CODES.includes(result.code)) answered = false
+      if (result.unreachable || result.code === 'rate_limited' || (result.code && STOP_CODES.includes(result.code))) return answered
     }
+    return answered
   }
 
   const accountsEnvelope = (accounts: SignalsAccount[]) => ({ accounts })
@@ -131,17 +141,27 @@ export function createRemoteSignalsHook(opts: RemoteSignalsOptions): ScannerScor
       const out = new Map<string, AccountScoreContribution>()
       try {
         const wanted = new Set(ctx.accounts.map((a) => a.id))
-        await eachChunk('score', accountChunks(ctx.accounts), accountsEnvelope, (body) => {
-          const contributions = (body as { contributions?: Record<string, unknown> } | null)?.contributions ?? {}
-          for (const [id, raw] of Object.entries(contributions)) {
+        const chunks = accountChunks(ctx.accounts)
+        // An account not sent (over the server's limits) may be missing signals.
+        const sent = new Set(chunks.flat().map((a) => a.id))
+        const unscored = new Set(ctx.accounts.map((a) => a.id).filter((id) => !sent.has(id)))
+        const answered = await eachChunk('score', chunks, accountsEnvelope, (body) => {
+          const parsed = body as { contributions?: Record<string, unknown>; skipped?: unknown } | null
+          for (const [id, raw] of Object.entries(parsed?.contributions ?? {})) {
             const contribution = wanted.has(id) ? parseContribution(raw) : null
             if (contribution) out.set(id, contribution)
           }
+          // Accounts the server didn't score may be missing signals too.
+          if (Array.isArray(parsed?.skipped)) {
+            for (const id of parsed.skipped) if (typeof id === 'string' && wanted.has(id)) unscored.add(id)
+          }
         })
+        if (!answered) return failedScoreBatch(ctx.accounts, out)
+        return unscored.size ? Object.assign(out, { unscored }) : out
       } catch (err) {
         console.error('[shared-signals] scoreBatch failed:', err)
+        return failedScoreBatch(ctx.accounts, out)
       }
-      return out
     },
 
     async recordActioned(ctx) {

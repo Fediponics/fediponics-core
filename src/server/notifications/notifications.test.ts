@@ -554,6 +554,39 @@ describe('renderEvent — beforeStateLine', () => {
     })
     expect(msg.beforeStateLine).toBeNull()
   })
+
+  it('shows only the pending threshold that decided a reject', async () => {
+    const { render } = await loadModules()
+    const msg = render.renderEvent({
+      kind: 'scanner_action', instanceId: '1', instanceUrl: 'https://example.social',
+      action: 'rejected', source: 'scanner', trigger: null, accountId: 'a1', username: 'spam',
+      score: 88, rawScore: 88, reasons: [], beforeState: null, actorUsername: null,
+      thresholds: { silence: 50, freeze: 75, suspend: 90, reject: 85 },
+    })
+    expect(msg.thresholdLine).toBe('Thresholds: reject 85')
+  })
+
+  it('shows only the pending threshold that decided an approve', async () => {
+    const { render } = await loadModules()
+    const msg = render.renderEvent({
+      kind: 'scanner_action', instanceId: '1', instanceUrl: 'https://example.social',
+      action: 'approved', source: 'scanner', trigger: null, accountId: 'a1', username: 'newbie',
+      score: 4, rawScore: 4, reasons: [], beforeState: null, actorUsername: null,
+      thresholds: { silence: 50, freeze: 75, suspend: 90, approve: 10 },
+    })
+    expect(msg.thresholdLine).toBe('Thresholds: approve 10')
+  })
+
+  it('keeps the ladder thresholds for a silence, freeze or suspend', async () => {
+    const { render } = await loadModules()
+    const msg = render.renderEvent({
+      kind: 'scanner_action', instanceId: '1', instanceUrl: 'https://example.social',
+      action: 'silenced', source: 'scanner', trigger: null, accountId: 'a1', username: 'spam',
+      score: 60, rawScore: 60, reasons: [], beforeState: null, actorUsername: null,
+      thresholds: { silence: 50, freeze: 75, suspend: 90 },
+    })
+    expect(msg.thresholdLine).toBe('Thresholds: silence 50 · freeze 75 · suspend 90')
+  })
 })
 
 describe('zulip payload', () => {

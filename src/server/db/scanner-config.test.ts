@@ -27,6 +27,48 @@ describe('scanner config', () => {
     ).run(instanceId, 'https://test.social', 'cid', 'csecret')
   })
 
+  describe('approve pending', () => {
+    it('defaults to off at 10', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.approve_enabled).toBe(false)
+      expect(config.approve_threshold).toBe(10)
+    })
+
+    it('is not turned on by the approval-mode activation default', () => {
+      db.enableRejectIfUnsaved(instanceId)
+      expect(db.getOrCreateScannerConfig(instanceId).approve_enabled).toBe(false)
+    })
+  })
+
+  describe('reject pending', () => {
+    it('defaults to off at 90', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.reject_enabled).toBe(false)
+      expect(config.reject_threshold).toBe(90)
+    })
+
+    it('round-trips a saved threshold and flag', () => {
+      db.updateScannerConfig(instanceId, { reject_enabled: true, reject_threshold: 80 })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.reject_enabled).toBe(true)
+      expect(config.reject_threshold).toBe(80)
+    })
+
+    it('turns on for an unsaved setting and needs admin:write', () => {
+      db.updateScannerConfig(instanceId, { silence_enabled: false, freeze_enabled: false })
+      expect(db.enableRejectIfUnsaved(instanceId)).toBe(true)
+      expect(db.getOrCreateScannerConfig(instanceId).reject_enabled).toBe(true)
+      expect(db.getScannerUserIntent(instanceId).scanner_needs_admin_write).toBe(true)
+    })
+
+    it('leaves a saved setting alone', () => {
+      db.updateScannerConfig(instanceId, { reject_enabled: true })
+      db.updateScannerConfig(instanceId, { reject_enabled: false })
+      expect(db.enableRejectIfUnsaved(instanceId)).toBe(false)
+      expect(db.getOrCreateScannerConfig(instanceId).reject_enabled).toBe(false)
+    })
+  })
+
   describe('defaults', () => {
     it('creates default config on first access', () => {
       const config = db.getOrCreateScannerConfig(instanceId)

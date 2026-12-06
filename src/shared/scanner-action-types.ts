@@ -10,6 +10,9 @@ export interface ActionThresholds {
   silence: number
   freeze: number
   suspend: number
+  // Present on scanner rejects / approves only.
+  reject?: number
+  approve?: number
 }
 
 // A single scoring signal that fired, machine-readable. `key` is the

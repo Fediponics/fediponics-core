@@ -3,7 +3,7 @@ import { truncateDnsForStorage, type DomainDnsResult } from '../../shared/scanne
 import type { IpReputationResult, EmailReputationResult } from '../../shared/scanner-reputation-types.js'
 import { nowUnix } from './time.js'
 
-export type PredictedAction = 'none' | 'silenced' | 'frozen' | 'suspended'
+export type PredictedAction = 'none' | 'silenced' | 'frozen' | 'suspended' | 'rejected' | 'approved'
 
 export interface AccountStatus {
   suspended: boolean
@@ -216,6 +216,16 @@ export async function getAccountScanResult(instanceId: string, accountId: string
     'SELECT * FROM account_scan_results WHERE instance_id = ? AND account_id = ?', [instanceId, accountId]
   )
   return row ? rowToResult(row) : null
+}
+
+// Each account's status as of the scan that last stored it.
+export async function getStoredAccountStatuses(instanceId: string, accountIds: string[]): Promise<Map<string, AccountStatus>> {
+  if (accountIds.length === 0) return new Map()
+  const placeholders = accountIds.map(() => '?').join(',')
+  const rows = await dbClient.all<RawRow>(
+    `SELECT * FROM account_scan_results WHERE instance_id = ? AND account_id IN (${placeholders})`, [instanceId, ...accountIds]
+  )
+  return new Map(rows.map((r) => [r.account_id, rowToResult(r).account_status]))
 }
 
 export async function getAccountScanResults(instanceId: string): Promise<AccountScanResult[]> {

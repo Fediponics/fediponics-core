@@ -70,7 +70,7 @@ export function sweepCorruptScannerJson(): void {
 sweepCorruptScannerJson()
 
 export const SCANNER_INTEGER_COLUMN_SWEEPS: ReadonlyArray<string> = [
-  'silence_threshold', 'freeze_threshold', 'suspend_threshold',
+  'silence_threshold', 'freeze_threshold', 'suspend_threshold', 'reject_threshold', 'approve_threshold',
   'interval_minutes', 'max_account_age_days',
 ]
 

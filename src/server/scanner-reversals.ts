@@ -1,12 +1,12 @@
 import { getLatestScannerActionsByAccount, getLatestActionsByAccount, getAccountsActionedAfter, recordScannerAction } from './db/index.js'
 import { getScannerScoringHook } from './scanner-hooks.js'
-import { reversalActionToRecord, type Action } from './scanner-run-helpers.js'
+import { reversalActionToRecord, type LadderAction } from './scanner-run-helpers.js'
 import type { AdminAccount } from './scanner-types.js'
 
 type AccountState = Pick<AdminAccount, 'suspended' | 'disabled' | 'silenced'>
 
 // True when the state the scanner applied is no longer on the account.
-export function wasReversed(prevAction: Exclude<Action, 'none'>, account: AccountState): boolean {
+export function wasReversed(prevAction: LadderAction, account: AccountState): boolean {
   return (prevAction === 'suspended' && !account.suspended) ||
     (prevAction === 'frozen' && !account.disabled) ||
     (prevAction === 'silenced' && !account.silenced)

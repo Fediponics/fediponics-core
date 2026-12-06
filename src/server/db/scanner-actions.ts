@@ -127,9 +127,17 @@ export async function getLatestScannerActionsByAccount(instanceId: string, accou
 
   const map = new Map<string, 'silenced' | 'frozen' | 'suspended'>()
   for (const row of rows) {
+    // A reject (account deleted) or an approve leaves no restriction to see reversed.
+    if (row.action === 'rejected' || row.action === 'approved') continue
     map.set(row.account_id, row.action as 'silenced' | 'frozen' | 'suspended')
   }
   return map
+}
+
+// Whether the account's latest logged action is the scanner's own approve.
+export async function approvedByScanner(instanceId: string, accountId: string): Promise<boolean> {
+  const latest = (await getLatestActionsByAccount(instanceId, [accountId])).get(accountId)
+  return latest?.action === 'approved' && latest.source === 'scanner'
 }
 
 const NEGATIVE_ACTIONS = new Set(['silenced', 'frozen', 'suspended', 'sensitized'])

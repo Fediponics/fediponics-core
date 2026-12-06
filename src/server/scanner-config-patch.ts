@@ -111,6 +111,27 @@ export function validateAndNormalizeThresholds(
   return { normalized: normalizeThresholds(effSilence, effSilenceOn, effFreeze, effFreezeOn, effSuspend, effSuspendOn) }
 }
 
+type PendingRules = Pick<ScannerConfig, 'approve_enabled' | 'reject_enabled' | 'approve_threshold' | 'reject_threshold'>
+
+// With both on, the approve score must sit below the reject score.
+export function pendingThresholdError(c: PendingRules): string | null {
+  return c.approve_enabled && c.reject_enabled && c.approve_threshold >= c.reject_threshold
+    ? 'approve_threshold must be below reject_threshold' : null
+}
+
+// Checks the values that get saved: an out-of-range one is dropped, keeping `prev`'s.
+export function validatePendingThresholds(body: Record<string, unknown>, prev: ScannerConfig): string | null {
+  const pick = <T>(key: string, ok: (v: unknown) => v is T, fallback: T): T => ok(body[key]) ? body[key] : fallback
+  const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
+  const inRange = (min: number, max: number) => (v: unknown): v is number => typeof v === 'number' && v >= min && v <= max
+  return pendingThresholdError({
+    approve_enabled: pick('approve_enabled', isBool, prev.approve_enabled),
+    reject_enabled: pick('reject_enabled', isBool, prev.reject_enabled),
+    approve_threshold: pick('approve_threshold', inRange(0, 99), prev.approve_threshold),
+    reject_threshold: pick('reject_threshold', inRange(1, 100), prev.reject_threshold),
+  })
+}
+
 const FLAT_SIGNAL_GROUPS = [
   'username_signals', 'email_signals', 'account_signals',
   'activity_signals', 'post_signals', 'ip_signals',
@@ -259,7 +280,13 @@ export function buildPreviewConfig(
   c.silence_threshold = t.normalized.silence
   c.freeze_threshold = t.normalized.freeze
   c.suspend_threshold = t.normalized.suspend
-  setBool('silence_enabled'); setBool('freeze_enabled'); setBool('suspend_enabled')
+  setBool('silence_enabled'); setBool('freeze_enabled'); setBool('suspend_enabled'); setBool('reject_enabled'); setBool('approve_enabled')
+  if (typeof body.reject_threshold === 'number' && body.reject_threshold >= 1 && body.reject_threshold <= 100)
+    c.reject_threshold = body.reject_threshold
+  if (typeof body.approve_threshold === 'number' && body.approve_threshold >= 0 && body.approve_threshold <= 99)
+    c.approve_threshold = body.approve_threshold
+  const pendingError = pendingThresholdError(c)
+  if (pendingError) return { error: pendingError }
 
   if (typeof body.max_account_age_days === 'number' && body.max_account_age_days >= 1 && body.max_account_age_days <= MAX_ACCOUNT_AGE_DAYS_LIMIT)
     c.max_account_age_days = body.max_account_age_days

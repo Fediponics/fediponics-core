@@ -8,6 +8,8 @@ export interface ScannerStatsPeriod {
   silenced: number
   frozen: number
   suspended: number
+  rejected: number
+  approved: number
   ipqs_api_calls: number
   ipqs_cache_hits: number
 }
@@ -32,6 +34,8 @@ const DAILY_SELECT = `
     COALESCE(SUM(accounts_silenced),  0) as silenced,
     COALESCE(SUM(accounts_frozen),    0) as frozen,
     COALESCE(SUM(accounts_suspended), 0) as suspended,
+    COALESCE(SUM(accounts_rejected),  0) as rejected,
+    COALESCE(SUM(accounts_approved),  0) as approved,
     COALESCE(SUM(ipqs_api_calls),     0) as ipqs_api_calls,
     COALESCE(SUM(ipqs_cache_hits),    0) as ipqs_cache_hits
   FROM scanner_daily_stats
@@ -61,6 +65,8 @@ export function getScannerStatsByDay(instanceId: string, year: number, month: nu
       accounts_silenced                 AS silenced,
       accounts_frozen                   AS frozen,
       accounts_suspended                AS suspended,
+      accounts_rejected                 AS rejected,
+      accounts_approved                 AS approved,
       ipqs_api_calls,
       ipqs_cache_hits
     FROM scanner_daily_stats
@@ -79,6 +85,8 @@ export function getScannerStatsByMonth(instanceId: string, year: number): Scanne
       COALESCE(SUM(accounts_silenced),  0) AS silenced,
       COALESCE(SUM(accounts_frozen),    0) AS frozen,
       COALESCE(SUM(accounts_suspended), 0) AS suspended,
+      COALESCE(SUM(accounts_rejected),  0) AS rejected,
+      COALESCE(SUM(accounts_approved),  0) AS approved,
       COALESCE(SUM(ipqs_api_calls),     0) AS ipqs_api_calls,
       COALESCE(SUM(ipqs_cache_hits),    0) AS ipqs_cache_hits
     FROM scanner_daily_stats
@@ -99,6 +107,8 @@ export function getScannerStatsHistory(instanceId: string, groupBy: 'month' | 'y
       COALESCE(SUM(accounts_silenced),  0) AS silenced,
       COALESCE(SUM(accounts_frozen),    0) AS frozen,
       COALESCE(SUM(accounts_suspended), 0) AS suspended,
+      COALESCE(SUM(accounts_rejected),  0) AS rejected,
+      COALESCE(SUM(accounts_approved),  0) AS approved,
       COALESCE(SUM(ipqs_api_calls),     0) AS ipqs_api_calls,
       COALESCE(SUM(ipqs_cache_hits),    0) AS ipqs_cache_hits
     FROM scanner_daily_stats
@@ -118,6 +128,8 @@ const APP_AGG_SELECT = `
     COALESCE(SUM(accounts_silenced),  0) AS silenced,
     COALESCE(SUM(accounts_frozen),    0) AS frozen,
     COALESCE(SUM(accounts_suspended), 0) AS suspended,
+    COALESCE(SUM(accounts_rejected),  0) AS rejected,
+    COALESCE(SUM(accounts_approved),  0) AS approved,
     COALESCE(SUM(ipqs_api_calls),     0) AS ipqs_api_calls,
     COALESCE(SUM(ipqs_cache_hits),    0) AS ipqs_cache_hits
   FROM scanner_daily_stats
@@ -148,6 +160,8 @@ export function getAppScannerStatsByDay(instanceId: string | undefined, year: nu
       COALESCE(SUM(accounts_silenced),  0) AS silenced,
       COALESCE(SUM(accounts_frozen),    0) AS frozen,
       COALESCE(SUM(accounts_suspended), 0) AS suspended,
+      COALESCE(SUM(accounts_rejected),  0) AS rejected,
+      COALESCE(SUM(accounts_approved),  0) AS approved,
       COALESCE(SUM(ipqs_api_calls),     0) AS ipqs_api_calls,
       COALESCE(SUM(ipqs_cache_hits),    0) AS ipqs_cache_hits
     FROM scanner_daily_stats
@@ -169,6 +183,8 @@ export function getAppScannerStatsByMonth(instanceId: string | undefined, year: 
       COALESCE(SUM(accounts_silenced),  0) AS silenced,
       COALESCE(SUM(accounts_frozen),    0) AS frozen,
       COALESCE(SUM(accounts_suspended), 0) AS suspended,
+      COALESCE(SUM(accounts_rejected),  0) AS rejected,
+      COALESCE(SUM(accounts_approved),  0) AS approved,
       COALESCE(SUM(ipqs_api_calls),     0) AS ipqs_api_calls,
       COALESCE(SUM(ipqs_cache_hits),    0) AS ipqs_cache_hits
     FROM scanner_daily_stats
@@ -352,6 +368,8 @@ export function getAppScannerStatsHistory(instanceId: string | undefined, groupB
       COALESCE(SUM(accounts_silenced),  0) AS silenced,
       COALESCE(SUM(accounts_frozen),    0) AS frozen,
       COALESCE(SUM(accounts_suspended), 0) AS suspended,
+      COALESCE(SUM(accounts_rejected),  0) AS rejected,
+      COALESCE(SUM(accounts_approved),  0) AS approved,
       COALESCE(SUM(ipqs_api_calls),     0) AS ipqs_api_calls,
       COALESCE(SUM(ipqs_cache_hits),    0) AS ipqs_cache_hits
     FROM scanner_daily_stats${whereClause}

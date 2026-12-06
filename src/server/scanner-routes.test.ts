@@ -20,6 +20,21 @@ async function loadApp() {
   return { app: buildTestApp(), db, seedSession, setEntitlementsHook, sse }
 }
 
+describe('POST /api/scanner/config — reject off', () => {
+  it('saves "off" so a later activation does not turn reject back on', async () => {
+    const env = await loadApp()
+    const { cookie, instanceId } = await env.seedSession()
+    const res = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ reject_enabled: false })
+    expect(res.status).toBe(200)
+    expect(env.db.enableRejectIfUnsaved(instanceId)).toBe(false)
+    expect(env.db.getOrCreateScannerConfig(instanceId).reject_enabled).toBe(false)
+  })
+})
+
 describe('POST /api/scanner/config — ephemeral mode invariant', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
