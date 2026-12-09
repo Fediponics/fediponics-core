@@ -557,7 +557,7 @@ export function scoreAccountSignals(params: {
     const regexNote = pattern.kind === 're2' ? ' (with regex)' : ''
     const phrase = kind === 'commercial' ? `${label} commercial keywords` : `"${label}"${regexNote} keywords`
     sig(kind === 'commercial' ? 'commercialKeyword' : 'customKeyword', pts, label)
-    reasons.push(`Profile/post contains ${phrase} x${r.matches.length}: ${uniqueArr.join(', ')}${marker(r.homoglyph)} (+${pts})`)
+    reasons.push(`Profile/post contains ${phrase} x${r.matches.length}: ${uniqueArr.join(', ')}${marker(r.homoglyph)} (${pts < 0 ? pts : `+${pts}`})`)
   }
 
   // Builds (and caches by targets combo) a matcher scoped to the fields a custom

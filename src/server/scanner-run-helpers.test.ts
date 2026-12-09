@@ -456,13 +456,15 @@ describe('scoreAccountForPreview', () => {
   } as ScannerConfig
 
   function makeScoreResult(overrides: Partial<ScoreResult> = {}): ScoreResult {
-    // scoreAccountForPreview now reads raw_score (not score) as the base total
-    // it combines with any cross-instance contribution, so default raw_score
-    // to match an overridden score unless the test overrides raw_score itself.
+    // scoreAccountForPreview reads net_score (the unfloored total) as the base
+    // it combines with any cross-instance contribution, so default raw_score and
+    // net_score to match an overridden score unless a test overrides them.
     const score = overrides.score ?? 10
+    const raw_score = overrides.raw_score ?? score
     return {
       score,
-      raw_score: score,
+      raw_score,
+      net_score: raw_score,
       reasons: [],
       signals: [],
       ipqs_api_calls: 0,
@@ -534,6 +536,17 @@ describe('scoreAccountForPreview', () => {
     expect(result.previewEntry.reasons).toEqual(['local reason', 'reused invite request'])
     expect(result.signals).toEqual([{ key: 'local', score: 130 }, { key: 'crossInstance', score: 50 }])
     expect(result.previewEntry.predicted_action).toBe('suspended') // 100 >= suspend_threshold (90)
+  })
+
+  it('applies the 0 floor after the cross-instance contribution, so a big negative signal still outweighs it', async () => {
+    vi.mocked(scoreAccount).mockResolvedValueOnce(makeScoreResult({ score: 0, raw_score: 0, net_score: -985 }))
+    const crossInstanceContrib = new Map([['123', { score: 60, reasons: ['reused invite request'], signals: [{ key: 'crossInstance', score: 60 }] }]])
+
+    const result = await scoreAccountForPreview({ ...baseParams, account: makeAccount(), crossInstanceContrib })
+
+    expect(result.previewEntry.score).toBe(0)
+    expect(result.previewEntry.raw_score).toBe(0)
+    expect(result.previewEntry.predicted_action).toBe('none')
   })
 
   it('predicts suspended for an already-suspended account whose score crosses the suspend threshold', async () => {

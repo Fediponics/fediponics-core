@@ -40,7 +40,7 @@ export function buildActionMessage(
   return interpolateActionMessage(template, { username: account.username })
 }
 
-// Combines a base scorer's uncapped raw_score with an optional cross-instance
+// Combines a base scorer's unfloored net_score with an optional cross-instance
 // (or other hook-supplied) contribution, then applies the single 0-100 cap.
 // Shared by runScan's per-account loop (scanner.ts) and scoreAccountForPreview
 // below so the two scan paths can't drift apart on this formula again — they
@@ -282,12 +282,12 @@ export async function scoreAccountForPreview(params: {
   const { account, instanceLanguage, instanceUrl, accessToken, config, scoringOptions, seenIps, seenDisplayNames, inviteBatch, crossInstanceContrib } = params
 
   const {
-    raw_score: baseRawScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
+    raw_score: baseRawScore, net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
     service_errors, ip_country_code, dns, ip_reputation, email_reputation,
   } = await scoreAccount(account, instanceLanguage, instanceUrl, accessToken, config.timezone, seenIps, seenDisplayNames, scoringOptions, inviteBatch)
 
   const contrib = crossInstanceContrib?.get(account.id)
-  const { score, raw_score } = combineScore(baseRawScore, contrib)
+  const { score, raw_score } = combineScore(baseNetScore, contrib)
   if (contrib) { reasons.push(...contrib.reasons); signals.push(...contrib.signals) }
 
   // Pass suspended:false so an already-suspended account still gets a

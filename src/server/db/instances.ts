@@ -6,7 +6,7 @@ import { nowUnix } from './time.js'
 import { escapeLikePattern } from './like-utils.js'
 import { ERASED_CREDENTIAL, storedTokenSql } from './tokens.js'
 import { ensureScannerConfigRow, resetSignalBaselineIfUnsaved } from './scanner-config.js'
-import { runInstanceCreatedHooks, runInstanceActivatedHooks } from '../instance-hooks.js'
+import { runInstanceCreatedHooks, runInstanceActivatedHooks, type ActivationContext } from '../instance-hooks.js'
 
 // All known per-instance setting keys. Adding a new key here makes it visible
 // to TypeScript at every call site. If the key holds a secret, also add it to
@@ -313,14 +313,14 @@ export function getInstanceActivatedAt(instanceId: string): number | null {
 // Its signal baselines move to that day's defaults unless something was
 // already saved: the row may date from an abandoned sign-in long before, and
 // an instance nobody has activated has no customer to give notice to.
-export function markInstanceActivated(instanceId: string): boolean {
+export function markInstanceActivated(instanceId: string, context: ActivationContext = { linked: false }): boolean {
   const first = db.transaction(() => {
     const changed = db.prepare('UPDATE instances SET activated_at = ? WHERE id = ? AND activated_at IS NULL')
       .run(nowUnix(), instanceId).changes === 1
     if (changed) resetSignalBaselineIfUnsaved(instanceId)
     return changed
   })()
-  if (first) runInstanceActivatedHooks(instanceId)
+  if (first) runInstanceActivatedHooks(instanceId, context)
   return first
 }
 

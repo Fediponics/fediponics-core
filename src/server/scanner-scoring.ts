@@ -277,7 +277,7 @@ export async function scoreAccount(
 
   const rawScore = Math.max(0, score)
   return {
-    score: Math.min(100, rawScore), raw_score: rawScore, reasons, signals,
+    score: Math.min(100, rawScore), raw_score: rawScore, net_score: score, reasons, signals,
     ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits,
     service_errors: serviceErrors.size > 0 ? [...serviceErrors] : undefined,
     ip_country_code: ipqsIp?.country_code ?? null,

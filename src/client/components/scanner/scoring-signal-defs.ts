@@ -187,7 +187,7 @@ export const IPQS_SIGS: IpqsSigDef[] = [
   { key: 'ipqsProxy', group: 'individual', ipqsOnly: true, label: 'Known proxy', desc: 'IP is a known proxy (skipped for Tor)' },
   { key: 'ipqsVpn', group: 'individual', ipqsOnly: true, label: 'VPN', desc: 'IP is a known VPN (skipped for Tor); VPNs IPQS reports as currently inactive score less' },
   { key: 'ipqsIpRecentAbuse', group: 'individual', label: 'Recent abuse', desc: 'IP has recent abuse history; score scales with abuse velocity (high/medium/low)', abuseipdbDesc: 'IP has abuse reports on AbuseIPDB; score scales with report volume and how many distinct users reported it' },
-  { key: 'ipqsCountry', group: 'individual', label: 'Signup country', desc: 'Score accounts based on the country IPQS associates with the signup IP (negative scores lower risk)', abuseipdbDesc: 'Score accounts based on the country AbuseIPDB associates with the signup IP (negative scores lower risk)' },
+  { key: 'ipqsCountry', group: 'individual', label: 'Signup country', desc: 'Score accounts based on the country IPQS associates with the signup IP (use − to subtract points for lower-risk countries)', abuseipdbDesc: 'Score accounts based on the country AbuseIPDB associates with the signup IP (use − to subtract points for lower-risk countries)' },
 ]
 
 // The vendor checks shown for `vendor`, with that vendor's wording.

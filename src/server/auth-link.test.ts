@@ -405,7 +405,7 @@ describe('first sign-in resets an untouched signal baseline', () => {
 
     scriptMastodon('alice')
     expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(302)
-    expect(hook).toHaveBeenCalledWith(mockId)
+    expect(hook).toHaveBeenCalledWith(mockId, { linked: true })
     expect(tokenFor(env, mockId, 'alice')).toBeDefined()
     expect(baseline(mockId).username_signals.hex).toEqual({ enabled: true, score: 30 })
   })

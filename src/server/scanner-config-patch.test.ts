@@ -132,6 +132,15 @@ describe('isValidCommercialKeywordLists / isValidCustomKeywordGroups', () => {
     const { patch } = await loadModules()
     const group = { id: 'a', label: 'A', enabled: true, score: 0, words: ['x'], targets: {} }
     expect(patch.isValidCustomKeywordGroups([group])).toBe(false)
+    expect(patch.isValidCustomKeywordGroups([{ ...group, score: 101 }])).toBe(false)
+    expect(patch.isValidCustomKeywordGroups([{ ...group, score: -1001 }])).toBe(false)
+  })
+
+  it('accepts a subtracting keyword group down to -1000', async () => {
+    const { patch } = await loadModules()
+    const group = { id: 'a', label: 'A', enabled: true, score: -1000, words: ['x'], targets: {} }
+    expect(patch.isValidCustomKeywordGroups([group])).toBe(true)
+    expect(patch.isValidCustomKeywordGroups([{ ...group, score: -1 }])).toBe(true)
   })
 
   it('accepts a valid commercial keyword list entry', async () => {

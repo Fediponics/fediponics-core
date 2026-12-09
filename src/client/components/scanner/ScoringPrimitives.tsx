@@ -48,20 +48,73 @@ export function Toggle({ on, onToggle, size = 'md', disabled = false, title, 'ar
   )
 }
 
-export function ScoreInput({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  const { text, handleChange, handleFocus, handleBlur } = useCommittedNumberInput(value, onChange)
+const SCORE_INPUT_CLASS = 'w-16 px-2 py-1 border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-500'
+
+// `typedMin` lets typing go lower than the spinner arrows' `min` (SignedScoreControl reads a typed negative as "subtract").
+export function ScoreInput({ value, onChange, min = 1, max = 100, typedMin = min, className = SCORE_INPUT_CLASS, style, 'aria-label': ariaLabel }: { value: number; onChange: (v: number) => void; min?: number; max?: number; typedMin?: number; className?: string; style?: React.CSSProperties; 'aria-label'?: string }) {
+  const { text, handleChange, handleFocus, handleBlur } = useCommittedNumberInput(value, onChange, { min: typedMin, max })
 
   return (
     <input
       type="number"
-      min={1}
-      max={100}
+      min={min}
+      max={max}
+      aria-label={ariaLabel}
       value={text}
       onChange={handleChange}
       onFocus={handleFocus}
       onBlur={handleBlur}
-      className="w-16 px-2 py-1 border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
+      className={className}
+      style={style}
     />
+  )
+}
+
+// A score that can add or subtract: a label, then one joined [+|−|15] control.
+// The input edits the magnitude; the sign buttons flip it, clamping to the
+// new side's max. A negative score renders green, like other subtract signals.
+export function SignedScoreControl({ score, onChange, maxAdd, maxSubtract, minMagnitude = 1, addLabel, subtractLabel, addTip, subtractTip }: {
+  score: number; onChange: (score: number) => void
+  maxAdd: number; maxSubtract: number; minMagnitude?: number
+  addLabel: string; subtractLabel: string; addTip: string; subtractTip: string
+}) {
+  const subtract = score < 0
+  const label = subtract ? subtractLabel : addLabel
+  const tip = subtract ? subtractTip : addTip
+  const max = subtract ? maxSubtract : maxAdd
+  const btn = (active: boolean, activeClass: string) =>
+    `w-6 text-sm font-medium leading-none transition-colors ${active ? activeClass : 'text-gray-400 hover:text-gray-600'}`
+  return (
+    <>
+      {/* Both labels share one grid cell, so the slot is as wide as the longer one and the box doesn't shift. */}
+      <span className="inline-grid justify-items-end text-xs whitespace-nowrap">
+        <span aria-hidden={subtract} className={`col-start-1 row-start-1 ${subtract ? 'invisible' : 'text-gray-500'}`}>{addLabel}</span>
+        <span aria-hidden={!subtract} className={`col-start-1 row-start-1 font-medium ${subtract ? 'text-green-700' : 'invisible'}`}>{subtractLabel}</span>
+      </span>
+      <div className={`inline-flex items-stretch rounded-lg border overflow-hidden focus-within:ring-2 ${subtract ? 'border-green-300 bg-green-50 focus-within:ring-green-500' : 'border-gray-200 bg-gray-50 focus-within:ring-indigo-500'}`}>
+        <button type="button" aria-label="Add points" title={addTip} aria-pressed={!subtract} onClick={() => onChange(Math.min(Math.abs(score), maxAdd))} className={btn(!subtract, 'bg-indigo-100 text-indigo-700')}>+</button>
+        <button type="button" aria-label="Subtract points" title={subtractTip} aria-pressed={subtract} onClick={() => onChange(-Math.max(1, Math.min(Math.abs(score), maxSubtract)))} className={btn(subtract, 'bg-green-100 text-green-700')}>−</button>
+        <span title={tip} className="flex">
+          <ScoreInput
+            value={Math.abs(score)}
+            min={minMagnitude}
+            typedMin={-maxSubtract}
+            max={max}
+            aria-label={label}
+            // A typed negative switches to subtracting. Clamp too: the server
+            // rejects the whole list if any score is out of range.
+            onChange={(v) => {
+              if (v < 0) return onChange(-Math.min(maxSubtract, Math.max(1, -v)))
+              const n = Math.min(max, Math.max(minMagnitude, v))
+              onChange(subtract ? -n : n)
+            }}
+            // Grows with the digit count; 2rem covers the padding and the spinner arrows.
+            style={{ width: `calc(${Math.max(2, String(Math.abs(score)).length)}ch + 2rem)` }}
+            className="px-1.5 py-1 border-l border-inherit bg-white text-sm text-center tabular-nums focus:outline-none"
+          />
+        </span>
+      </div>
+    </>
   )
 }
 

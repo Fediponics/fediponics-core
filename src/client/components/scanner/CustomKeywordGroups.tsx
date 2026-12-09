@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import type { CustomKeywordGroupConfig, CustomKeywordGroupTargets } from '../../../shared/scanner-defaults.ts'
+import { CUSTOM_GROUP_SCORE_MIN } from '../../../shared/scanner-defaults.ts'
 import { validateRegexGroup, compileRegexGroup, checkBreadth, resolveBreadthFields, BENIGN_SAMPLES_BY_FIELD, MAX_REGEX_LINES } from '../../../shared/scanner-regex.ts'
-import { Toggle, ScoreInput } from './ScoringPrimitives.tsx'
+import { Toggle, SignedScoreControl } from './ScoringPrimitives.tsx'
 
 // Fallback for legacy groups saved before a field existed; mirrors the server's
 // `group.targets ?? {...}` fallback, so username/email stay off unless re-saved.
@@ -332,6 +333,19 @@ function RegexSafetyPanel({ words, targets }: { words: string[]; targets: Custom
   )
 }
 
+const MAX_SUBTRACT_SCORE = -CUSTOM_GROUP_SCORE_MIN
+
+function GroupScoreControl({ score, onChange }: { score: number; onChange: (score: number) => void }) {
+  return (
+    <SignedScoreControl
+      score={score} onChange={onChange} maxAdd={100} maxSubtract={MAX_SUBTRACT_SCORE}
+      addLabel="Points per match" subtractLabel="Points off per match"
+      addTip="Raise the account's spam score by this much for each match (1–100)."
+      subtractTip="Lower the account's spam score for each match (1–1000). Use a large value like 1000 to make sure matching accounts never get silenced, frozen or suspended."
+    />
+  )
+}
+
 export function CustomGroupRow({
   group, onChange, onRemove,
 }: {
@@ -366,12 +380,7 @@ export function CustomGroupRow({
             {group.label}
           </span>
           <div className="flex items-center gap-2 shrink-0">
-            {group.enabled && (
-              <>
-                <label className="text-xs text-gray-500">Score/match</label>
-                <ScoreInput value={group.score} onChange={(v) => onChange({ ...group, score: v })} />
-              </>
-            )}
+            {group.enabled && <GroupScoreControl score={group.score} onChange={(score) => onChange({ ...group, score })} />}
             <button onClick={onRemove} className="text-xs text-red-400 hover:text-red-600 ml-1" title="Remove group">✕</button>
           </div>
         </div>

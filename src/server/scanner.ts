@@ -378,12 +378,12 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
       const { seenIps, seenDisplayNames, inviteBatch } = signalsFor(account)
       const {
-        raw_score: baseRawScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
+        net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
         service_errors, ip_country_code, dns, ip_reputation, email_reputation,
       } = await scoreAccount(account, instanceLanguage, instance_url, access_token, config.timezone, seenIps, seenDisplayNames, scoringOptions, inviteBatch)
 
       const contrib = crossInstanceContrib?.get(account.id)
-      const { score, raw_score } = combineScore(baseRawScore, contrib)
+      const { score, raw_score } = combineScore(baseNetScore, contrib)
       if (contrib) { reasons.push(...contrib.reasons); signals.push(...contrib.signals) }
 
       const latestLogged = allLatestActionsByAccount.get(account.id)?.action
@@ -486,7 +486,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
         service_errors,
         didAction,
         // An approve is never evidence against the account.
-        actionedOnOwnScore: isNegativeAction(action) && (!contrib || actionedWithoutHook(baseRawScore, config, account)),
+        actionedOnOwnScore: isNegativeAction(action) && (!contrib || actionedWithoutHook(baseNetScore, config, account)),
         scopeError,
         action,
         previewEntry: buildPreviewEntry(

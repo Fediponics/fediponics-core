@@ -4,7 +4,7 @@
 // or an in-memory override.
 import { MAX_ACCOUNT_AGE_DAYS_LIMIT } from './db/scanner-config-defaults.js'
 import { updateScannerConfig, areEnabledThresholdsOrdered, normalizeThresholds } from './db/index.js'
-import { DEFAULT_COMMERCIAL_KEYWORD_LISTS } from '../shared/scanner-defaults.js'
+import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, CUSTOM_GROUP_SCORE_MIN } from '../shared/scanner-defaults.js'
 import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, MxProviderEntry } from '../shared/scanner-defaults.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
@@ -246,7 +246,9 @@ export function isValidCustomKeywordGroups(v: unknown): v is CustomKeywordGroupC
   return Array.isArray(v) && v.every((g) =>
     typeof g === 'object' && g !== null &&
     typeof g.id === 'string' && typeof g.label === 'string' &&
-    typeof g.enabled === 'boolean' && typeof g.score === 'number' && g.score >= 1 && g.score <= 100 &&
+    typeof g.enabled === 'boolean' && typeof g.score === 'number' &&
+    // 1..100 adds per match; CUSTOM_GROUP_SCORE_MIN..-1 subtracts (an "allow list").
+    ((g.score >= 1 && g.score <= 100) || (g.score >= CUSTOM_GROUP_SCORE_MIN && g.score <= -1)) &&
     Array.isArray(g.words) && g.words.every((w: unknown) => typeof w === 'string') &&
     (g.wordBoundary === undefined || typeof g.wordBoundary === 'boolean') &&
     (g.useRegex === undefined || typeof g.useRegex === 'boolean') &&

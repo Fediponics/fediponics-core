@@ -1,9 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { FraudBand, CountryEntry } from '../../../shared/scanner-defaults.ts'
-import { COUNTRY_SCORE_MIN } from '../../../shared/scanner-defaults.ts'
+import { COUNTRY_SCORE_MIN, COUNTRY_SCORE_MAX } from '../../../shared/scanner-defaults.ts'
 import { countryFlag } from '../../../shared/countryFlag.ts'
-import { useCommittedNumberInput } from '../../lib/useCommittedNumberInput.ts'
-import { RemoveRowButton, Highlight } from './ScoringPrimitives.tsx'
+import { RemoveRowButton, Highlight, ScoreInput, SignedScoreControl } from './ScoringPrimitives.tsx'
 import { sectionMatchesFilter } from './scoringFilter.ts'
 
 export function IpqsToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
@@ -17,16 +16,14 @@ export function IpqsToggle({ on, onToggle }: { on: boolean; onToggle: () => void
   )
 }
 
-export function IpqsScoreInput({ value, onChange, min = 1, max = 100 }: { value: number; onChange: (v: number) => void; min?: number; max?: number }) {
-  const { text, handleChange, handleFocus, handleBlur } = useCommittedNumberInput(value, onChange)
-
+function CountryScoreControl({ score, onChange, others = false }: { score: number; onChange: (v: number) => void; others?: boolean }) {
+  const who = others ? 'accounts from any country not listed' : 'accounts signing up from this country'
   return (
-    <input
-      type="number" min={min} max={max} value={text}
-      onChange={handleChange}
-      onFocus={handleFocus}
-      onBlur={handleBlur}
-      className="w-14 px-2 py-1 border border-gray-200 rounded-lg text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
+    <SignedScoreControl
+      score={score} onChange={onChange} maxAdd={COUNTRY_SCORE_MAX} maxSubtract={-COUNTRY_SCORE_MIN} minMagnitude={0}
+      addLabel="Points" subtractLabel="Points off"
+      addTip={`Raise the spam score for ${who} (0–${COUNTRY_SCORE_MAX}).`}
+      subtractTip={`Lower the spam score for ${who} (1–${-COUNTRY_SCORE_MIN}), e.g. a country most of your real members come from.`}
     />
   )
 }
@@ -48,7 +45,7 @@ export function IpqsRow({ label, desc, enabled, onToggle, score, onScore, filter
         {enabled && (
           <div className="flex items-center gap-2 shrink-0">
             <label className="text-xs text-gray-500">Score</label>
-            <IpqsScoreInput value={score} onChange={onScore} />
+            <ScoreInput value={score} onChange={onScore} />
           </div>
         )}
       </div>
@@ -218,8 +215,7 @@ function CountryRow({ entry, onEntryChange, onRemove, datalistId }: {
         placeholder="Search country…"
         className="w-48 px-2 py-1 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
       />
-      <span className="text-xs text-gray-400">score</span>
-      <IpqsScoreInput value={entry.score} onChange={(v) => onEntryChange({ ...entry, score: v })} min={COUNTRY_SCORE_MIN} />
+      <CountryScoreControl score={entry.score} onChange={(v) => onEntryChange({ ...entry, score: v })} />
       <RemoveRowButton onClick={onRemove} />
     </div>
   )
@@ -253,7 +249,7 @@ export function CountryTable({ label, desc, enabled, onToggle, entries, onChange
             <IpqsToggle on={defaultScore !== null} onToggle={() => onDefaultScoreChange(defaultScore !== null ? null : 20)} />
             <span className="text-xs text-gray-500">Default score for all other countries</span>
             {defaultScore !== null && (
-              <IpqsScoreInput value={defaultScore} onChange={onDefaultScoreChange} min={COUNTRY_SCORE_MIN} />
+              <CountryScoreControl score={defaultScore} onChange={onDefaultScoreChange} others />
             )}
           </div>
           {entries
@@ -303,13 +299,13 @@ export function FraudBandTable({ label, desc, enabled, onToggle, bands, onChange
           {bands.map((band, i) => (
             <div key={i} className="flex items-center gap-2">
               <span className="text-xs text-gray-400 w-4">≥</span>
-              <IpqsScoreInput
+              <ScoreInput
                 value={band.threshold}
                 onChange={(v) => { const next = [...bands]; next[i] = { ...next[i], threshold: v }; onChange(next) }}
                 min={0}
               />
               <span className="text-xs text-gray-400">score</span>
-              <IpqsScoreInput value={band.score} onChange={(v) => { const next = [...bands]; next[i] = { ...next[i], score: v }; onChange(next) }} />
+              <ScoreInput value={band.score} onChange={(v) => { const next = [...bands]; next[i] = { ...next[i], score: v }; onChange(next) }} />
               <RemoveRowButton onClick={() => onChange(bands.filter((_, j) => j !== i))} />
             </div>
           ))}

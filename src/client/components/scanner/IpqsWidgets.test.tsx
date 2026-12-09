@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
-  IpqsToggle, IpqsScoreInput, IpqsRow, IpqsGroup, IpqsSection, CountryTable, FraudBandTable,
+  IpqsToggle, IpqsRow, IpqsGroup, IpqsSection, CountryTable, FraudBandTable,
 } from './IpqsWidgets.tsx'
 import type { FraudBand, CountryEntry } from '../../../shared/scanner-defaults.ts'
 
@@ -13,71 +13,6 @@ describe('IpqsToggle', () => {
     render(<IpqsToggle on={false} onToggle={onToggle} />)
     await userEvent.click(screen.getByRole('button'))
     expect(onToggle).toHaveBeenCalledOnce()
-  })
-})
-
-describe('IpqsScoreInput', () => {
-  it('shows the current value', () => {
-    render(<IpqsScoreInput value={42} onChange={vi.fn()} />)
-    expect(screen.getByRole('spinbutton')).toHaveValue(42)
-  })
-
-  it('calls onChange with a number when edited', () => {
-    const onChange = vi.fn()
-    render(<IpqsScoreInput value={10} onChange={onChange} />)
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '55' } })
-    expect(onChange).toHaveBeenLastCalledWith(55)
-  })
-
-  it('defaults min/max to 1/100', () => {
-    render(<IpqsScoreInput value={10} onChange={vi.fn()} />)
-    const input = screen.getByRole('spinbutton')
-    expect(input).toHaveAttribute('min', '1')
-    expect(input).toHaveAttribute('max', '100')
-  })
-
-  it('accepts a custom min, allowing zero and negative values', () => {
-    const onChange = vi.fn()
-    render(<IpqsScoreInput value={0} onChange={onChange} min={-100} />)
-    const input = screen.getByRole('spinbutton')
-    expect(input).toHaveAttribute('min', '-100')
-    fireEvent.change(input, { target: { value: '-20' } })
-    expect(onChange).toHaveBeenLastCalledWith(-20)
-  })
-
-  it('clearing the field leaves it blank instead of snapping back to 0', async () => {
-    const onChange = vi.fn()
-    render(<IpqsScoreInput value={42} onChange={onChange} />)
-    const input = screen.getByRole('spinbutton')
-    await userEvent.clear(input)
-    expect(input).toHaveValue(null)
-    expect(onChange).not.toHaveBeenCalledWith(0)
-  })
-
-  it('allows typing a fresh negative number after clearing, without a forced 0 in the way', async () => {
-    const onChange = vi.fn()
-    render(<IpqsScoreInput value={42} onChange={onChange} min={-100} />)
-    const input = screen.getByRole('spinbutton')
-    await userEvent.clear(input)
-    await userEvent.type(input, '-30')
-    expect(input).toHaveValue(-30)
-    expect(onChange).toHaveBeenLastCalledWith(-30)
-  })
-
-  it('reverts to the last committed value on blur if left empty', async () => {
-    const onChange = vi.fn()
-    render(<IpqsScoreInput value={42} onChange={onChange} />)
-    const input = screen.getByRole('spinbutton')
-    await userEvent.clear(input)
-    fireEvent.blur(input)
-    expect(input).toHaveValue(42)
-  })
-
-  it('does not commit Infinity for input that parses to a non-finite number', () => {
-    const onChange = vi.fn()
-    render(<IpqsScoreInput value={42} onChange={onChange} />)
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '1e400' } })
-    expect(onChange).not.toHaveBeenCalled()
   })
 })
 
@@ -258,18 +193,43 @@ describe('CountryTable', () => {
   it('allows a negative default score, so a country can be a real-person signal', () => {
     const onDefaultScoreChange = vi.fn()
     render(<CountryTable label="l" desc="d" enabled entries={[]} onToggle={vi.fn()} onChange={vi.fn()} defaultScore={15} onDefaultScoreChange={onDefaultScoreChange} />)
-    const input = screen.getByRole('spinbutton')
-    expect(input).toHaveAttribute('min', '-100')
-    fireEvent.change(input, { target: { value: '-10' } })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '-10' } })
     expect(onDefaultScoreChange).toHaveBeenLastCalledWith(-10)
   })
 
   it('allows a negative score on a specific country entry', () => {
     const onChange = vi.fn()
     render(<CountryTable label="l" desc="d" enabled entries={entries} onToggle={vi.fn()} onChange={onChange} defaultScore={null} onDefaultScoreChange={vi.fn()} />)
-    const input = screen.getByRole('spinbutton')
-    expect(input).toHaveAttribute('min', '-100')
-    fireEvent.change(input, { target: { value: '-30' } })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '-30' } })
     expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: -30 }])
+  })
+
+  it('flips a country to subtracting via the − button, keeping the magnitude', async () => {
+    const onChange = vi.fn()
+    render(<CountryTable label="l" desc="d" enabled entries={entries} onToggle={vi.fn()} onChange={onChange} defaultScore={null} onDefaultScoreChange={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Subtract points' }))
+    expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: -20 }])
+  })
+
+  it('shows a negative country score as green "Points off" with its magnitude', () => {
+    render(<CountryTable label="l" desc="d" enabled entries={[{ code: 'US', score: -30 }]} onToggle={vi.fn()} onChange={vi.fn()} defaultScore={null} onDefaultScoreChange={vi.fn()} />)
+    expect(screen.getByText('Points off')).toHaveClass('text-green-700')
+    expect(screen.getByRole('spinbutton', { name: 'Points off' })).toHaveValue(30)
+  })
+
+  it('keeps the spinner floor at 0 so the down arrow cannot flip the sign', () => {
+    render(<CountryTable label="l" desc="d" enabled entries={[{ code: 'US', score: 0 }]} onToggle={vi.fn()} onChange={vi.fn()} defaultScore={null} onDefaultScoreChange={vi.fn()} />)
+    expect(screen.getByRole('spinbutton')).toHaveAttribute('min', '0')
+  })
+
+  it('caps a typed country score at 100 either way', () => {
+    const onChange = vi.fn()
+    render(<CountryTable label="l" desc="d" enabled entries={entries} onToggle={vi.fn()} onChange={onChange} defaultScore={null} onDefaultScoreChange={vi.fn()} />)
+    const input = screen.getByRole('spinbutton')
+    fireEvent.change(input, { target: { value: '500' } })
+    expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: 100 }])
+    expect(input).toHaveValue(100)
+    fireEvent.change(input, { target: { value: '-500' } })
+    expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: -100 }])
   })
 })

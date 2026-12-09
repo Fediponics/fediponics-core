@@ -718,7 +718,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       ).run(appUserId, appRole)
     }
   
-    if (firstSignIn && markInstanceActivated(instance.id)) {
+    if (firstSignIn && markInstanceActivated(instance.id, { linked: linking })) {
       // Awaited (it never throws) so the settings page can't load, and save, before it lands.
       await applyApprovalModeDefaults(instance.id, instance.instance_url, keptToken ?? tokenData.access_token)
     }

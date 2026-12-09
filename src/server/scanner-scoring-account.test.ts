@@ -243,6 +243,15 @@ describe('scoreAccountSignals — signup reason coverage', () => {
     expect(reasons[0]).toMatch(/"Gambling" keywords/)
   })
 
+  it('subtracts a negative custom keyword group score per match', () => {
+    const { score, reasons } = scoreWith({
+      invite_request: 'I want to join to promote my casino',
+      opts: { customKeywordGroups: [{ id: 'g', label: 'Trusted', enabled: true, score: -1000, words: ['casino'], targets: { displayName: false, bio: false, posts: false, inviteRequest: true } }] },
+    })
+    expect(score).toBe(-1000)
+    expect(reasons[0]).toMatch(/"Trusted" keywords x1: casino \(-1000\)$/)
+  })
+
   it('does not scan the reason when the group does not target it', () => {
     const { score } = scoreWith({
       invite_request: 'I want to join to promote my casino',
