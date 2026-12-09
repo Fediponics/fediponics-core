@@ -81,7 +81,7 @@ describe('WebhookSection — configured but inactive', () => {
   // failure must be visible during setup, not just once webhook_active flips.
   it('shows the deliveries panel during setup, before the secret is saved', async () => {
     mockWebhookFetch(webhookInfo, [
-      { id: 1, received_at: Math.floor(Date.now() / 1000), event: null, username: null, signature_present: false, signature_valid: false, outcome: 'missing_signature' },
+      { id: 1, received_at: Math.floor(Date.now() / 1000), event: null, username: null, signature_present: false, signature_valid: false, outcome: 'missing_signature', via_legacy_id: false },
     ])
     render(<WebhookSection />)
     expect(await screen.findByText('Rejected: no signature sent')).toBeInTheDocument()
@@ -123,7 +123,7 @@ describe('WebhookSection — active', () => {
   // the deliveries panel must not be nested under a webhook_url check.
   it('still shows the deliveries panel when active but webhook_url is null (APP_URL unset)', async () => {
     mockWebhookFetch({ webhook_active: true, webhook_url: null, webhook_base_url_configured: false }, [
-      { id: 1, received_at: Math.floor(Date.now() / 1000), event: 'account.created', username: 'newbie', signature_present: true, signature_valid: true, outcome: 'processed' },
+      { id: 1, received_at: Math.floor(Date.now() / 1000), event: 'account.created', username: 'newbie', signature_present: true, signature_valid: true, outcome: 'processed', via_legacy_id: false },
     ])
     render(<WebhookSection />)
     await screen.findByText('Connected')
@@ -150,12 +150,31 @@ describe('WebhookSection — active', () => {
 
   it('lists recent deliveries with their outcome', async () => {
     mockWebhookFetch(webhookInfo, [
-      { id: 2, received_at: Math.floor(Date.now() / 1000), event: null, username: null, signature_present: true, signature_valid: false, outcome: 'bad_signature' },
-      { id: 1, received_at: Math.floor(Date.now() / 1000) - 60, event: 'account.created', username: 'newbie', signature_present: true, signature_valid: true, outcome: 'processed' },
+      { id: 2, received_at: Math.floor(Date.now() / 1000), event: null, username: null, signature_present: true, signature_valid: false, outcome: 'bad_signature', via_legacy_id: false },
+      { id: 1, received_at: Math.floor(Date.now() / 1000) - 60, event: 'account.created', username: 'newbie', signature_present: true, signature_valid: true, outcome: 'processed', via_legacy_id: false },
     ])
     render(<WebhookSection />)
     expect(await screen.findByText('Rejected: signature mismatch')).toBeInTheDocument()
     expect(screen.getByText('Received')).toBeInTheDocument()
     expect(screen.getByText('@newbie')).toBeInTheDocument()
+    expect(screen.queryByText(/older webhook URL/)).not.toBeInTheDocument()
+  })
+
+  it('asks for the new URL when the latest delivery came in on the legacy numeric URL', async () => {
+    mockWebhookFetch(webhookInfo, [
+      { id: 1, received_at: Math.floor(Date.now() / 1000), event: 'account.created', username: 'newbie', signature_present: true, signature_valid: true, outcome: 'processed', via_legacy_id: true },
+    ])
+    render(<WebhookSection />)
+    expect(await screen.findByText(/older webhook URL/)).toBeInTheDocument()
+    expect(screen.getByText(webhookInfo.webhook_url!)).toBeInTheDocument()
+  })
+
+  it('keeps asking for the new URL when a newer rejected request came in on the new URL', async () => {
+    mockWebhookFetch(webhookInfo, [
+      { id: 2, received_at: Math.floor(Date.now() / 1000), event: null, username: null, signature_present: false, signature_valid: false, outcome: 'missing_signature', via_legacy_id: false },
+      { id: 1, received_at: Math.floor(Date.now() / 1000) - 60, event: 'account.created', username: 'newbie', signature_present: true, signature_valid: true, outcome: 'processed', via_legacy_id: true },
+    ])
+    render(<WebhookSection />)
+    expect(await screen.findByText(/older webhook URL/)).toBeInTheDocument()
   })
 })

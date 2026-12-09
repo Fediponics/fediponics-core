@@ -84,18 +84,19 @@ function scoringOptionsFor(instanceId: string, instanceUrl: string, config: Scan
   return buildScoringOptions(getEntitledScoringConfig(instanceId, config), apiKey, vendor, getSfsRegion(instanceUrl))
 }
 
-// How many accounts in this batch share each IP bucket and display name.
+// How many accounts in this batch share each IP bucket and display name, plus every username.
 function batchFrequencies(accounts: AdminAccount[]) {
-  const freq = { seenIps: new Map<string, number>(), seenDisplayNames: new Map<string, number>() }
+  const freq = { seenIps: new Map<string, number>(), seenDisplayNames: new Map<string, number>(), batchUsernames: [] as string[] }
   for (const a of accounts) addFrequencies(freq, a)
   return freq
 }
 
-function addFrequencies({ seenIps, seenDisplayNames }: ReturnType<typeof batchFrequencies>, a: AdminAccount): void {
+function addFrequencies({ seenIps, seenDisplayNames, batchUsernames }: ReturnType<typeof batchFrequencies>, a: AdminAccount): void {
   const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
   for (const bucket of new Set(ips.map(ipBucket))) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
   const dn = a.account.display_name.trim().toLowerCase()
   if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
+  batchUsernames.push(a.username)
 }
 
 // Fills in which of the batch's inviters the scanner has already actioned.
@@ -355,7 +356,11 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // An account a real run wouldn't list is scored as if it had joined that batch.
     const signalsFor = (a: AdminAccount) => {
       if (realRunIds.has(a.id)) return realRunSignals
-      const freq = { seenIps: new Map(realRunSignals.seenIps), seenDisplayNames: new Map(realRunSignals.seenDisplayNames) }
+      const freq = {
+        seenIps: new Map(realRunSignals.seenIps),
+        seenDisplayNames: new Map(realRunSignals.seenDisplayNames),
+        batchUsernames: [...realRunSignals.batchUsernames],
+      }
       addFrequencies(freq, a)
       return { ...freq, inviteBatch: withInviteRequest(realRunSignals.inviteBatch, a) }
     }
@@ -376,11 +381,14 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     const pendingUpserts: UpsertAccountScanResultOptions[] = []
     const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
-      const { seenIps, seenDisplayNames, inviteBatch } = signalsFor(account)
+      const { seenIps, seenDisplayNames, batchUsernames, inviteBatch } = signalsFor(account)
       const {
         net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
         service_errors, ip_country_code, dns, ip_reputation, email_reputation,
-      } = await scoreAccount(account, instanceLanguage, instance_url, access_token, config.timezone, seenIps, seenDisplayNames, scoringOptions, inviteBatch)
+      } = await scoreAccount(
+        account, instanceLanguage, instance_url, access_token, config.timezone,
+        seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames,
+      )
 
       const contrib = crossInstanceContrib?.get(account.id)
       const { score, raw_score } = combineScore(baseNetScore, contrib)
@@ -673,7 +681,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       ipqs_cache_hits,
       service_errors,
       warnings: [
-        'Single-account check: signals that compare against other recent accounts (shared IP/display name, duplicate invite requests) are not included. A full scan may score this account higher.',
+        'Single-account check: signals that compare against other recent accounts (shared IP/display name, similar usernames, duplicate invite requests) are not included. A full scan may score this account higher.',
       ],
     }
   } catch (err) {
@@ -763,7 +771,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     const errors = lookups.filter((l) => l.account === null).map((l) => `@${l.username}: ${l.error}`)
 
     const foundAccounts = found.map((f) => f.account)
-    const { seenIps, seenDisplayNames } = batchFrequencies(foundAccounts)
+    const { seenIps, seenDisplayNames, batchUsernames } = batchFrequencies(foundAccounts)
     const inviteBatch = buildInviteRequestBatch(foundAccounts, registrationMode)
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
     await resolveInviteChain(scoringOptions, instanceId, foundAccounts, instance_url, access_token)
@@ -793,6 +801,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         scoringOptions,
         seenIps,
         seenDisplayNames,
+        batchUsernames,
         inviteBatch,
         crossInstanceContrib,
         history: historyOf(account),

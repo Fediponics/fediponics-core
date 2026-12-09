@@ -4,8 +4,8 @@ import { getScannerConfigWithBaseline, type ScannerConfig } from './scanner-conf
 interface PublicDiffItem {
   key: string
   label: string
-  value: boolean | number
-  default_value: boolean | number
+  value: boolean | number | string
+  default_value: boolean | number | string
   words?: string[]
   targets?: { displayName: boolean; bio: boolean; posts: boolean }
 }
@@ -78,6 +78,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
     labels: {
       trailingDigits: 'Trailing digits', digitRatio: 'High digit ratio', vowelRatio: 'Low vowel ratio',
       hex: 'Hex/UUID-like username', length: 'Long username', consonantRun: 'Consonant run', botPattern: 'Bot name pattern',
+      similarUsername: 'Similar username in batch',
     },
   },
   {
@@ -175,6 +176,23 @@ export function getPublicScannerProfile(instanceId: string, instanceUrl: string)
         push(group.section, { key: `${group.configKey}.${signalKey}.score`, label: `${label} score`, value: cur.score, default_value: def.score })
       }
     }
+  }
+
+  // The similar-username signal's own options, beyond enabled/score.
+  const similarCur = config.username_signals.similarUsername
+  const similarDef = baseline.username_signals.similarUsername
+  if (similarCur.minLength !== similarDef.minLength) {
+    push('Username signals', {
+      key: 'username_signals.similarUsername.minLength', label: 'Similar username minimum length',
+      value: similarCur.minLength, default_value: similarDef.minLength,
+    })
+  }
+  if (similarCur.strictness !== similarDef.strictness) {
+    const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+    push('Username signals', {
+      key: 'username_signals.similarUsername.strictness', label: 'Similar username strictness',
+      value: cap(similarCur.strictness), default_value: cap(similarDef.strictness),
+    })
   }
 
   // Custom TLD / domain lists (null = use built-in list)

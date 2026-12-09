@@ -7,9 +7,9 @@ import { updateScannerConfig, areEnabledThresholdsOrdered, normalizeThresholds }
 import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, CUSTOM_GROUP_SCORE_MIN } from '../shared/scanner-defaults.js'
 import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, MxProviderEntry } from '../shared/scanner-defaults.js'
 import type { ScannerConfig } from './db/scanner-config.js'
-import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
+import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig, UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
 import {
-  sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup,
+  sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup, withValidSimilarUsernameOptions,
 } from '../shared/scanner-signal-configs.js'
 import { isValidRegexGroup } from '../shared/scanner-regex.js'
 
@@ -145,6 +145,12 @@ export function mergeFlatSignalGroups(base: ScannerConfig, body: Record<string, 
   const out: Record<string, object> = {}
   for (const key of FLAT_SIGNAL_GROUPS) {
     if (key in body && isValidSignalConfig(body[key])) out[key] = { ...base[key], ...(body[key] as object) }
+  }
+  // Similar-username options aren't covered by isValidSignalConfig: an invalid one keeps the current value.
+  const username = out.username_signals as UsernameSignalsConfig | undefined
+  if (username) {
+    const current = base.username_signals.similarUsername
+    out.username_signals = { ...username, similarUsername: withValidSimilarUsernameOptions(username.similarUsername, current) }
   }
   return out as Partial<Pick<ScannerConfig, FlatSignalGroup>>
 }

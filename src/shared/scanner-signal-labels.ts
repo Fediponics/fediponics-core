@@ -10,6 +10,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   length: 'Unusually long username',
   consonantRun: 'Username has a long consonant run',
   botPattern: 'Username matches a bot naming template',
+  similarUsername: 'Username similar to others in batch',
   // email
   disposableLocal: 'Disposable email provider',
   disposableAlt: 'Disposable email provider (alt list)',
@@ -163,6 +164,7 @@ const LEGACY_REASON_RULES: LegacyRule[] = [
   { test: pre('Long username'), key: 'length' },
   { test: pre('Username contains long consonant run'), key: 'consonantRun' },
   { test: pre('Username matches '), key: 'botPattern' },
+  { test: pre('Username similar to '), key: 'similarUsername' },
   // email — the "Email domain has no …" rules must precede the generic subdomain rule
   { test: pre('Email alias/forwarding service'), key: 'disposableAlias' },
   { test: pre('Disposable email provider'), key: 'disposableLocal' },

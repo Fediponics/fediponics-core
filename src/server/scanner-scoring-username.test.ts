@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { scoreUsernameSignals } from './scanner-scoring-username.js'
+import { scoreUsernameSignals, isSimilarUsername, scoreSimilarUsernames } from './scanner-scoring-username.js'
 import { DEFAULT_USERNAME_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
 
@@ -220,5 +220,90 @@ describe('scoreUsernameSignals — botPattern', () => {
 
   it('does not flag when disabled', () => {
     expect(run('alice_smith', { botPattern: { enabled: false, score: 20 } }, 'Alice_Smith').score).toBe(0)
+  })
+})
+
+describe('isSimilarUsername', () => {
+  it('matches the reported Victorinnoent / Victorinnocen pair', () => {
+    expect(isSimilarUsername('Victorinnoent', 'Victorinnocen')).toBe(true)
+  })
+
+  it('ignores digits and underscores', () => {
+    expect(isSimilarUsername('victor_innocent', 'victorinnocent09')).toBe(true)
+  })
+
+  it('counts an adjacent swap as one edit', () => {
+    expect(isSimilarUsername('margaret', 'magraret')).toBe(true)
+  })
+
+  it('allows only one edit for names under 10 letters', () => {
+    expect(isSimilarUsername('michael', 'michaela')).toBe(true)
+    expect(isSimilarUsername('michael', 'michelle')).toBe(false)
+  })
+
+  it('skips names under 6 letters', () => {
+    expect(isSimilarUsername('alex1', 'alexa')).toBe(false)
+    expect(isSimilarUsername('sam_1', 'sam_2')).toBe(false)
+  })
+
+  it('does not match unrelated names', () => {
+    expect(isSimilarUsername('gardenfan', 'plantlover')).toBe(false)
+  })
+})
+
+describe('scoreSimilarUsernames', () => {
+  const check = { enabled: true, score: 20 }
+
+  it('gives half score for one similar account and excludes itself', () => {
+    const r = scoreSimilarUsernames('Victorinnoent', ['Victorinnoent', 'Victorinnocen', 'gardenfan'], check)
+    expect(r.score).toBe(10)
+    expect(r.signals).toEqual([{ key: 'similarUsername', score: 10, detail: '1' }])
+    expect(r.reasons[0]).toBe('Username similar to another account in this scan batch (@Victorinnocen) (+10)')
+  })
+
+  it('gives full score for two or more and caps the listed names', () => {
+    const batch = ['victorinno1', 'victorinno2', 'victorinno3', 'victorinno4', 'victorinno5']
+    const r = scoreSimilarUsernames('victorinno1', batch, check)
+    expect(r.score).toBe(20)
+    expect(r.reasons[0]).toBe('Username similar to 4 other accounts in this scan batch (@victorinno2, @victorinno3, @victorinno4, +1 more) (+20)')
+  })
+
+  it('scores nothing when disabled or alone', () => {
+    expect(scoreSimilarUsernames('victorinnoent', ['victorinnoent', 'victorinnocen'], { enabled: false, score: 20 }).score).toBe(0)
+    expect(scoreSimilarUsernames('victorinnoent', ['victorinnoent'], check).score).toBe(0)
+  })
+})
+
+describe('isSimilarUsername — options', () => {
+  it('respects the minimum length', () => {
+    expect(isSimilarUsername('robert', 'roberta', { minLength: 6, strictness: 'normal' })).toBe(true)
+    expect(isSimilarUsername('robert', 'roberta', { minLength: 8, strictness: 'normal' })).toBe(false)
+    expect(isSimilarUsername('alex', 'alexa', { minLength: 4, strictness: 'normal' })).toBe(true)
+  })
+
+  it('allows 1 edit when strict, even for long names', () => {
+    expect(isSimilarUsername('Victorinnoent', 'Victorinnocen', { minLength: 6, strictness: 'strict' })).toBe(false)
+    expect(isSimilarUsername('victorinnocent', 'victorinnocen', { minLength: 6, strictness: 'strict' })).toBe(true)
+  })
+
+  it('allows 2 edits when loose, and 3 for names of 12+ letters', () => {
+    expect(isSimilarUsername('margaret', 'margrit', { minLength: 6, strictness: 'loose' })).toBe(true)
+    expect(isSimilarUsername('margaret', 'margrit', { minLength: 6, strictness: 'normal' })).toBe(false)
+    expect(isSimilarUsername('victorinnocent', 'viktorinocenz', { minLength: 6, strictness: 'loose' })).toBe(true)
+    expect(isSimilarUsername('victorinnocent', 'viktorinocenz', { minLength: 6, strictness: 'normal' })).toBe(false)
+  })
+})
+
+describe('scoreSimilarUsernames — options', () => {
+  it('uses the configured options', () => {
+    const batch = ['robert', 'roberta']
+    expect(scoreSimilarUsernames('robert', batch, { enabled: true, score: 20, minLength: 6, strictness: 'normal' }).score).toBe(10)
+    expect(scoreSimilarUsernames('robert', batch, { enabled: true, score: 20, minLength: 8, strictness: 'normal' }).score).toBe(0)
+  })
+
+  it('falls back to the defaults for invalid options', () => {
+    const check = { enabled: true, score: 20, minLength: 0, strictness: 'wild' } as never
+    expect(scoreSimilarUsernames('alex', ['alex', 'alexa'], check).score).toBe(0)
+    expect(scoreSimilarUsernames('Victorinnoent', ['Victorinnoent', 'Victorinnocen'], check).score).toBe(10)
   })
 })

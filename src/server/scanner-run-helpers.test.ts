@@ -561,17 +561,18 @@ describe('scoreAccountForPreview', () => {
     expect(result.previewEntry.predicted_action).toBe('suspended')
   })
 
-  it('passes seenIps/seenDisplayNames/inviteBatch through to scoreAccount unchanged', async () => {
+  it('passes seenIps/seenDisplayNames/inviteBatch/batchUsernames through to scoreAccount unchanged', async () => {
     vi.mocked(scoreAccount).mockResolvedValueOnce(makeScoreResult())
     const account = makeAccount()
     const seenIps = new Map([['bucket', 3]])
     const seenDisplayNames = new Map([['test user', 2]])
     const inviteBatch = { registrationMode: 'approval' as const, exact: new Map(), skeleton: new Map() }
+    const batchUsernames = ['victorinnoent', 'victorinnocen']
 
-    await scoreAccountForPreview({ ...baseParams, account, seenIps, seenDisplayNames, inviteBatch })
+    await scoreAccountForPreview({ ...baseParams, account, seenIps, seenDisplayNames, inviteBatch, batchUsernames })
 
     expect(scoreAccount).toHaveBeenCalledWith(
-      account, 'en', 'https://test.social', 'token', null, seenIps, seenDisplayNames, {}, inviteBatch
+      account, 'en', 'https://test.social', 'token', null, seenIps, seenDisplayNames, {}, inviteBatch, batchUsernames
     )
   })
 

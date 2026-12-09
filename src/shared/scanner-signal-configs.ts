@@ -21,6 +21,38 @@ export interface BandedSignalCheck {
   bands: FraudBand[]
 }
 
+// strict: 1 edit · normal: 1, or 2 at 10+ letters · loose: 2, or 3 at 12+ letters.
+export const SIMILAR_USERNAME_STRICTNESS = ['strict', 'normal', 'loose'] as const
+export type SimilarUsernameStrictness = typeof SIMILAR_USERNAME_STRICTNESS[number]
+export const SIMILAR_USERNAME_MIN_LENGTH_MIN = 4
+export const SIMILAR_USERNAME_MIN_LENGTH_MAX = 12
+
+export interface SimilarUsernameSignalCheck extends SignalCheck {
+  minLength: number                       // usernames shorter than this (digits/underscores ignored) are never compared
+  strictness: SimilarUsernameStrictness
+}
+
+export function isValidSimilarUsernameMinLength(v: unknown): v is number {
+  return Number.isInteger(v) && (v as number) >= SIMILAR_USERNAME_MIN_LENGTH_MIN && (v as number) <= SIMILAR_USERNAME_MIN_LENGTH_MAX
+}
+
+export function isSimilarUsernameStrictness(v: unknown): v is SimilarUsernameStrictness {
+  return (SIMILAR_USERNAME_STRICTNESS as readonly unknown[]).includes(v)
+}
+
+// Each option falls back to `fallback` on its own when missing or invalid.
+export function withValidSimilarUsernameOptions(
+  check: Partial<SimilarUsernameSignalCheck> | undefined,
+  fallback: Pick<SimilarUsernameSignalCheck, 'minLength' | 'strictness'>,
+): SimilarUsernameSignalCheck {
+  return {
+    enabled: check?.enabled === true,
+    score: typeof check?.score === 'number' ? check.score : 0,
+    minLength: isValidSimilarUsernameMinLength(check?.minLength) ? check.minLength : fallback.minLength,
+    strictness: isSimilarUsernameStrictness(check?.strictness) ? check.strictness : fallback.strictness,
+  }
+}
+
 export interface UsernameSignalsConfig {
   trailingDigits: SignalCheck // 6+ digits at end (score), 4+ (×0.72), 2+ (×0.32)
   digitRatio: SignalCheck     // >50% digits (score), >35% (×0.5)
@@ -29,6 +61,7 @@ export interface UsernameSignalsConfig {
   length: SignalCheck         // >24 chars (score), >18 (×0.5)
   consonantRun: SignalCheck   // 5+ consonants in a row
   botPattern: SignalCheck     // FirstName_LastName or Name+NNxx templates
+  similarUsername: SimilarUsernameSignalCheck // near-identical username elsewhere in this scan batch — 1 other: ×0.5, 2+: full score
 }
 
 export interface EmailSignalsConfig {
@@ -168,6 +201,7 @@ export const DEFAULT_USERNAME_SIGNALS: UsernameSignalsConfig = {
   length: { enabled: true, score: 12 },
   consonantRun: { enabled: true, score: 18 },
   botPattern: { enabled: true, score: 20 },
+  similarUsername: { enabled: true, score: 20, minLength: 6, strictness: 'normal' },
 }
 
 export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {

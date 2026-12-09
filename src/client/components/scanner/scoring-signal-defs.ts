@@ -70,6 +70,7 @@ export const USERNAME_SIGS: KeyedSigDef<keyof UsernameSignalsConfig>[] = [
   { key: 'length', label: 'Very long username', desc: '>24 characters (full score), >18 (×0.5)' },
   { key: 'consonantRun', label: 'Long consonant run', desc: '5+ consecutive consonants in a row' },
   { key: 'botPattern', label: 'Bot name pattern', desc: 'Matches FirstName_LastName or Name+NNxx templates' },
+  { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the minimum length and strictness below) — 1 other: ×0.5 score, 2+ others: full score' },
 ]
 
 export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [

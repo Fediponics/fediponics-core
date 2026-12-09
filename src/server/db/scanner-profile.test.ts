@@ -91,6 +91,16 @@ describe('getPublicScannerProfile', () => {
     expect(item!.value).toBe(99)
   })
 
+  it('surfaces changed similar-username options', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const similarUsername = { ...config.username_signals.similarUsername, minLength: 4, strictness: 'loose' as const }
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, username_signals: { ...config.username_signals, similarUsername } })
+
+    const items = db.getPublicScannerProfile(instanceId, instanceUrl)!.sections.find(s => s.label === 'Username signals')!.items
+    expect(items.find(i => i.key === 'username_signals.similarUsername.minLength')).toMatchObject({ value: 4, default_value: 6 })
+    expect(items.find(i => i.key === 'username_signals.similarUsername.strictness')).toMatchObject({ value: 'Loose', default_value: 'Normal' })
+  })
+
   it('surfaces a changed IP signal with a human-readable label, not the raw signal key', () => {
     const config = db.getOrCreateScannerConfig(instanceId)
     const signals = { ...config.ip_signals, knownVpsHost: { enabled: true, score: 77 } }

@@ -258,6 +258,7 @@ export async function scoreAccountForPreview(params: {
   seenIps: Map<string, number>
   seenDisplayNames: Map<string, number>
   inviteBatch: InviteRequestBatch
+  batchUsernames?: readonly string[]
   crossInstanceContrib: ScoreBatchResult | null
   history?: AccountHistory
 }): Promise<{
@@ -279,12 +280,18 @@ export async function scoreAccountForPreview(params: {
   ipCountryCode: string | null
   dns: DomainDnsResult | null
 }> {
-  const { account, instanceLanguage, instanceUrl, accessToken, config, scoringOptions, seenIps, seenDisplayNames, inviteBatch, crossInstanceContrib } = params
+  const {
+    account, instanceLanguage, instanceUrl, accessToken, config, scoringOptions,
+    seenIps, seenDisplayNames, inviteBatch, batchUsernames, crossInstanceContrib,
+  } = params
 
   const {
     raw_score: baseRawScore, net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
     service_errors, ip_country_code, dns, ip_reputation, email_reputation,
-  } = await scoreAccount(account, instanceLanguage, instanceUrl, accessToken, config.timezone, seenIps, seenDisplayNames, scoringOptions, inviteBatch)
+  } = await scoreAccount(
+    account, instanceLanguage, instanceUrl, accessToken, config.timezone,
+    seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames,
+  )
 
   const contrib = crossInstanceContrib?.get(account.id)
   const { score, raw_score } = combineScore(baseNetScore, contrib)

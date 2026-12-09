@@ -78,12 +78,15 @@ export function SignedScoreControl({ score, onChange, maxAdd, maxSubtract, minMa
   maxAdd: number; maxSubtract: number; minMagnitude?: number
   addLabel: string; subtractLabel: string; addTip: string; subtractTip: string
 }) {
-  // A score of 0 has no sign, so the mode it was typed in is kept here.
-  const [zeroSubtract, setZeroSubtract] = useState(score < 0)
-  const subtract = score === 0 ? zeroSubtract : score < 0
+  // A score of 0 has no sign, so the mode it was typed in is kept here, with
+  // the score it was typed for; a score changed from outside drops it.
+  const [mode, setMode] = useState({ subtract: score < 0, score })
+  if (mode.score !== score) setMode({ subtract: score < 0, score })
+  const subtract = score === 0 && mode.score === 0 ? mode.subtract : score < 0
   const emit = (magnitude: number, toSubtract: boolean) => {
-    setZeroSubtract(toSubtract)
-    onChange(toSubtract && magnitude !== 0 ? -magnitude : magnitude)
+    const next = toSubtract && magnitude !== 0 ? -magnitude : magnitude
+    setMode({ subtract: toSubtract, score: next })
+    onChange(next)
   }
   const label = subtract ? subtractLabel : addLabel
   const tip = subtract ? subtractTip : addTip

@@ -148,7 +148,10 @@ describe('scanner config', () => {
         misc_signals: '{not json',
       })
       const config = db.getOrCreateScannerConfig(instanceId)
-      expect(config.username_signals).toEqual({ ...DEFAULT_USERNAME_SIGNALS, hex: { enabled: false, score: 30 } })
+      expect(config.username_signals).toEqual({
+        ...DEFAULT_USERNAME_SIGNALS, hex: { enabled: false, score: 30 },
+        similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
+      })
       expect(config.email_signals.stopForumSpam).toEqual({ enabled: true, score: 90, useBlacklist: false, hashEmail: true })
       // A corrupt group falls back to the baseline, not to all-off.
       expect(config.misc_signals).toEqual(DEFAULT_MISC_SIGNALS)
@@ -206,7 +209,10 @@ describe('scanner config', () => {
       insertRow({ signal_baseline: '{not json' })
       const { config, baseline } = db.getScannerConfigWithBaseline(instanceId)
       expect(config.account_signals).toEqual(LEGACY_SIGNAL_BASELINE.account_signals)
-      expect(baseline.username_signals).toEqual(LEGACY_SIGNAL_BASELINE.username_signals)
+      expect(baseline.username_signals).toEqual({
+        ...LEGACY_SIGNAL_BASELINE.username_signals,
+        similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
+      })
     })
   })
 

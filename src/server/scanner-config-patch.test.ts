@@ -461,3 +461,26 @@ describe('keepStoredStopForumSpamOptions', () => {
       .toMatchObject({ hashEmail: false, useBlacklist: true })
   })
 })
+
+describe('mergeFlatSignalGroups — similar-username options', () => {
+  async function merge(similarUsername: object) {
+    const { mergeFlatSignalGroups } = await import('./scanner-config-patch.js')
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const base = {
+      username_signals: { ...DEFAULT_USERNAME_SIGNALS, similarUsername: { enabled: true, score: 20, minLength: 8, strictness: 'strict' } },
+    } as never
+    return mergeFlatSignalGroups(base, { username_signals: { similarUsername } }).username_signals!.similarUsername
+  }
+
+  it('keeps valid options from the request', async () => {
+    expect(await merge({ enabled: true, score: 15, minLength: 5, strictness: 'loose' }))
+      .toEqual({ enabled: true, score: 15, minLength: 5, strictness: 'loose' })
+  })
+
+  it('keeps the current option when one is missing or invalid', async () => {
+    expect(await merge({ enabled: true, score: 15, minLength: 99, strictness: 'wild' }))
+      .toEqual({ enabled: true, score: 15, minLength: 8, strictness: 'strict' })
+    expect(await merge({ enabled: false, score: 15, minLength: 6.5 }))
+      .toEqual({ enabled: false, score: 15, minLength: 8, strictness: 'strict' })
+  })
+})

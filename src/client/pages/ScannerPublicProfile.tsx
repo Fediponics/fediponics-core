@@ -4,8 +4,8 @@ import { useParams, Link } from 'react-router-dom'
 interface DiffItem {
   key: string
   label: string
-  value: boolean | number
-  default_value: boolean | number
+  value: boolean | number | string
+  default_value: boolean | number | string
   words?: string[]
   targets?: { displayName: boolean; bio: boolean; posts: boolean }
 }
@@ -21,12 +21,12 @@ interface PublicScannerProfile {
   sections: DiffSection[]
 }
 
-function formatValue(value: boolean | number): string {
+function formatValue(value: boolean | number | string): string {
   if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled'
   return String(value)
 }
 
-function ValueBadge({ value }: { value: boolean | number }) {
+function ValueBadge({ value }: { value: boolean | number | string }) {
   if (typeof value === 'boolean') {
     return (
       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${

@@ -24,14 +24,23 @@ export const CONNECTS_PER_SECOND = 10
 
 // Hands out connection turns spaced 1/CONNECTS_PER_SECOND apart, first come first served.
 export class ConnectGate {
-  private nextAt = 0
+  // Turns still spacing out the queue, ascending.
+  private turns: number[] = []
   constructor(private readonly spacingMs = 1000 / CONNECTS_PER_SECOND) {}
 
-  // Reserves the next turn and returns how long to wait for it.
-  reserve(now = Date.now()): number {
-    const at = Math.max(now, this.nextAt)
-    this.nextAt = at + this.spacingMs
-    return at - now
+  // Reserves the next turn: how long to wait, and a release for a stream that stops before using it.
+  reserve(now = Date.now()): { wait: number; release: () => void } {
+    while (this.turns.length > 0 && this.turns[0] + this.spacingMs <= now) this.turns.shift()
+    const last = this.turns.at(-1)
+    const at = last === undefined ? now : Math.max(now, last + this.spacingMs)
+    this.turns.push(at)
+    return {
+      wait: at - now,
+      release: () => {
+        const i = this.turns.indexOf(at)
+        if (i >= 0) this.turns.splice(i, 1)
+      },
+    }
   }
 }
 
@@ -175,17 +184,23 @@ export class InstanceStream {
     let firstAttempt = true
     while (!this.stopped.signal.aborted) {
       // Waits before the watchdog starts, so a long queue isn't taken for a dead connection.
-      const wait = this.gate.reserve()
-      if (wait > 0) {
+      const turn = this.gate.reserve()
+      if (turn.wait > 0) {
         // After a failure, keep showing why it dropped while it waits.
         if (firstAttempt) this.status('connecting')
-        await sleep(wait, this.stopped.signal)
-        if (this.stopped.signal.aborted) break
+        await sleep(turn.wait, this.stopped.signal)
+        if (this.stopped.signal.aborted) {
+          turn.release()
+          break
+        }
       }
       firstAttempt = false
       const conn = getConnection(this.instanceId)
       // The token was deleted, signed out in ephemeral mode, or replaced: sync decides what runs next.
-      if (conn?.tokenId !== this.tokenId) break
+      if (conn?.tokenId !== this.tokenId) {
+        turn.release()
+        break
+      }
       const connection = new AbortController()
       this.connection = connection
       let lastActivity = Date.now()

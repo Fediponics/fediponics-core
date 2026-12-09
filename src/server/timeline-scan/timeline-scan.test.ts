@@ -694,9 +694,18 @@ describe('connection pacing', () => {
   it('gives each caller the next free turn', async () => {
     const { ConnectGate } = await import('./supervisor.js')
     const gate = new ConnectGate(100)
-    expect([gate.reserve(1000), gate.reserve(1000), gate.reserve(1050)]).toEqual([0, 100, 150])
+    expect([gate.reserve(1000), gate.reserve(1000), gate.reserve(1050)].map(t => t.wait)).toEqual([0, 100, 150])
     // Once the queue has drained, the next caller goes at once.
-    expect(gate.reserve(5000)).toBe(0)
+    expect(gate.reserve(5000).wait).toBe(0)
+  })
+
+  it('gives released turns back, so new callers do not queue behind stopped streams', async () => {
+    const { ConnectGate } = await import('./supervisor.js')
+    const gate = new ConnectGate(100)
+    const turns = [gate.reserve(1000), gate.reserve(1000), gate.reserve(1000)]
+    for (const t of turns.slice(1)) t.release()
+    // Only the first turn (at 1000) still holds the queue.
+    expect(gate.reserve(1000).wait).toBe(100)
   })
 
   it('jitters a backoff to between half and all of it', async () => {

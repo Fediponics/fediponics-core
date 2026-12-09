@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, UnconfirmedEmailBand, DecorativeBand, DomainAgeBand, IpCountBand, MxProviderEntry } from '../../../shared/scanner-defaults.ts'
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { Toggle, SignalRow, signalAccessor, CollapsibleSection, Highlight } from './ScoringPrimitives.tsx'
+import { SimilarUsernameOptions } from './SimilarUsernameOptions.tsx'
 import { CustomGroupRow, AddGroupForm } from './CustomKeywordGroups.tsx'
 import { HomoglyphDetails } from './HomoglyphTester.tsx'
 import { DecorativeScriptRow } from './DecorativeBands.tsx'
@@ -273,7 +274,17 @@ export function ScoringTestsSection(p: Props) {
 
       {/* Username pattern signals */}
       <CollapsibleSection title="Username pattern signals" count={USERNAME_SIGS.length} filterText={filterText} signals={USERNAME_SIGS}>
-        {USERNAME_SIGS.map(def => (
+        {USERNAME_SIGS.map(def => def.key === 'similarUsername' ? (
+          <div key={def.key}>
+            <SignalRow label={def.label} desc={def.desc} subtract={def.subtract} {...uSig(def.key)} filterText={filterText} />
+            {p.usernameSignals.similarUsername.enabled && (
+              <SimilarUsernameOptions
+                check={p.usernameSignals.similarUsername}
+                onChange={(similarUsername) => p.setUsernameSignals({ ...p.usernameSignals, similarUsername })}
+              />
+            )}
+          </div>
+        ) : (
           <SignalRow key={def.key} label={def.label} desc={def.desc} subtract={def.subtract} {...uSig(def.key)} filterText={filterText} />
         ))}
       </CollapsibleSection>

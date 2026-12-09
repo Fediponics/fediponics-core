@@ -80,6 +80,16 @@ describe('POST /webhooks/:instanceId', () => {
       .type('application/octet-stream').send(body)
     expect(res.status).toBe(200)
     expect(env.scanner.runScanByHandles).toHaveBeenCalledWith(instanceId, ['newbie'], false, { trigger: 'webhook' })
+    expect((await env.db.listWebhookDeliveries(instanceId))[0]).toMatchObject({ outcome: 'processed', via_legacy_id: true })
+  })
+
+  it('records a UUID-addressed delivery as not via a legacy id', async () => {
+    const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
+    await request(env.app)
+      .post(`/webhooks/${instanceId}`)
+      .set('x-hub-signature', sign('shh-secret', body))
+      .type('application/octet-stream').send(body)
+    expect((await env.db.listWebhookDeliveries(instanceId))[0]).toMatchObject({ outcome: 'processed', via_legacy_id: false })
   })
 
   it('200s and skips the scan dispatch when the scanner is not enabled for the instance', async () => {

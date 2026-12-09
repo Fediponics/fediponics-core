@@ -1,4 +1,5 @@
-import type { UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
+import { DEFAULT_USERNAME_SIGNALS, withValidSimilarUsernameOptions } from '../shared/scanner-signal-configs.js'
+import type { SimilarUsernameSignalCheck, SimilarUsernameStrictness, UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import type { SignalKey } from '../shared/scanner-signal-labels.js'
 
@@ -78,4 +79,77 @@ export function scoreUsernameSignals(
   }
 
   return { score, reasons, signals }
+}
+
+const SIMILAR_USERNAME_MAX_LISTED = 3
+const { minLength, strictness } = DEFAULT_USERNAME_SIGNALS.similarUsername
+const SIMILAR_USERNAME_DEFAULTS = { minLength, strictness }
+
+// Edits allowed between two skeletons, by the shorter one's length.
+function maxEdits(strictness: SimilarUsernameStrictness, shorter: number): number {
+  if (strictness === 'strict') return 1
+  if (strictness === 'loose') return shorter >= 12 ? 3 : 2
+  return shorter >= 10 ? 2 : 1
+}
+
+// Digits and underscores are the cheapest variations, so they're ignored.
+function usernameSkeleton(username: string): string {
+  return username.toLowerCase().replace(/[\d_]/g, '')
+}
+
+// Optimal-string-alignment distance (edits plus adjacent swaps), giving up past `max`.
+function editDistanceWithin(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false
+  let prev2: number[] = []
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]
+    let rowMin = i
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      let d = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d = Math.min(d, prev2[j - 2] + 1)
+      cur.push(d)
+      if (d < rowMin) rowMin = d
+    }
+    if (rowMin > max) return false
+    prev2 = prev
+    prev = cur
+  }
+  return prev[b.length] <= max
+}
+
+export function isSimilarUsername(
+  a: string, b: string,
+  opts: Pick<SimilarUsernameSignalCheck, 'minLength' | 'strictness'> = SIMILAR_USERNAME_DEFAULTS,
+): boolean {
+  const sa = usernameSkeleton(a)
+  const sb = usernameSkeleton(b)
+  const shorter = Math.min(sa.length, sb.length)
+  if (shorter < opts.minLength) return false
+  return editDistanceWithin(sa, sb, maxEdits(opts.strictness, shorter))
+}
+
+// Scores near-identical usernames elsewhere in the same scan batch (e.g. Victorinnoent / Victorinnocen).
+export function scoreSimilarUsernames(
+  username: string,
+  batchUsernames: readonly string[],
+  rawCheck: Partial<SimilarUsernameSignalCheck> | undefined,
+): { score: number; reasons: string[]; signals: ScoredSignal[] } {
+  const empty = { score: 0, reasons: [], signals: [] }
+  const check = withValidSimilarUsernameOptions(rawCheck, SIMILAR_USERNAME_DEFAULTS)
+  if (!check.enabled || batchUsernames.length < 2) return empty
+  const self = username.toLowerCase()
+  const matches = batchUsernames.filter((other) => other.toLowerCase() !== self && isSimilarUsername(self, other, check))
+  if (!matches.length) return empty
+  const pts = matches.length >= 2 ? check.score : Math.round(check.score * 0.5)
+  if (pts <= 0) return empty
+  const listed = matches.slice(0, SIMILAR_USERNAME_MAX_LISTED).map((m) => `@${m}`).join(', ')
+  const more = matches.length > SIMILAR_USERNAME_MAX_LISTED ? `, +${matches.length - SIMILAR_USERNAME_MAX_LISTED} more` : ''
+  const who = matches.length === 1 ? 'another account' : `${matches.length} other accounts`
+  return {
+    score: pts,
+    reasons: [`Username similar to ${who} in this scan batch (${listed}${more}) (+${pts})`],
+    signals: [{ key: 'similarUsername', score: pts, detail: String(matches.length) }],
+  }
 }

@@ -221,6 +221,14 @@ describe('CountryTable', () => {
     expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: -5 }])
   })
 
+  it('shows adding for a 0 set from outside, such as a reload, even if it was subtracting', () => {
+    const props = { label: 'l', desc: 'd', enabled: true, entries: [], onToggle: vi.fn(), onChange: vi.fn(), onDefaultScoreChange: vi.fn() }
+    const { rerender } = render(<CountryTable {...props} defaultScore={-30} />)
+    expect(screen.getByRole('button', { name: 'Subtract points' })).toHaveAttribute('aria-pressed', 'true')
+    rerender(<CountryTable {...props} defaultScore={0} />)
+    expect(screen.getByRole('button', { name: 'Add points' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('flips a country to subtracting via the − button, keeping the magnitude', async () => {
     const onChange = vi.fn()
     render(<CountryTable label="l" desc="d" enabled entries={entries} onToggle={vi.fn()} onChange={onChange} defaultScore={null} onDefaultScoreChange={vi.fn()} />)

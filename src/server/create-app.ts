@@ -224,13 +224,14 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
 
     // Past the guard, instance is known; use its UUID downstream.
     const instanceId = instance.id
+    const viaLegacyId = instanceId !== req.params.instanceId
     let payload: { event?: string; object?: { id?: string; username?: string; created_at?: string } }
     try {
       payload = JSON.parse((req.body as Buffer).toString()) as typeof payload
     } catch {
       res.status(400).end()
       await recordWebhookDelivery(instanceId, {
-        event: null, username: null, signaturePresent: true, signatureValid: true, outcome: 'invalid_json',
+        event: null, username: null, signaturePresent: true, signatureValid: true, outcome: 'invalid_json', viaLegacyId,
       })
       return
     }
@@ -257,6 +258,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       signaturePresent: true,
       signatureValid: true,
       outcome: payload.event === 'account.created' || rescanApproved ? 'processed' : 'ignored_event',
+      viaLegacyId,
     })
     if (rescanApproved && approvedUsername) {
       console.log(`[webhook:${instanceId}] account.approved — scanning @${approvedUsername}`)
