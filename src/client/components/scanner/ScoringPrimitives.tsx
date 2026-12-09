@@ -78,7 +78,13 @@ export function SignedScoreControl({ score, onChange, maxAdd, maxSubtract, minMa
   maxAdd: number; maxSubtract: number; minMagnitude?: number
   addLabel: string; subtractLabel: string; addTip: string; subtractTip: string
 }) {
-  const subtract = score < 0
+  // A score of 0 has no sign, so the mode it was typed in is kept here.
+  const [zeroSubtract, setZeroSubtract] = useState(score < 0)
+  const subtract = score === 0 ? zeroSubtract : score < 0
+  const emit = (magnitude: number, toSubtract: boolean) => {
+    setZeroSubtract(toSubtract)
+    onChange(toSubtract && magnitude !== 0 ? -magnitude : magnitude)
+  }
   const label = subtract ? subtractLabel : addLabel
   const tip = subtract ? subtractTip : addTip
   const max = subtract ? maxSubtract : maxAdd
@@ -92,8 +98,8 @@ export function SignedScoreControl({ score, onChange, maxAdd, maxSubtract, minMa
         <span aria-hidden={!subtract} className={`col-start-1 row-start-1 font-medium ${subtract ? 'text-green-700' : 'invisible'}`}>{subtractLabel}</span>
       </span>
       <div className={`inline-flex items-stretch rounded-lg border overflow-hidden focus-within:ring-2 ${subtract ? 'border-green-300 bg-green-50 focus-within:ring-green-500' : 'border-gray-200 bg-gray-50 focus-within:ring-indigo-500'}`}>
-        <button type="button" aria-label="Add points" title={addTip} aria-pressed={!subtract} onClick={() => onChange(Math.min(Math.abs(score), maxAdd))} className={btn(!subtract, 'bg-indigo-100 text-indigo-700')}>+</button>
-        <button type="button" aria-label="Subtract points" title={subtractTip} aria-pressed={subtract} onClick={() => onChange(-Math.max(1, Math.min(Math.abs(score), maxSubtract)))} className={btn(subtract, 'bg-green-100 text-green-700')}>−</button>
+        <button type="button" aria-label="Add points" title={addTip} aria-pressed={!subtract} onClick={() => emit(Math.min(Math.abs(score), maxAdd), false)} className={btn(!subtract, 'bg-indigo-100 text-indigo-700')}>+</button>
+        <button type="button" aria-label="Subtract points" title={subtractTip} aria-pressed={subtract} onClick={() => emit(Math.max(1, Math.min(Math.abs(score), maxSubtract)), true)} className={btn(subtract, 'bg-green-100 text-green-700')}>−</button>
         <span title={tip} className="flex">
           <ScoreInput
             value={Math.abs(score)}
@@ -104,9 +110,8 @@ export function SignedScoreControl({ score, onChange, maxAdd, maxSubtract, minMa
             // A typed negative switches to subtracting. Clamp too: the server
             // rejects the whole list if any score is out of range.
             onChange={(v) => {
-              if (v < 0) return onChange(-Math.min(maxSubtract, Math.max(1, -v)))
-              const n = Math.min(max, Math.max(minMagnitude, v))
-              onChange(subtract ? -n : n)
+              if (v < 0) return emit(Math.min(maxSubtract, Math.max(1, -v)), true)
+              emit(Math.min(max, Math.max(minMagnitude, v)), subtract)
             }}
             // Grows with the digit count; 2rem covers the padding and the spinner arrows.
             style={{ width: `calc(${Math.max(2, String(Math.abs(score)).length)}ch + 2rem)` }}

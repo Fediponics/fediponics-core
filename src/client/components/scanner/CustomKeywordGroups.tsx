@@ -341,7 +341,7 @@ function GroupScoreControl({ score, onChange }: { score: number; onChange: (scor
       score={score} onChange={onChange} maxAdd={100} maxSubtract={MAX_SUBTRACT_SCORE}
       addLabel="Points per match" subtractLabel="Points off per match"
       addTip="Raise the account's spam score by this much for each match (1–100)."
-      subtractTip="Lower the account's spam score for each match (1–1000). Use a large value like 1000 to make sure matching accounts never get silenced, frozen or suspended."
+      subtractTip="Lower the account's spam score for each match (1–1000). Accounts write every field a group checks, so a spammer who adds these words gets the points off too. Only use words spammers can't easily add, like an email domain you control; a large value such as 1000 means matching accounts are never silenced, frozen or suspended."
     />
   )
 }

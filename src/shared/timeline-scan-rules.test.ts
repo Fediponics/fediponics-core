@@ -39,7 +39,7 @@ describe('highlightTerms', () => {
 const facts = (over: Partial<PostFacts>): PostFacts => ({
   text: '', original_text: '', link_domains: [], language: null, account_domain: null, links_count: 0, mentions_count: 0,
   hashtags_count: 0, media_count: 0, account_age_days: 0, followers_count: 0, following_count: 0, statuses_count: 0,
-  has_content_warning: 0, has_poll: 0, is_bot: 0, has_avatar: 0, has_bio: 0, ...over,
+  mentions_local_account: 0, has_content_warning: 0, has_poll: 0, is_bot: 0, has_avatar: 0, has_bio: 0, ...over,
 })
 
 describe('text conditions', () => {

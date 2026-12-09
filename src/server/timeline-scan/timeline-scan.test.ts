@@ -557,6 +557,70 @@ describe('TimelineScanSupervisor', () => {
       await sup.stop()
     })
 
+    // Instances inst2..inst{n+1}, each streaming with its own token.
+    const enableMany = (n: number) => {
+      for (let i = 2; i <= n + 1; i++) {
+        const id = `inst${i}`
+        m.db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(id, `https://${id}.example`, 'cid', 'csec')
+        const tok = m.signIn(`r${i}`)
+        m.db.prepare('UPDATE tokens SET instance_id = ? WHERE id = ?').run(id, tok)
+        m.store.setTimelineScanAccount(id, tok)
+        m.store.setTimelineScanEnabled(id, true, 'u1')
+      }
+    }
+
+    it('spaces out the first connections after a restart', async () => {
+      enableMany(30)
+      const openStream = idleStream()
+      const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+      sup.sync()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(openStream).toHaveBeenCalledTimes(1)
+      expect(m.store.getTimelineScanConfig('inst31').stream_status).toBe('connecting')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(openStream).toHaveBeenCalledTimes(1 + m.supervisor.CONNECTS_PER_SECOND)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(openStream).toHaveBeenCalledTimes(30)
+      await sup.stop()
+    })
+
+    it('keeps the reason a stream dropped while it queues to reconnect', async () => {
+      enableMany(30)
+      const blip = new AbortController()
+      const openStream = vi.fn(async (_b: string, _t: string, _s: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => new Promise<IteratorResult<Uint8Array>>((_, reject) => {
+            const fail = () => reject(new Error('Network blip'))
+            if (blip.signal.aborted) { signal.addEventListener('abort', fail, { once: true }); return }
+            blip.signal.addEventListener('abort', fail, { once: true })
+          }),
+        }),
+      }))
+      const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+      sup.sync()
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(openStream).toHaveBeenCalledTimes(30)
+      // Every stream drops at once and, with no jitter, retries at the same moment.
+      vi.spyOn(Math, 'random').mockReturnValue(0)
+      blip.abort()
+      await vi.advanceTimersByTimeAsync(2_500)
+      expect(openStream).toHaveBeenCalledTimes(31)
+      expect(m.store.getTimelineScanConfig('inst31')).toMatchObject({ stream_status: 'reconnecting', stream_error: 'Network blip' })
+      vi.mocked(Math.random).mockRestore()
+      await sup.stop()
+    })
+
+    it('stops a stream still waiting its turn without connecting it', async () => {
+      enableMany(30)
+      const openStream = idleStream()
+      const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+      sup.sync()
+      await vi.advanceTimersByTimeAsync(0)
+      await sup.stop()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(openStream).toHaveBeenCalledTimes(1)
+    })
+
     it('drops a connection that sends nothing for a minute', async () => {
       choose()
       m.store.setTimelineScanEnabled('inst1', true, 'u1')
@@ -623,6 +687,22 @@ describe('TimelineScanSupervisor', () => {
     await m.supervisor.stopTimelineScanStream('inst1')
     expect(sup.instanceIds).toEqual([])
     await sup.stop()
+  })
+})
+
+describe('connection pacing', () => {
+  it('gives each caller the next free turn', async () => {
+    const { ConnectGate } = await import('./supervisor.js')
+    const gate = new ConnectGate(100)
+    expect([gate.reserve(1000), gate.reserve(1000), gate.reserve(1050)]).toEqual([0, 100, 150])
+    // Once the queue has drained, the next caller goes at once.
+    expect(gate.reserve(5000)).toBe(0)
+  })
+
+  it('jitters a backoff to between half and all of it', async () => {
+    const { jittered } = await import('./supervisor.js')
+    expect(jittered(10_000, () => 0)).toBe(5_000)
+    expect(jittered(10_000, () => 0.999)).toBe(9_995)
   })
 })
 

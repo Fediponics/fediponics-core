@@ -91,6 +91,14 @@ describe('extractPostFacts', () => {
     expect(facts.text).toBe('cw buy now link')
   })
 
+  it('flags a mention of an account on the scanned instance', () => {
+    const local = (mentions: unknown[]) => extractPostFacts(status({ mentions }), NOW).mentions_local_account
+    expect(local([{ acct: 'bob@other.example' }, { acct: 'alice' }])).toBe(1)
+    expect(local([{ acct: 'bob@other.example' }])).toBe(0)
+    expect(local([{}, { acct: '' }])).toBe(0)
+    expect(extractPostFacts(status({}), NOW).mentions_local_account).toBe(0)
+  })
+
   it('leaves Lemmy-style mention links out of link domains and the link count', () => {
     const content = '<p><a href="https://lemmy.world/u/bob">@bob@lemmy.world</a> see <a href="https://shop.example/x">x</a></p>'
     const facts = extractPostFacts(status({ content, mentions: [{ url: 'https://lemmy.world/u/bob' }] }), NOW)

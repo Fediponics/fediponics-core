@@ -55,6 +55,15 @@ function mentionUrls(mentions: unknown): string[] {
   })
 }
 
+// The instance's API gives its own accounts a bare acct ("alice", not "alice@host").
+function mentionsLocalAccount(mentions: unknown): boolean {
+  if (!Array.isArray(mentions)) return false
+  return mentions.some((m) => {
+    const acct = (m as { acct?: unknown } | null)?.acct
+    return typeof acct === 'string' && acct.length > 0 && !acct.includes('@')
+  })
+}
+
 // Hrefs of real links in the post body. Mention and hashtag links are skipped
 // by class, or (Lemmy sends mentions as plain links) by reading "@…" and
 // pointing at a mentioned account. The text check stops a remote actor URL
@@ -118,6 +127,7 @@ export function extractPostFacts(status: StreamStatus, now = Date.now()): PostFa
     followers_count: num(account.followers_count),
     following_count: num(account.following_count),
     statuses_count: num(account.statuses_count),
+    mentions_local_account: mentionsLocalAccount(status.mentions) ? 1 : 0,
     has_content_warning: status.spoiler_text ? 1 : 0,
     has_poll: status.poll ? 1 : 0,
     is_bot: account.bot ? 1 : 0,

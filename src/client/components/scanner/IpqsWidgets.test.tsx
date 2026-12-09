@@ -2,6 +2,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import {
   IpqsToggle, IpqsRow, IpqsGroup, IpqsSection, CountryTable, FraudBandTable,
 } from './IpqsWidgets.tsx'
@@ -202,6 +203,22 @@ describe('CountryTable', () => {
     render(<CountryTable label="l" desc="d" enabled entries={entries} onToggle={vi.fn()} onChange={onChange} defaultScore={null} onDefaultScoreChange={vi.fn()} />)
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '-30' } })
     expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: -30 }])
+  })
+
+  it('stays subtracting through a 0 typed on the way to another number', () => {
+    const onChange = vi.fn()
+    function Harness() {
+      const [list, setList] = useState<CountryEntry[]>([{ code: 'US', score: -30 }])
+      return <CountryTable label="l" desc="d" enabled entries={list} onToggle={vi.fn()} onChange={(l) => { onChange(l); setList(l) }} defaultScore={null} onDefaultScoreChange={vi.fn()} />
+    }
+    render(<Harness />)
+    const input = screen.getByRole('spinbutton')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '0' } })
+    expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: 0 }])
+    expect(screen.getByRole('button', { name: 'Subtract points' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.change(input, { target: { value: '5' } })
+    expect(onChange).toHaveBeenLastCalledWith([{ code: 'US', score: -5 }])
   })
 
   it('flips a country to subtracting via the − button, keeping the magnitude', async () => {

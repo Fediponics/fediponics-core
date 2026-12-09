@@ -23,7 +23,7 @@ export const NUMERIC_FIELDS = [
   'links_count', 'mentions_count', 'hashtags_count', 'media_count',
   'account_age_days', 'followers_count', 'following_count', 'statuses_count',
 ] as const
-export const BOOLEAN_FIELDS = ['has_content_warning', 'has_poll', 'is_bot', 'has_avatar', 'has_bio'] as const
+export const BOOLEAN_FIELDS = ['mentions_local_account', 'has_content_warning', 'has_poll', 'is_bot', 'has_avatar', 'has_bio'] as const
 
 export type TextField = typeof TEXT_FIELDS[number]
 export type StringField = typeof STRING_FIELDS[number]
@@ -122,6 +122,7 @@ export const RULE_FIELD_LABEL: Record<RuleField, string> = {
   mentions_count: 'Mentions',
   hashtags_count: 'Hashtags',
   media_count: 'Media attachments',
+  mentions_local_account: 'Mentions an account on this server',
   account_age_days: 'Account age (days)',
   followers_count: 'Followers',
   following_count: 'Following',
@@ -314,6 +315,8 @@ export interface PostFacts {
   followers_count: number | null
   following_count: number | null
   statuses_count: number | null
+  // 1 when a mentioned account is on the scanned instance.
+  mentions_local_account: number
   has_content_warning: number
   has_poll: number
   is_bot: number

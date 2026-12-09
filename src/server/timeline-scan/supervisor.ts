@@ -19,6 +19,24 @@ export const IDLE_TIMEOUT_MS = 60_000
 const BACKOFF_MIN_MS = 5_000
 const BACKOFF_MAX_MS = 5 * 60_000
 const REJECTED_RETRY_MS = 10 * 60_000
+// Connection attempts across every stream, so a restart or network blip doesn't open them all at once.
+export const CONNECTS_PER_SECOND = 10
+
+// Hands out connection turns spaced 1/CONNECTS_PER_SECOND apart, first come first served.
+export class ConnectGate {
+  private nextAt = 0
+  constructor(private readonly spacingMs = 1000 / CONNECTS_PER_SECOND) {}
+
+  // Reserves the next turn and returns how long to wait for it.
+  reserve(now = Date.now()): number {
+    const at = Math.max(now, this.nextAt)
+    this.nextAt = at + this.spacingMs
+    return at - now
+  }
+}
+
+// Somewhere between half and all of the backoff, so streams that failed together retry apart.
+export const jittered = (ms: number, random = Math.random): number => Math.round(ms * (0.5 + random() / 2))
 
 export interface SupervisorDeps {
   streamingBaseUrl: (instanceUrl: string) => Promise<string>
@@ -80,6 +98,7 @@ export class InstanceStream {
 
   constructor(
     readonly instanceId: string, readonly tokenId: string, readonly scope: ScanScope, private readonly deps: SupervisorDeps,
+    private readonly gate: ConnectGate = new ConnectGate(),
   ) {
     this.budget = budgetFor(instanceId)
     this.refreshRules()
@@ -153,7 +172,17 @@ export class InstanceStream {
 
   private async run(): Promise<void> {
     let backoff = BACKOFF_MIN_MS
+    let firstAttempt = true
     while (!this.stopped.signal.aborted) {
+      // Waits before the watchdog starts, so a long queue isn't taken for a dead connection.
+      const wait = this.gate.reserve()
+      if (wait > 0) {
+        // After a failure, keep showing why it dropped while it waits.
+        if (firstAttempt) this.status('connecting')
+        await sleep(wait, this.stopped.signal)
+        if (this.stopped.signal.aborted) break
+      }
+      firstAttempt = false
       const conn = getConnection(this.instanceId)
       // The token was deleted, signed out in ephemeral mode, or replaced: sync decides what runs next.
       if (conn?.tokenId !== this.tokenId) break
@@ -188,7 +217,7 @@ export class InstanceStream {
         clearInterval(watchdog)
         this.connection = null
       }
-      await sleep(backoff, this.stopped.signal)
+      await sleep(jittered(backoff), this.stopped.signal)
       backoff = Math.min(backoff * 2, BACKOFF_MAX_MS)
     }
     this.flushCounters()
@@ -248,6 +277,7 @@ export class TimelineScanSupervisor {
   // The one started in this process, if any.
   static running: TimelineScanSupervisor | null = null
   private readonly streams = new Map<string, InstanceStream>()
+  private readonly gate = new ConnectGate()
   private timer: NodeJS.Timeout | null = null
 
   constructor(private readonly deps: SupervisorDeps = defaultDeps) {}
@@ -268,7 +298,7 @@ export class TimelineScanSupervisor {
     }
     for (const [id, { tokenId, scope }] of active) {
       if (this.streams.has(id)) continue
-      const stream = new InstanceStream(id, tokenId, scope, this.deps)
+      const stream = new InstanceStream(id, tokenId, scope, this.deps, this.gate)
       this.streams.set(id, stream)
       this.deps.log(`started ${id}`)
       // A stream whose connection disappeared ends by itself; the next sync can start it again.
