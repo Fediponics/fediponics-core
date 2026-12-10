@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/node'
-import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, enableRejectIfUnsaved, getStoredAccountStatuses, type UpsertAccountScanResultOptions } from './db/index.js'
+import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, enableRejectIfUnsaved, getStoredAccountStatuses, getStoredAccountScanResults, getAccountsActionedAfter, type UpsertAccountScanResultOptions } from './db/index.js'
 import { nowUnix } from './db/time.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
@@ -221,6 +221,64 @@ async function recordReinstatement(
   })
 }
 
+// Suspended accounts aren't scored, so a moderator's suspension or unsuspension
+// in Mastodon is logged here, and a stored row is kept for a suspended account.
+// `listed` is the run's local accounts in the age window. An account with a log
+// row after `listedAfterId` shows a stale state in the listing, so it waits a scan.
+// `prevRunAt` is when the previous run took its listing.
+async function moderatorSuspensions(
+  instanceId: string, listed: AdminAccount[], scanRunId: number, listedAfterId: number, prevRunAt: number | null,
+): Promise<UpsertAccountScanResultOptions[]> {
+  const ids = listed.map((a) => a.id)
+  if (!ids.length) return []
+  const [latest, stored, stale] = await Promise.all([
+    getLatestActionsByAccount(instanceId, ids),
+    getStoredAccountScanResults(instanceId, ids),
+    getAccountsActionedAfter(instanceId, listedAfterId, ids, { anyAction: true }),
+  ])
+  const upserts: UpsertAccountScanResultOptions[] = []
+  for (const account of listed) {
+    const last = latest.get(account.id)
+    const prev = stored.get(account.id)
+    const isStale = stale.has(account.id)
+    if (!account.suspended) {
+      // A moderator lifted a suspension a moderator logged: the scanner's own are handled by recordReinstatement.
+      if (!isStale && last?.action === 'suspended' && last.source === 'admin') {
+        await recordScannerAction({
+          instanceId, accountId: account.id, action: 'unsuspended',
+          source: 'admin', username: account.username, score: null, notify: false,
+        })
+      }
+      continue
+    }
+    const accountStatus: AccountStatus = {
+      suspended: account.suspended, silenced: account.silenced, disabled: account.disabled,
+      approved: account.approved, confirmed: account.confirmed,
+    }
+    // Only a suspension known to be new: one in place before tracking began has no date to log.
+    const seenBefore = prev?.account_status.suspended === false || last != null ||
+      (prevRunAt != null && new Date(account.account.created_at).getTime() > prevRunAt * 1000)
+    if (!isStale && seenBefore && last?.action !== 'suspended') {
+      await recordScannerAction({
+        instanceId, accountId: account.id, action: 'suspended',
+        source: 'admin', username: account.username, score: null,
+        beforeState: accountStatus, notify: false,
+      })
+    }
+    if (!prev) continue
+    upserts.push({
+      instanceId, accountId: account.id, scanRunId, username: account.username,
+      score: prev.score, rawScore: prev.raw_score, reasons: prev.reasons,
+      predictedAction: isStale ? prev.predicted_action : 'suspended',
+      didAction: isStale ? prev.did_action : prev.predicted_action === 'suspended' && prev.did_action,
+      accountStatus: isStale ? prev.account_status : accountStatus,
+      ipCountryCode: prev.scan_ip_country, inviteRequest: prev.invite_request, dns: prev.dns,
+      ipReputation: prev.ip_reputation, emailReputation: prev.email_reputation, scannedAt: prev.scanned_at,
+    })
+  }
+  return upserts
+}
+
 export async function runScan(instanceId: string, dryRun = false, options: RunScanOptions = {}): Promise<ScanRunResult> {
   const state = getState(instanceId)
   const empty: ScanRunResult = { checked: 0, actioned: 0, dry_run: dryRun, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0 }
@@ -274,6 +332,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Taken before the listing: anything actioned after it, the listing can't show.
     const listedAfterId = await getLatestScannerActionId(instanceId)
+    // Stored as last_run_at, so an account created after it wasn't in this listing.
+    const listedAt = nowUnix()
     // The approval queue, and anything asked for by date or match, ignore max age.
     const narrowedListing = scope === 'pending' || isNarrowed(filter)
     const { sinceMs, beforeMs } = signupWindow(filter, config.timezone || 'UTC')
@@ -379,7 +439,10 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       instanceId, instanceUrl: instance_url, accounts: toScore,
     })) ?? null
 
-    const pendingUpserts: UpsertAccountScanResultOptions[] = []
+    // Before scoring, so the log rows this run writes don't read as newer than the listing.
+    const pendingUpserts: UpsertAccountScanResultOptions[] = dryRun ? [] : await moderatorSuspensions(
+      instanceId, accounts.filter((a) => !a.domain && createdMs(a) >= cutoff), scanRunId, listedAfterId, config.last_run_at,
+    )
     const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
       const { seenIps, seenDisplayNames, batchUsernames, inviteBatch } = signalsFor(account)
       const {
@@ -551,7 +614,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     if (!dryRun) {
       // Atomically commit all results and prune stale rows.
       await commitScanSnapshot(pendingUpserts, instanceId, scanRunId)
-      touchScannerLastRunAt(instanceId)
+      touchScannerLastRunAt(instanceId, listedAt)
       saveScanResult(instanceId, {
         checked: toScan.length, actioned, ipqs_api_calls: ipqsApiCalls,
         ipqs_cache_hits: ipqsCacheHits, service_errors: serviceErrors,
@@ -681,7 +744,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       ipqs_cache_hits,
       service_errors,
       warnings: [
-        'Single-account check: signals that compare against other recent accounts (shared IP/display name, similar usernames, duplicate invite requests) are not included. A full scan may score this account higher.',
+        'Single-account check: signals that compare against other recent accounts (shared IP/display name, similar usernames, shared username templates, duplicate invite requests) are not included. A full scan may score this account higher.',
       ],
     }
   } catch (err) {

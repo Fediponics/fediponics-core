@@ -66,11 +66,12 @@ export const USERNAME_SIGS: KeyedSigDef<keyof UsernameSignalsConfig>[] = [
   { key: 'trailingDigits', label: 'Trailing digits', desc: '6+ trailing digits (full score), 4+ (×0.72), 2+ (×0.32)' },
   { key: 'digitRatio', label: 'High digit ratio', desc: '>50% digits in username (full score), >35% (×0.5)' },
   { key: 'vowelRatio', label: 'Low vowel ratio', desc: '<10% vowels in username (full score), <20% (×0.48)' },
-  { key: 'hex', label: 'Hex/UUID-like', desc: 'Username looks like a UUID or hex string' },
+  { key: 'hex', label: 'Hex/UUID-like', desc: 'Username looks like a UUID or hex string, including one behind a short prefix (e.g. ms7788a59ecb77be6d)' },
   { key: 'length', label: 'Very long username', desc: '>24 characters (full score), >18 (×0.5)' },
   { key: 'consonantRun', label: 'Long consonant run', desc: '5+ consecutive consonants in a row' },
   { key: 'botPattern', label: 'Bot name pattern', desc: 'Matches FirstName_LastName or Name+NNxx templates' },
   { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the minimum length and strictness below) — 1 other: ×0.5 score, 2+ others: full score' },
+  { key: 'usernameTemplate', label: 'Same username template in this batch', desc: 'Another account in this scan batch has a short prefix and a random tail of the same length and kind (hex characters or digits), e.g. ms7788a59ecb77be6d / bp0cf710b58930f48a. Set the tail and prefix lengths, prefix matching and tail kinds below — 1 other: ×0.5 score, 2+ others: full score' },
 ]
 
 export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [

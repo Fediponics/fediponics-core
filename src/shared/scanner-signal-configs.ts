@@ -53,6 +53,49 @@ export function withValidSimilarUsernameOptions(
   }
 }
 
+// length: prefixes of the same length group together · exact: only identical prefixes.
+export const USERNAME_TEMPLATE_PREFIX_MATCH = ['length', 'exact'] as const
+export type UsernameTemplatePrefixMatch = typeof USERNAME_TEMPLATE_PREFIX_MATCH[number]
+export const USERNAME_TEMPLATE_MIN_TAIL_MIN = 6
+export const USERNAME_TEMPLATE_MIN_TAIL_MAX = 16
+export const USERNAME_TEMPLATE_MAX_PREFIX_MIN = 0
+export const USERNAME_TEMPLATE_MAX_PREFIX_MAX = 10
+
+export interface UsernameTemplateSignalCheck extends SignalCheck {
+  minTailLength: number                    // shortest random tail that counts
+  maxPrefixLength: number                  // longest prefix before the tail
+  prefixMatch: UsernameTemplatePrefixMatch
+  hexTails: boolean                        // tails mixing digits and a–f letters
+  digitTails: boolean                      // tails of digits only
+}
+
+export type UsernameTemplateOptions = Omit<UsernameTemplateSignalCheck, keyof SignalCheck>
+
+const isIntIn = (min: number, max: number) => (v: unknown): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max
+export const isValidTemplateMinTail = isIntIn(USERNAME_TEMPLATE_MIN_TAIL_MIN, USERNAME_TEMPLATE_MIN_TAIL_MAX)
+export const isValidTemplateMaxPrefix = isIntIn(USERNAME_TEMPLATE_MAX_PREFIX_MIN, USERNAME_TEMPLATE_MAX_PREFIX_MAX)
+
+export function isUsernameTemplatePrefixMatch(v: unknown): v is UsernameTemplatePrefixMatch {
+  return (USERNAME_TEMPLATE_PREFIX_MATCH as readonly unknown[]).includes(v)
+}
+
+// Each option falls back to `fallback` on its own when missing or invalid.
+export function withValidUsernameTemplateOptions(
+  check: Partial<UsernameTemplateSignalCheck> | undefined,
+  fallback: UsernameTemplateOptions,
+): UsernameTemplateSignalCheck {
+  const bool = (v: unknown, fb: boolean) => typeof v === 'boolean' ? v : fb
+  return {
+    enabled: check?.enabled === true,
+    score: typeof check?.score === 'number' ? check.score : 0,
+    minTailLength: isValidTemplateMinTail(check?.minTailLength) ? check.minTailLength : fallback.minTailLength,
+    maxPrefixLength: isValidTemplateMaxPrefix(check?.maxPrefixLength) ? check.maxPrefixLength : fallback.maxPrefixLength,
+    prefixMatch: isUsernameTemplatePrefixMatch(check?.prefixMatch) ? check.prefixMatch : fallback.prefixMatch,
+    hexTails: bool(check?.hexTails, fallback.hexTails),
+    digitTails: bool(check?.digitTails, fallback.digitTails),
+  }
+}
+
 export interface UsernameSignalsConfig {
   trailingDigits: SignalCheck // 6+ digits at end (score), 4+ (×0.72), 2+ (×0.32)
   digitRatio: SignalCheck     // >50% digits (score), >35% (×0.5)
@@ -62,6 +105,7 @@ export interface UsernameSignalsConfig {
   consonantRun: SignalCheck   // 5+ consonants in a row
   botPattern: SignalCheck     // FirstName_LastName or Name+NNxx templates
   similarUsername: SimilarUsernameSignalCheck // near-identical username elsewhere in this scan batch — 1 other: ×0.5, 2+: full score
+  usernameTemplate: UsernameTemplateSignalCheck // same prefix + random tail shape elsewhere in this scan batch — 1 other: ×0.5, 2+: full score
 }
 
 export interface EmailSignalsConfig {
@@ -202,6 +246,9 @@ export const DEFAULT_USERNAME_SIGNALS: UsernameSignalsConfig = {
   consonantRun: { enabled: true, score: 18 },
   botPattern: { enabled: true, score: 20 },
   similarUsername: { enabled: true, score: 20, minLength: 6, strictness: 'normal' },
+  usernameTemplate: {
+    enabled: true, score: 25, minTailLength: 8, maxPrefixLength: 6, prefixMatch: 'length', hexTails: true, digitTails: true,
+  },
 }
 
 export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {

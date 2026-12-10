@@ -11,6 +11,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   consonantRun: 'Username has a long consonant run',
   botPattern: 'Username matches a bot naming template',
   similarUsername: 'Username similar to others in batch',
+  usernameTemplate: 'Username follows the same template as others in batch',
   // email
   disposableLocal: 'Disposable email provider',
   disposableAlt: 'Disposable email provider (alt list)',

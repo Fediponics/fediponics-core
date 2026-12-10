@@ -855,7 +855,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           activitySignals={form.activitySignals} setActivitySignals={form.setActivitySignals}
           postSignals={form.postSignals} setPostSignals={form.setPostSignals}
           ipSignals={form.ipSignals} setIpSignals={form.setIpSignals}
-          ipqsCount={form.ipVendor === 'abuseipdb' ? 3 : 11}
+          ipqsCount={ipqsSigs(form.ipVendor).length}
           customListsLocked={customListsLocked}
           filterText={filterText} setFilterText={setFilterText}
           extraSearch={extraSearch}

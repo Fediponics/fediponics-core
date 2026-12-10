@@ -3,6 +3,7 @@ import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, Unconfirmed
 import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig, IpSignalsConfig } from '../../../shared/scanner-signal-configs.ts'
 import { Toggle, SignalRow, signalAccessor, CollapsibleSection, Highlight } from './ScoringPrimitives.tsx'
 import { SimilarUsernameOptions } from './SimilarUsernameOptions.tsx'
+import { UsernameTemplateOptions } from './UsernameTemplateOptions.tsx'
 import { CustomGroupRow, AddGroupForm } from './CustomKeywordGroups.tsx'
 import { HomoglyphDetails } from './HomoglyphTester.tsx'
 import { DecorativeScriptRow } from './DecorativeBands.tsx'
@@ -130,16 +131,16 @@ export function ScoringTestsSection(p: Props) {
     (p.extraSearch ?? []).some(s => sectionMatchesFilter(s.title, s.signals, filterText))
   )
 
+  // The section counts below, plus the vendor reputation checks.
+  const totalChecks = EMAIL_TLD_SIGS.length + ACCOUNT_SIGNUP_SIGS.length + (2 + p.keywordLists.length) +
+    p.customKeywordGroups.length + USERNAME_SIGS.length + (DISPOSABLE_EMAIL_SIGS.length + 1) + (EMAIL_DOMAIN_SIGS.length + 1) +
+    (ACCOUNT_PROFILE_SIGS.length + 1) + ACTIVITY_SIGS.length + POST_SIGS.length + IP_SECTION_SIGS.length + p.ipqsCount
+
   return (
     <div className="pt-3 border-t border-gray-100">
       <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">
         Scoring checks
-        {/* UPDATE THIS when adding new toggles:
-            3 (TLD) + 7 (account/signup) + (2+keywords) (commercial) + 7 (username)
-            + 4 (disposable) + 1 (MX custom providers) + 12 (email domain) + 16 (account/profile) + 8 (activity) + 6 (post) + 2 (IP) + ipqsCount (11) */}
-        <span className="text-gray-300 font-normal normal-case tracking-normal ml-1.5">
-          {3 + 7 + (2 + p.keywordLists.length) + p.customKeywordGroups.length + 7 + 4 + 1 + 12 + 16 + 8 + 6 + 2 + p.ipqsCount}
-        </span>
+        <span className="text-gray-300 font-normal normal-case tracking-normal ml-1.5">{totalChecks}</span>
       </p>
       <div className="relative mb-3">
         <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-indigo-400 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -281,6 +282,16 @@ export function ScoringTestsSection(p: Props) {
               <SimilarUsernameOptions
                 check={p.usernameSignals.similarUsername}
                 onChange={(similarUsername) => p.setUsernameSignals({ ...p.usernameSignals, similarUsername })}
+              />
+            )}
+          </div>
+        ) : def.key === 'usernameTemplate' ? (
+          <div key={def.key}>
+            <SignalRow label={def.label} desc={def.desc} subtract={def.subtract} {...uSig(def.key)} filterText={filterText} />
+            {p.usernameSignals.usernameTemplate.enabled && (
+              <UsernameTemplateOptions
+                check={p.usernameSignals.usernameTemplate}
+                onChange={(usernameTemplate) => p.setUsernameSignals({ ...p.usernameSignals, usernameTemplate })}
               />
             )}
           </div>

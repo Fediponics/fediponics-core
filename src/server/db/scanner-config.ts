@@ -67,8 +67,8 @@ export function clearScanAlerts(instanceId: string): void {
   db.prepare('UPDATE bot_scanner_config SET last_run_ipqs_error = NULL, last_run_service_errors = NULL, last_run_warnings = NULL WHERE instance_id = ?').run(instanceId)
 }
 
-export function touchScannerLastRunAt(instanceId: string): void {
-  db.prepare('UPDATE bot_scanner_config SET last_run_at = ? WHERE instance_id = ?').run(nowUnix(), instanceId)
+export function touchScannerLastRunAt(instanceId: string, at = nowUnix()): void {
+  db.prepare('UPDATE bot_scanner_config SET last_run_at = ? WHERE instance_id = ?').run(at, instanceId)
 }
 
 // Updates only last_run_warnings, leaving summary stats intact. Used when

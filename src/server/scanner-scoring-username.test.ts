@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { scoreUsernameSignals, isSimilarUsername, scoreSimilarUsernames } from './scanner-scoring-username.js'
+import { scoreUsernameSignals, isSimilarUsername, scoreSimilarUsernames, scoreUsernameTemplates, usernameTemplate } from './scanner-scoring-username.js'
 import { DEFAULT_USERNAME_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
 
@@ -134,6 +134,18 @@ describe('scoreUsernameSignals — hex', () => {
 
   it('does not flag a normal username that contains some hex chars', () => {
     expect(run('alice', cfg).score).toBe(0)
+  })
+
+  it('flags a hex run behind a short letter prefix', () => {
+    for (const u of ['ms7788a59ecb77be6d', 'msaebbec938050e372', 'bp_0cf710b58930f4']) {
+      expect(run(u, cfg).score, u).toBe(30)
+    }
+  })
+
+  it('does not flag a prefixed hex run that is short, unmixed, or behind a long prefix', () => {
+    for (const u of ['ms7788a59ecb', 'ms123456789012', 'johnny1234567890ab', 'gardener1984']) {
+      expect(run(u, cfg).score, u).toBe(0)
+    }
   })
 
   it('does not flag when disabled', () => {
@@ -305,5 +317,110 @@ describe('scoreSimilarUsernames — options', () => {
     const check = { enabled: true, score: 20, minLength: 0, strictness: 'wild' } as never
     expect(scoreSimilarUsernames('alex', ['alex', 'alexa'], check).score).toBe(0)
     expect(scoreSimilarUsernames('Victorinnoent', ['Victorinnoent', 'Victorinnocen'], check).score).toBe(10)
+  })
+})
+
+describe('usernameTemplate', () => {
+  it('splits a short prefix from a random hex or digit tail', () => {
+    expect(usernameTemplate('ms7788a59ecb77be6d')).toEqual({ name: 'ms7788a59ecb77be6d', split: 2, kind: 'hex' })
+    expect(usernameTemplate('user20481937')).toEqual({ name: 'user20481937', split: 4, kind: 'digits' })
+  })
+
+  it('keeps a hex tail that happens to end in digits as hex', () => {
+    expect(usernameTemplate('ms7788a59e12345678')).toEqual({ name: 'ms7788a59e12345678', split: 2, kind: 'hex' })
+    expect(usernameTemplate('ms7788a59e12345678', { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, digitTails: false })).not.toBeNull()
+  })
+
+  it('reads a name followed by digits as a digit tail, not hex', () => {
+    expect(usernameTemplate('abe12345678')).toEqual({ name: 'abe12345678', split: 3, kind: 'digits' })
+  })
+
+  it('ignores names without a long random tail, or with a long prefix', () => {
+    for (const u of ['alice', 'gardener1984', 'msfacade', 'ms7788a5', 'tomatogrower1a2b3c4d']) expect(usernameTemplate(u), u).toBeNull()
+  })
+})
+
+describe('scoreUsernameTemplates', () => {
+  const check = { enabled: true, score: 25 }
+  const batch = ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0', 'msc0cf710b58930f48', 'alice', 'ms6c07b2110ec689a6x']
+
+  it('gives full score with 2+ others and names the shared prefix', () => {
+    const { score, reasons, signals } = scoreUsernameTemplates('ms7788a59ecb77be6d', batch, check)
+    expect(score).toBe(25)
+    expect(reasons[0]).toBe('Username follows the same template as 2 other accounts in this scan batch ("ms" + 16 random hex characters: @ms39d1c825160ea8a0, @msc0cf710b58930f48) (+25)')
+    expect(signals).toEqual([{ key: 'usernameTemplate', score: 25, detail: '2' }])
+  })
+
+  it('gives half score with one other', () => {
+    expect(scoreUsernameTemplates('ms7788a59ecb77be6d', ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0'], check).score).toBe(13)
+  })
+
+  it('still matches when the prefix letters change', () => {
+    const { score, reasons } = scoreUsernameTemplates('bp7788a59ecb77be6d', ['ms39d1c825160ea8a0', 'xy0cf710b58930f48a'], check)
+    expect(score).toBe(25)
+    expect(reasons[0]).toMatch(/\(2 characters \+ 16 random hex characters:/)
+  })
+
+  it('still matches when a new prefix letter happens to be hex', () => {
+    const batch2 = ['ms39d1c825160ea8a0', 'ad0cf710b58930f48a', 'mc6c07b2110ec689a6']
+    expect(scoreUsernameTemplates('ad0cf710b58930f48a', batch2, check).score).toBe(25)
+    expect(scoreUsernameTemplates('ms39d1c825160ea8a0', batch2, check).score).toBe(25)
+  })
+
+  it('keeps a hex tail ending in digits in its group', () => {
+    expect(scoreUsernameTemplates('ms7788a59e12345678', batch, check).score).toBe(25)
+  })
+
+  it('needs the same prefix for digit tails, so names with birthdates don\'t group', () => {
+    expect(scoreUsernameTemplates('anna19900512', ['mark19871203', 'jane19950817'], check).score).toBe(0)
+    expect(scoreUsernameTemplates('user20481937', ['user93017462', 'user55120938'], check).score).toBe(25)
+  })
+
+  it('does not match a different tail length, kind, or the account itself', () => {
+    expect(scoreUsernameTemplates('ms7788a59ecb77be6d', ['MS7788a59ecb77be6d', 'ms39d1c825160ea8', 'ms1234567890123456'], check).score).toBe(0)
+  })
+
+  it('scores nothing when disabled or missing', () => {
+    expect(scoreUsernameTemplates('ms7788a59ecb77be6d', batch, { enabled: false, score: 25 }).score).toBe(0)
+    expect(scoreUsernameTemplates('ms7788a59ecb77be6d', batch, undefined).score).toBe(0)
+  })
+})
+
+describe('scoreUsernameTemplates — options', () => {
+  const base = { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, score: 20 }
+  const ms = ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0', 'msc0cf710b58930f48']
+  const rotated = ['bp7788a59ecb77be6d', 'zz39d1c825160ea8a0', 'qw0cf710b58930f48a']
+
+  it('exact prefix matching only groups identical prefixes', () => {
+    const exact = { ...base, prefixMatch: 'exact' as const }
+    expect(scoreUsernameTemplates(ms[0], ms, exact).score).toBe(20)
+    expect(scoreUsernameTemplates(rotated[0], rotated, exact).score).toBe(0)
+    expect(scoreUsernameTemplates(rotated[0], rotated, base).score).toBe(20)
+  })
+
+  it('skips tails shorter than the minimum tail length', () => {
+    const short = ['ms7788a59e', 'ms39d1c825', 'msc0cf710b']
+    expect(scoreUsernameTemplates(short[0], short, base).score).toBe(20)
+    expect(scoreUsernameTemplates(short[0], short, { ...base, minTailLength: 12 }).score).toBe(0)
+  })
+
+  it('skips prefixes longer than the maximum prefix length', () => {
+    const crypto = ['crypto7a1b2c3d4e5f', 'crypto0e9d8c7b6a5f', 'crypto5f4e3d2c1b0a']
+    expect(scoreUsernameTemplates(crypto[0], crypto, base).score).toBe(20)
+    expect(scoreUsernameTemplates(crypto[0], crypto, { ...base, maxPrefixLength: 4 }).score).toBe(0)
+    expect(scoreUsernameTemplates(ms[0], ms, { ...base, maxPrefixLength: 0 }).score).toBe(0)
+  })
+
+  it('counts only the enabled tail kinds', () => {
+    const digits = ['user20481937', 'user93017462', 'user55120938']
+    expect(scoreUsernameTemplates(digits[0], digits, { ...base, digitTails: false }).score).toBe(0)
+    expect(scoreUsernameTemplates(ms[0], ms, { ...base, digitTails: false }).score).toBe(20)
+    expect(scoreUsernameTemplates(ms[0], ms, { ...base, hexTails: false }).score).toBe(0)
+    expect(scoreUsernameTemplates(digits[0], digits, { ...base, hexTails: false }).score).toBe(20)
+  })
+
+  it('falls back to the defaults for invalid options', () => {
+    const check = { enabled: true, score: 20, minTailLength: 99, maxPrefixLength: -1, prefixMatch: 'fuzzy', hexTails: 'yes' } as never
+    expect(scoreUsernameTemplates(ms[0], ms, check).score).toBe(20)
   })
 })

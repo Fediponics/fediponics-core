@@ -167,13 +167,17 @@ export async function getLatestScannerActionId(instanceId: string): Promise<numb
   return row?.id ?? 0
 }
 
-// Accounts suspended, silenced or frozen (by anyone) in a row after `afterId`.
-export async function getAccountsActionedAfter(instanceId: string, afterId: number, accountIds: string[]): Promise<Set<string>> {
+// Accounts suspended, silenced or frozen (by anyone) in a row after `afterId`;
+// with `anyAction`, accounts with any row after it.
+export async function getAccountsActionedAfter(
+  instanceId: string, afterId: number, accountIds: string[], { anyAction = false } = {},
+): Promise<Set<string>> {
   if (accountIds.length === 0) return new Set()
   const placeholders = accountIds.map(() => '?').join(',')
+  const actionFilter = anyAction ? '' : `AND action IN ('suspended', 'silenced', 'frozen')`
   const rows = await dbClient.all<{ account_id: string }>(`
     SELECT DISTINCT account_id FROM scanner_actions
-    WHERE instance_id = ? AND id > ? AND action IN ('suspended', 'silenced', 'frozen')
+    WHERE instance_id = ? AND id > ? ${actionFilter}
       AND account_id IN (${placeholders})
   `, [instanceId, afterId, ...accountIds])
   return new Set(rows.map((r) => r.account_id))

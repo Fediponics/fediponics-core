@@ -48,6 +48,7 @@ export interface UpsertAccountScanResultOptions {
   dns: DomainDnsResult | null
   ipReputation?: IpReputationResult | null
   emailReputation?: EmailReputationResult | null
+  scannedAt?: number  // a row carried forward keeps the time it was scored
 }
 
 // Synchronous core, safe to call from inside a db.transaction() callback
@@ -103,7 +104,7 @@ function upsertAccountScanResultSync(opts: UpsertAccountScanResultOptions): void
     acc_disabled: s.disabled ? 1 : 0,
     acc_approved: s.approved ? 1 : 0,
     acc_confirmed: s.confirmed ? 1 : 0,
-    scanned_at: nowUnix(),
+    scanned_at: opts.scannedAt ?? nowUnix(),
     scan_ip_country: opts.ipCountryCode ?? null,
     invite_request: opts.inviteRequest ?? null,
     dns_data: dns,
@@ -220,12 +221,17 @@ export async function getAccountScanResult(instanceId: string, accountId: string
 
 // Each account's status as of the scan that last stored it.
 export async function getStoredAccountStatuses(instanceId: string, accountIds: string[]): Promise<Map<string, AccountStatus>> {
+  const stored = await getStoredAccountScanResults(instanceId, accountIds)
+  return new Map([...stored].map(([id, r]) => [id, r.account_status]))
+}
+
+export async function getStoredAccountScanResults(instanceId: string, accountIds: string[]): Promise<Map<string, AccountScanResult>> {
   if (accountIds.length === 0) return new Map()
   const placeholders = accountIds.map(() => '?').join(',')
   const rows = await dbClient.all<RawRow>(
     `SELECT * FROM account_scan_results WHERE instance_id = ? AND account_id IN (${placeholders})`, [instanceId, ...accountIds]
   )
-  return new Map(rows.map((r) => [r.account_id, rowToResult(r).account_status]))
+  return new Map(rows.map((r) => [r.account_id, rowToResult(r)]))
 }
 
 export async function getAccountScanResults(instanceId: string): Promise<AccountScanResult[]> {

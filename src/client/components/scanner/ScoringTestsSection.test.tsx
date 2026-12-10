@@ -31,10 +31,11 @@ function expandSection(title: string) {
 }
 
 describe('ScoringTestsSection — header and filter', () => {
-  it('shows the total scoring-checks count', () => {
-    renderSection(11)
-    const expected = 3 + 7 + (2 + DEFAULT_COMMERCIAL_KEYWORD_LISTS.length) + 0 + 7 + 4 + 1 + 12 + 16 + 8 + 6 + 2 + 11
-    expect(screen.getByText(String(expected))).toBeInTheDocument()
+  it('shows a total equal to the section counts plus the vendor checks', () => {
+    const { container } = renderSection(12)
+    const [total, ...sections] = [...container.querySelectorAll('span.text-gray-300.normal-case')].map((s) => Number(s.textContent))
+    expect(sections.length).toBeGreaterThan(5)
+    expect(total).toBe(sections.reduce((a, b) => a + b, 0) + 12)
   })
 
   it('shows a helper hint when the filter is empty', () => {

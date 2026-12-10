@@ -484,3 +484,23 @@ describe('mergeFlatSignalGroups — similar-username options', () => {
       .toEqual({ enabled: false, score: 15, minLength: 8, strictness: 'strict' })
   })
 })
+
+describe('mergeFlatSignalGroups — username-template options', () => {
+  const current = { enabled: true, score: 25, minTailLength: 10, maxPrefixLength: 4, prefixMatch: 'exact', hexTails: true, digitTails: false }
+  async function merge(usernameTemplate: object) {
+    const { mergeFlatSignalGroups } = await import('./scanner-config-patch.js')
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const base = { username_signals: { ...DEFAULT_USERNAME_SIGNALS, usernameTemplate: current } } as never
+    return mergeFlatSignalGroups(base, { username_signals: { usernameTemplate } }).username_signals!.usernameTemplate
+  }
+
+  it('keeps valid options from the request', async () => {
+    const next = { enabled: true, score: 15, minTailLength: 6, maxPrefixLength: 0, prefixMatch: 'length', hexTails: false, digitTails: true }
+    expect(await merge(next)).toEqual(next)
+  })
+
+  it('keeps the current option when one is missing or invalid', async () => {
+    expect(await merge({ enabled: false, score: 15, minTailLength: 5, maxPrefixLength: 11, prefixMatch: 'fuzzy', hexTails: 1 }))
+      .toEqual({ ...current, enabled: false, score: 15 })
+  })
+})

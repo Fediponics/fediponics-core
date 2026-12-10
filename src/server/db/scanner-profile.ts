@@ -78,7 +78,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
     labels: {
       trailingDigits: 'Trailing digits', digitRatio: 'High digit ratio', vowelRatio: 'Low vowel ratio',
       hex: 'Hex/UUID-like username', length: 'Long username', consonantRun: 'Consonant run', botPattern: 'Bot name pattern',
-      similarUsername: 'Similar username in batch',
+      similarUsername: 'Similar username in batch', usernameTemplate: 'Username template in batch',
     },
   },
   {
@@ -192,6 +192,24 @@ export function getPublicScannerProfile(instanceId: string, instanceUrl: string)
     push('Username signals', {
       key: 'username_signals.similarUsername.strictness', label: 'Similar username strictness',
       value: cap(similarCur.strictness), default_value: cap(similarDef.strictness),
+    })
+  }
+
+  // The username-template signal's own options.
+  const tplCur = config.username_signals.usernameTemplate
+  const tplDef = baseline.username_signals.usernameTemplate
+  const tplLabels = {
+    minTailLength: 'Username template minimum tail length',
+    maxPrefixLength: 'Username template maximum prefix length',
+    prefixMatch: 'Username template prefix matching',
+    hexTails: 'Username template counts hex tails',
+    digitTails: 'Username template counts digit tails',
+  } as const
+  const show = (v: boolean | number | string) => v === 'exact' ? 'Exact prefix' : v === 'length' ? 'Same prefix length' : v
+  for (const [field, label] of Object.entries(tplLabels) as [keyof typeof tplLabels, string][]) {
+    if (tplCur[field] === tplDef[field]) continue
+    push('Username signals', {
+      key: `username_signals.usernameTemplate.${field}`, label, value: show(tplCur[field]), default_value: show(tplDef[field]),
     })
   }
 

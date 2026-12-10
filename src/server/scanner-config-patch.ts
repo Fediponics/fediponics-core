@@ -9,7 +9,7 @@ import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntr
 import type { ScannerConfig } from './db/scanner-config.js'
 import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig, UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
 import {
-  sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup, withValidSimilarUsernameOptions,
+  sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup, withValidSimilarUsernameOptions, withValidUsernameTemplateOptions,
 } from '../shared/scanner-signal-configs.js'
 import { isValidRegexGroup } from '../shared/scanner-regex.js'
 
@@ -146,11 +146,15 @@ export function mergeFlatSignalGroups(base: ScannerConfig, body: Record<string, 
   for (const key of FLAT_SIGNAL_GROUPS) {
     if (key in body && isValidSignalConfig(body[key])) out[key] = { ...base[key], ...(body[key] as object) }
   }
-  // Similar-username options aren't covered by isValidSignalConfig: an invalid one keeps the current value.
+  // Similar-username and template options aren't covered by isValidSignalConfig: an invalid one keeps the current value.
   const username = out.username_signals as UsernameSignalsConfig | undefined
   if (username) {
-    const current = base.username_signals.similarUsername
-    out.username_signals = { ...username, similarUsername: withValidSimilarUsernameOptions(username.similarUsername, current) }
+    const { similarUsername, usernameTemplate } = base.username_signals
+    out.username_signals = {
+      ...username,
+      similarUsername: withValidSimilarUsernameOptions(username.similarUsername, similarUsername),
+      usernameTemplate: withValidUsernameTemplateOptions(username.usernameTemplate, usernameTemplate),
+    }
   }
   return out as Partial<Pick<ScannerConfig, FlatSignalGroup>>
 }

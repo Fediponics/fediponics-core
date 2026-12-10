@@ -1,5 +1,7 @@
-import { DEFAULT_USERNAME_SIGNALS, withValidSimilarUsernameOptions } from '../shared/scanner-signal-configs.js'
-import type { SimilarUsernameSignalCheck, SimilarUsernameStrictness, UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
+import { DEFAULT_USERNAME_SIGNALS, withValidSimilarUsernameOptions, withValidUsernameTemplateOptions } from '../shared/scanner-signal-configs.js'
+import type {
+  SimilarUsernameSignalCheck, SimilarUsernameStrictness, UsernameSignalsConfig, UsernameTemplateOptions, UsernameTemplateSignalCheck,
+} from '../shared/scanner-signal-configs.js'
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import type { SignalKey } from '../shared/scanner-signal-labels.js'
 
@@ -47,7 +49,7 @@ export function scoreUsernameSignals(
     }
   }
 
-  if (opts.hex.enabled && (/^[a-f0-9]{8,}$/i.test(username) || /[a-f0-9]{4}-[a-f0-9]{4}/.test(username))) {  // nosemgrep: ajinabraham.njsscan.dos.regex_dos.regex_dos
+  if (opts.hex.enabled && (/^[a-f0-9]{8,}$/i.test(username) || /[a-f0-9]{4}-[a-f0-9]{4}/.test(username) || isPrefixedHex(username))) {  // nosemgrep: ajinabraham.njsscan.dos.regex_dos.regex_dos
     const s = opts.hex.score; score += s
     sig('hex', s)
     reasons.push(`Username looks like a UUID or hex string (+${s})`)
@@ -79,6 +81,75 @@ export function scoreUsernameSignals(
   }
 
   return { score, reasons, signals }
+}
+
+// Splits off the longest tail of `chars`: 'ms7788a59e' → { prefix: 'ms', body: '7788a59e' } for hex.
+function splitTail(username: string, inTail: (c: string) => boolean): { prefix: string; body: string } {
+  let i = username.length
+  while (i > 0 && inTail(username[i - 1])) i--
+  return { prefix: username.slice(0, i), body: username.slice(i) }
+}
+const isDigit = (c: string) => c >= '0' && c <= '9'
+const isHexChar = (c: string) => isDigit(c) || (c >= 'a' && c <= 'f')
+const splitHexTail = (username: string) => splitTail(username, isHexChar)
+
+// Mixed digits and a–f letters, with a letter after a digit, so words like
+// 'facade', plain numbers and name+digits ('abe12345678') don't count.
+function isMixedHex(body: string): boolean {
+  const digits = (body.match(/\d/g) ?? []).length
+  const firstDigit = body.search(/\d/)
+  return digits >= 2 && body.length - digits >= 2 && /[a-f]/.test(body.slice(firstDigit + 1))
+}
+
+// A short letter prefix before a long hex run, e.g. ms7788a59ecb77be6d.
+function isPrefixedHex(username: string): boolean {
+  const { prefix, body } = splitHexTail(username)
+  return prefix.length <= 4 && /^[a-z_]*$/.test(prefix) && body.length >= 12 && isMixedHex(body)
+}
+
+const { enabled: _e, score: _s, ...USERNAME_TEMPLATE_DEFAULTS } = DEFAULT_USERNAME_SIGNALS.usernameTemplate
+
+// `split` is the shortest prefix length leaving a random tail.
+interface UsernameTemplate { name: string; split: number; kind: 'digits' | 'hex' }
+
+// A short prefix plus a long random-looking tail. A hex tail wins over a digit
+// one, so a hex tail that happens to end in digits keeps its whole length.
+export function usernameTemplate(username: string, opts: UsernameTemplateOptions = USERNAME_TEMPLATE_DEFAULTS): UsernameTemplate | null {
+  const name = username.toLowerCase()
+  if (opts.hexTails) {
+    const { prefix, body } = splitHexTail(name)
+    if (body.length >= opts.minTailLength && prefix.length <= opts.maxPrefixLength && isMixedHex(body)) {
+      return { name, split: prefix.length, kind: 'hex' }
+    }
+  }
+  const { prefix, body: digitTail } = splitTail(name, isDigit)
+  const split = prefix.length
+  if (opts.digitTails && digitTail.length >= opts.minTailLength && split <= opts.maxPrefixLength) {
+    return { name, split, kind: 'digits' }
+  }
+  return null
+}
+
+// The prefix length two names share a template at, or null. Each is cut at the
+// later of their splits, so a prefix letter that happens to be hex (ad7788…)
+// still lines up with ms7788…. Digit tails always need the same prefix: names
+// plus birthdates or phone numbers share the shape by chance.
+function sharedTemplateSplit(a: UsernameTemplate, b: UsernameTemplate, opts: UsernameTemplateOptions): number | null {
+  if (a.kind !== b.kind || a.name.length !== b.name.length) return null
+  const split = Math.max(a.split, b.split)
+  if (split > opts.maxPrefixLength || a.name.length - split < opts.minTailLength) return null
+  if (a.kind === 'hex' && !(isMixedHex(a.name.slice(split)) && isMixedHex(b.name.slice(split)))) return null
+  const exact = a.kind === 'digits' || opts.prefixMatch === 'exact'
+  if (exact && a.name.slice(0, split) !== b.name.slice(0, split)) return null
+  return split
+}
+
+function describeTemplate(self: UsernameTemplate, matches: readonly { t: UsernameTemplate; split: number }[]): string {
+  const split = Math.max(...matches.map((m) => m.split))
+  const prefix = self.name.slice(0, split)
+  const sharedPrefix = matches.every((m) => m.t.name.startsWith(prefix))
+  const head = !split ? '' : sharedPrefix ? `"${prefix}" + ` : `${split} characters + `
+  return `${head}${self.name.length - split} random ${self.kind === 'digits' ? 'digits' : 'hex characters'}`
 }
 
 const SIMILAR_USERNAME_MAX_LISTED = 3
@@ -151,5 +222,36 @@ export function scoreSimilarUsernames(
     score: pts,
     reasons: [`Username similar to ${who} in this scan batch (${listed}${more}) (+${pts})`],
     signals: [{ key: 'similarUsername', score: pts, detail: String(matches.length) }],
+  }
+}
+
+// Scores other accounts in the batch built from the same template (e.g. ms7788a59ecb77be6d / msc0cf710b58930f48).
+export function scoreUsernameTemplates(
+  username: string,
+  batchUsernames: readonly string[],
+  rawCheck: Partial<UsernameTemplateSignalCheck> | undefined,
+): { score: number; reasons: string[]; signals: ScoredSignal[] } {
+  const empty = { score: 0, reasons: [], signals: [] }
+  const check = withValidUsernameTemplateOptions(rawCheck, USERNAME_TEMPLATE_DEFAULTS)
+  if (!check.enabled || batchUsernames.length < 2) return empty
+  const self = usernameTemplate(username, check)
+  if (!self) return empty
+  const matches: { other: string; t: UsernameTemplate; split: number }[] = []
+  for (const other of batchUsernames) {
+    const t = other.toLowerCase() === self.name ? null : usernameTemplate(other, check)
+    const split = t && sharedTemplateSplit(self, t, check)
+    if (t && split != null) matches.push({ other, t, split })
+  }
+  if (!matches.length) return empty
+  const pts = matches.length >= 2 ? check.score : Math.round(check.score * 0.5)
+  if (pts <= 0) return empty
+  const listed = matches.slice(0, SIMILAR_USERNAME_MAX_LISTED).map((m) => `@${m.other}`).join(', ')
+  const more = matches.length > SIMILAR_USERNAME_MAX_LISTED ? `, +${matches.length - SIMILAR_USERNAME_MAX_LISTED} more` : ''
+  const who = matches.length === 1 ? 'another account' : `${matches.length} other accounts`
+  const shape = describeTemplate(self, matches)
+  return {
+    score: pts,
+    reasons: [`Username follows the same template as ${who} in this scan batch (${shape}: ${listed}${more}) (+${pts})`],
+    signals: [{ key: 'usernameTemplate', score: pts, detail: String(matches.length) }],
   }
 }

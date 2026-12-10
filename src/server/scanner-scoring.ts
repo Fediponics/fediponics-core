@@ -6,7 +6,7 @@ import { mastodonFetch } from './scanner-mastodon.js'
 import type { AdminAccount, MastodonStatus, ScoreResult, DomainDnsResult, ScoringOptions } from './scanner-types.js'
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
-import { scoreUsernameSignals, scoreSimilarUsernames } from './scanner-scoring-username.js'
+import { scoreUsernameSignals, scoreSimilarUsernames, scoreUsernameTemplates } from './scanner-scoring-username.js'
 import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
 import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry } from './scanner-scoring-ip.js'
@@ -246,6 +246,8 @@ export async function scoreAccount(
   // A missing check (caller-built options) reads as off; invalid options fall back to defaults.
   const simResult = scoreSimilarUsernames(account.username, batchUsernames, usernameSignalConfig.similarUsername)
   score += simResult.score; reasons.push(...simResult.reasons); signals.push(...simResult.signals)
+  const tplResult = scoreUsernameTemplates(account.username, batchUsernames, usernameSignalConfig.usernameTemplate)
+  score += tplResult.score; reasons.push(...tplResult.reasons); signals.push(...tplResult.signals)
 
   if (emailNorm) {
     const emResult = scoreEmailSignals({
