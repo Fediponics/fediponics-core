@@ -70,8 +70,8 @@ export const USERNAME_SIGS: KeyedSigDef<keyof UsernameSignalsConfig>[] = [
   { key: 'length', label: 'Very long username', desc: '>24 characters (full score), >18 (×0.5)' },
   { key: 'consonantRun', label: 'Long consonant run', desc: '5+ consecutive consonants in a row' },
   { key: 'botPattern', label: 'Bot name pattern', desc: 'Matches FirstName_LastName or Name+NNxx templates' },
-  { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the minimum length and strictness below) — 1 other: ×0.5 score, 2+ others: full score' },
-  { key: 'usernameTemplate', label: 'Same username template in this batch', desc: 'Another account in this scan batch has a short prefix and a random tail of the same length and kind (hex characters or digits), e.g. ms7788a59ecb77be6d / bp0cf710b58930f48a. Set the tail and prefix lengths, prefix matching and tail kinds below — 1 other: ×0.5 score, 2+ others: full score' },
+  { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the score per number of matching accounts, minimum length and strictness below)' },
+  { key: 'usernameTemplate', label: 'Same username template in this batch', desc: 'Another account in this scan batch has a short prefix and a random tail of the same length and kind (hex characters or digits), e.g. ms7788a59ecb77be6d / bp0cf710b58930f48a. Set the score per number of matching accounts, tail and prefix lengths, prefix matching and tail kinds below' },
 ]
 
 export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
@@ -108,7 +108,7 @@ export const ACCOUNT_PROFILE_SIGS: KeyedSigDef<keyof AccountSignalsConfig>[] = [
   { key: 'displayNameCaps', label: 'All-caps display name', desc: 'Display name is entirely uppercase' },
   { key: 'displayNameEmoji', label: 'Emoji-heavy display name', desc: 'Display name contains 5 or more emoji' },
   { key: 'displayNameBusiness', label: 'Business entity in name', desc: 'Display name contains a corporate suffix (Ltd, LLC, GmbH, Inc…)' },
-  { key: 'sharedDisplayName', label: 'Display name shared with other new accounts', desc: 'Same display name used by ≥2 accounts in this scan batch — 1 other: ×0.5 score, 2+ others: full score' },
+  { key: 'sharedDisplayName', label: 'Display name shared with other new accounts', desc: 'Same display name used by other accounts in this scan batch; set the score per number of matching accounts below' },
   { key: 'noDisplayName', label: 'No display name', desc: 'Account has not set a display name' },
   { key: 'profilePrice', label: 'Price/currency in profile', desc: 'Profile, first post, signup reason, or profile fields contain a price or currency pattern' },
   { key: 'profilePhone', label: 'Phone number in profile', desc: 'Profile, first post, or signup reason contains a phone number (including separator-less runs that start with + or 0, like a 10-digit mobile)' },
@@ -130,8 +130,8 @@ export const ACTIVITY_SIGS: KeyedSigDef<keyof ActivitySignalsConfig>[] = [
   { key: 'inviteRequestPromoKeywords', label: 'Promo/link in invite request', desc: 'Invite request contains promotional keywords or a link' },
   { key: 'inviteRequestRepeats', label: 'Repeated chars in invite', desc: 'Invite request contains repeated character sequences' },
   { key: 'inviteRequestEqualsUsername', label: 'Invite request matches username', desc: "Invite request text is identical to the account's username (low-effort signup)" },
-  { key: 'inviteRequestDuplicate', label: 'Duplicate invite request', desc: 'Identical invite request reused across this scan batch (2 accounts ×0.5, 3+ full)' },
-  { key: 'inviteRequestNearDuplicate', label: 'Near-duplicate invite request', desc: 'Same invite-request template (word-order/number variant) across the batch (2 ×0.5, 3+ full)' },
+  { key: 'inviteRequestDuplicate', label: 'Duplicate invite request', desc: 'Identical invite request reused across this scan batch; set the score per number of matching accounts below' },
+  { key: 'inviteRequestNearDuplicate', label: 'Near-duplicate invite request', desc: 'Same invite-request template (word-order/number variant) across the batch; set the score per number of matching accounts below' },
   { key: 'inviteRequestBurst', label: 'Invite request from signup burst', desc: 'Identical invite request from 3+ accounts created within 30 minutes (stacks with duplicate)' },
   { key: 'firstFollowBskyBridgy', label: 'First follow is Bluesky bridge', desc: 'First account followed is @bsky.brid.gy@bsky.brid.gy (Bluesky bridge bot)' },
 ]

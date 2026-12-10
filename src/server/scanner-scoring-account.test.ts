@@ -28,11 +28,11 @@ const onlySharedDn: AccountSignalsConfig = Object.fromEntries(
 ) as unknown as AccountSignalsConfig
 onlySharedDn.sharedDisplayName = { enabled: true, score: 30 }
 
-function run(displayName: string, seenDisplayNames: Map<string, number>) {
+function run(displayName: string, seenDisplayNames: Map<string, number>, accountSignalConfig = onlySharedDn) {
   return scoreAccountSignals({
     account: makeAccount(displayName),
     posts: [], instanceLanguage: null, timezone: null, opts: {},
-    accountSignalConfig: onlySharedDn,
+    accountSignalConfig,
     activitySignalConfig: Object.fromEntries(
       Object.keys(DEFAULT_ACTIVITY_SIGNALS).map((k) => [k, { enabled: false, score: 0 }])
     ) as unknown as typeof DEFAULT_ACTIVITY_SIGNALS,
@@ -328,6 +328,12 @@ describe('scoreAccountSignals — sharedDisplayName', () => {
   it('scores full for count=4+', () => {
     expect(run('Alice', new Map([['alice', 4]])).score).toBe(30)
     expect(run('Alice', new Map([['alice', 10]])).score).toBe(30)
+  })
+
+  it('scores by match tiers, counting the other accounts', () => {
+    const config: AccountSignalsConfig = { ...onlySharedDn, sharedDisplayName: { enabled: true, score: 40, matchTiers: [{ count: 3, score: 40 }] } }
+    expect(run('Alice', new Map([['alice', 3]]), config).score).toBe(0)
+    expect(run('Alice', new Map([['alice', 4]]), config).score).toBe(40)
   })
 
   it('matches case-insensitively', () => {
@@ -796,6 +802,14 @@ describe('scoreAccountSignals — invite request signals', () => {
       expect(run(makeInviteAccount(REASON), enable).score).toBe(0)
     })
 
+    it('scores by match tiers, counting the other accounts', () => {
+      const tiered = { inviteRequestDuplicate: { enabled: true, score: 60, matchTiers: [{ count: 2, score: 60 }] } }
+      const two = [makeInviteAccount(REASON), makeInviteAccount(REASON)]
+      const three = [...two, makeInviteAccount(REASON)]
+      expect(run(two[0], tiered, two).score).toBe(0)
+      expect(run(three[0], tiered, three).score).toBe(60)
+    })
+
     it('does not fire for a short generic phrase shared by several accounts', () => {
       // "I want to join" is 4 tokens but under the 25-char substance bar, so
       // genuine users who type the same common phrase are not flagged.
@@ -836,6 +850,24 @@ describe('scoreAccountSignals — invite request signals', () => {
       }, batch)
       expect(reasons.some((r) => /Near-identical/.test(r))).toBe(false)
       expect(reasons.some((r) => /Identical/.test(r))).toBe(true)
+    })
+
+    it('leaves identical text to the exact-duplicate tiers even when they score 0', () => {
+      const REASON = 'the exact same reason text here'
+      const batch = [makeInviteAccount(REASON), makeInviteAccount(REASON)]
+      const { score } = run(batch[0], {
+        inviteRequestDuplicate: { enabled: true, score: 50, matchTiers: [{ count: 5, score: 50 }] },
+        inviteRequestNearDuplicate: { enabled: true, score: 30 },
+      }, batch)
+      expect(score).toBe(0)
+    })
+
+    it('scores by match tiers', () => {
+      const batch = [
+        makeInviteAccount('I would really like to join this great community 111'),
+        makeInviteAccount('I would really like to join this great community 222'),
+      ]
+      expect(run(batch[0], { inviteRequestNearDuplicate: { enabled: true, score: 30, matchTiers: [{ count: 1, score: 30 }] } }, batch).score).toBe(30)
     })
   })
 

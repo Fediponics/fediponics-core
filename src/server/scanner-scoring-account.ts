@@ -5,6 +5,7 @@ import type { CustomKeywordGroupTargets } from '../shared/scanner-defaults.js'
 import { normalizeForMatching, normalizeKeepCase, makeDualMatcher, buildKeywordPattern, INVISIBLE_CHARS_DETECT_RE, decorativeScriptStats, DECORATIVE_MIN_LETTERS } from '../shared/scanner-text-normalize.js'
 import { compileRegexGroup, type CompiledKeywordPattern } from '../shared/scanner-regex.js'
 import type { AdminAccount, MastodonStatus, ScoringOptions } from './scanner-types.js'
+import { effectiveMatchTiers, matchTierScore } from '../shared/scanner-signal-configs.js'
 import type { AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import type { SignalKey } from '../shared/scanner-signal-labels.js'
@@ -429,7 +430,8 @@ export function scoreAccountSignals(params: {
   if (accountSignalConfig.sharedDisplayName.enabled && displayName.trim()) {
     const dnBucket = displayName.trim().toLowerCase()
     const count = seenDisplayNames.get(dnBucket) ?? 0
-    const pts = count >= 3 ? accountSignalConfig.sharedDisplayName.score : count === 2 ? Math.round(accountSignalConfig.sharedDisplayName.score * 0.5) : 0
+    // `count` includes this account; tiers count the others.
+    const pts = matchTierScore(effectiveMatchTiers(accountSignalConfig.sharedDisplayName, 'sharedDisplayName'), count - 1)
     if (pts > 0) {
       score += pts
       sig('sharedDisplayName', pts)
@@ -748,23 +750,22 @@ export function scoreAccountSignals(params: {
     if (keys) {
       const cluster = inviteBatch.exact.get(keys.exact)
       const exactCount = cluster?.count ?? 0
-      let dupFired = false
-      if (activitySignalConfig.inviteRequestDuplicate.enabled && exactCount >= 2) {
-        const base = activitySignalConfig.inviteRequestDuplicate.score
-        const pts = exactCount >= 3 ? base : Math.round(base * 0.5)
-        score += pts; dupFired = true
+      // Counts include this account; tiers count the others.
+      const dupChecked = activitySignalConfig.inviteRequestDuplicate.enabled && exactCount >= 2
+      const pts = dupChecked ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestDuplicate, 'inviteRequestDuplicate'), exactCount - 1) : 0
+      if (pts > 0) {
+        score += pts
         sig('inviteRequestDuplicate', pts, String(exactCount))
         reasons.push(exactCount >= 3
           ? `Identical invite request reused by ${exactCount} accounts in this scan batch (+${pts})`
           : `Identical invite request shared with another account in this scan batch (+${pts})`)
       }
-      // Suppress near-duplicate when the exact-duplicate signal already fired —
-      // identical text shares a skeleton, so it would otherwise double-count.
-      if (!dupFired && activitySignalConfig.inviteRequestNearDuplicate.enabled && keys.skeleton) {
+      // Identical text is left to the exact-duplicate signal's tiers: it shares
+      // a skeleton, so near-duplicate would otherwise double-count it.
+      if (!dupChecked && activitySignalConfig.inviteRequestNearDuplicate.enabled && keys.skeleton) {
         const nearCount = inviteBatch.skeleton.get(keys.skeleton) ?? 0
-        if (nearCount >= 2) {
-          const base = activitySignalConfig.inviteRequestNearDuplicate.score
-          const pts = nearCount >= 3 ? base : Math.round(base * 0.5)
+        const pts = matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestNearDuplicate, 'inviteRequestNearDuplicate'), nearCount - 1)
+        if (pts > 0) {
           score += pts
           sig('inviteRequestNearDuplicate', pts, String(nearCount))
           reasons.push(nearCount >= 3

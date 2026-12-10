@@ -19,7 +19,7 @@ function makeConfig(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
     reject_threshold: 90, reject_enabled: false,
     approve_threshold: 10, approve_enabled: false,
     max_account_age_days: 30,
-    last_run_at: null, last_run_checked: null, last_run_actioned: null,
+    last_run_at: null, last_listed_at: null, last_run_checked: null, last_run_actioned: null,
     last_run_ipqs_api_calls: null, last_run_ipqs_cache_hits: null,
     last_run_ipqs_error: null, last_run_service_errors: null, last_run_warnings: null,
     timezone: null,

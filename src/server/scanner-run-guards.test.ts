@@ -146,7 +146,7 @@ describe('runScan — accounts a moderator has already handled', () => {
   it('logs a moderator\'s suspension of an account that signed up since the last scan, without a stored row', async () => {
     const { db, rawDb, instanceId, runScan } = await setup()
     db.getOrCreateScannerConfig(instanceId)
-    rawDb.prepare('UPDATE bot_scanner_config SET last_run_at = ? WHERE instance_id = ?').run(Math.floor(Date.now() / 1000) - 3 * 24 * 3600, instanceId)
+    rawDb.prepare('UPDATE bot_scanner_config SET last_listed_at = ? WHERE instance_id = ?').run(Math.floor(Date.now() / 1000) - 3 * 24 * 3600, instanceId)
     stubMastodon([{ ...account, suspended: true }])
 
     await runScan(instanceId)
@@ -182,6 +182,32 @@ describe('runScan — accounts a moderator has already handled', () => {
       { action: 'unsuspended', source: 'admin' },
       { action: 'suspended', source: 'admin' },
     ])
+  })
+
+  it('does not treat an older log row as proof that a suspension is new', async () => {
+    const { db, rawDb, instanceId, runScan } = await setup()
+    await db.recordScannerAction({ instanceId, accountId: account.id, action: 'silenced', source: 'scanner', username: account.username, score: 60, notify: false })
+    stubMastodon([{ ...account, silenced: true, suspended: true }])
+
+    await runScan(instanceId)
+
+    const logged = rawDb.prepare('SELECT action FROM scanner_actions WHERE instance_id = ? AND account_id = ? ORDER BY id').all(instanceId, account.id)
+    expect(logged).toEqual([{ action: 'silenced' }])
+  })
+
+  it('logs one unsuspension when a moderator lifts their re-suspension of a scanner-suspended account', async () => {
+    const { db, rawDb, instanceId, runScan } = await setup()
+    const log = (action: 'suspended' | 'unsuspended', source: 'scanner' | 'admin') =>
+      db.recordScannerAction({ instanceId, accountId: account.id, action, source, username: account.username, score: null, notify: false })
+    await log('suspended', 'scanner')
+    await log('unsuspended', 'admin')
+    await log('suspended', 'admin')
+    stubMastodon([account])
+
+    await runScan(instanceId)
+
+    const logged = rawDb.prepare('SELECT action FROM scanner_actions WHERE instance_id = ? AND account_id = ? ORDER BY id').all(instanceId, account.id)
+    expect(logged).toEqual([{ action: 'suspended' }, { action: 'unsuspended' }, { action: 'suspended' }, { action: 'unsuspended' }])
   })
 
   it('logs a lifted suspension even when the same scan logs the account\'s silence', async () => {
@@ -237,6 +263,18 @@ describe('runScan — accounts a moderator has already handled', () => {
 
     const logged = rawDb.prepare('SELECT action, source FROM scanner_actions WHERE instance_id = ? AND account_id = ?').all(instanceId, account.id)
     expect(logged).toEqual([{ action: 'suspended', source: 'scanner' }])
+  })
+
+  it('stores the listing time on a real run only, no later than the finish time', async () => {
+    const { db, instanceId, runScan } = await setup()
+    stubMastodon([account])
+    await runScan(instanceId, true)
+    expect(db.getOrCreateScannerConfig(instanceId).last_listed_at).toBeNull()
+
+    await runScan(instanceId)
+    const { last_listed_at, last_run_at } = db.getOrCreateScannerConfig(instanceId)
+    expect(last_listed_at).toEqual(expect.any(Number))
+    expect(last_listed_at!).toBeLessThanOrEqual(last_run_at!)
   })
 
   it('logs nothing for a moderator\'s suspension on a dry run', async () => {

@@ -1,5 +1,6 @@
 import { SCANNER_CONFIG_DEFAULTS as D } from './scanner-config-defaults.js'
 import { getScannerConfigWithBaseline, type ScannerConfig } from './scanner-config.js'
+import { effectiveMatchTiers, isMatchTierSignal, type MatchTier } from '../../shared/scanner-signal-configs.js'
 
 interface PublicDiffItem {
   key: string
@@ -69,7 +70,12 @@ const MISC_FIELDS: MiscFieldMeta[] = [
   { configKey: 'ipqs_ip_signals', signalKey: 'recentAbuse', section: 'IPQS', label: 'IP recent abuse', hasScore: true },
 ]
 
-type SignalRecord = Record<string, { enabled: boolean; score: number }>
+type SignalRecord = Record<string, { enabled: boolean; score: number; matchTiers?: unknown }>
+
+// e.g. "1+ others: 10, 2+ others: 20", lowest count first.
+function describeMatchTiers(tiers: MatchTier[]): string {
+  return [...tiers].sort((a, b) => a.count - b.count).map((t) => `${t.count}+ other${t.count === 1 ? '' : 's'}: ${t.score}`).join(', ')
+}
 type SignalConfigKey = keyof Pick<ScannerConfig, 'username_signals' | 'email_signals' | 'account_signals' | 'activity_signals' | 'post_signals' | 'ip_signals'>
 
 const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels: Record<string, string> }> = [
@@ -98,7 +104,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       bioRandomChars: 'Random bio characters', bioConsonantRun: 'Consonant run in bio',
       botSelfReport: 'Self-identified bot', displayNameUrl: 'URL in display name',
       displayNameCaps: 'All-caps display name', displayNameEmoji: 'Heavy emoji display name',
-      displayNameBusiness: 'Business entity suffix', noDisplayName: 'No display name',
+      displayNameBusiness: 'Business entity suffix', sharedDisplayName: 'Shared display name', noDisplayName: 'No display name',
       profilePrice: 'Price/currency in profile', profilePhone: 'Phone number in profile',
       profileBusinessEmoji: 'Business emoji in profile', languageMismatch: 'Language mismatch',
       commercialPromo: 'Commercial promo link', invisibleChars: 'Invisible/zero-width chars',
@@ -111,6 +117,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       fastConfirmation: 'Fast email confirmation', inviteRequestShort: 'Short invite request',
       inviteRequestRepeats: 'Repeated chars in invite',
       inviteRequestEqualsUsername: 'Invite request matches username',
+      inviteRequestDuplicate: 'Duplicate invite request', inviteRequestNearDuplicate: 'Near-duplicate invite request',
       firstFollowBskyBridgy: 'Bluesky bridge follow',
     },
   },
@@ -172,7 +179,14 @@ export function getPublicScannerProfile(instanceId: string, instanceUrl: string)
       if (cur.enabled !== def.enabled) {
         push(group.section, { key: `${group.configKey}.${signalKey}.enabled`, label, value: cur.enabled, default_value: def.enabled })
       }
-      if (cur.score !== def.score) {
+      // Batch-match signals score by tiers instead of a single score.
+      if (isMatchTierSignal(signalKey)) {
+        const curTiers = describeMatchTiers(effectiveMatchTiers(cur, signalKey))
+        const defTiers = describeMatchTiers(effectiveMatchTiers(def, signalKey))
+        if (curTiers !== defTiers) {
+          push(group.section, { key: `${group.configKey}.${signalKey}.matchTiers`, label: `${label} match scores`, value: curTiers, default_value: defTiers })
+        }
+      } else if (cur.score !== def.score) {
         push(group.section, { key: `${group.configKey}.${signalKey}.score`, label: `${label} score`, value: cur.score, default_value: def.score })
       }
     }

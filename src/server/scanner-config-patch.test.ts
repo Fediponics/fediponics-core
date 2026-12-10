@@ -483,6 +483,39 @@ describe('mergeFlatSignalGroups — similar-username options', () => {
     expect(await merge({ enabled: false, score: 15, minLength: 6.5 }))
       .toEqual({ enabled: false, score: 15, minLength: 8, strictness: 'strict' })
   })
+
+  it('keeps valid match tiers and drops invalid ones', async () => {
+    const matchTiers = [{ count: 1, score: 10 }, { count: 4, score: 40 }]
+    expect(await merge({ enabled: true, score: 40, minLength: 8, strictness: 'strict', matchTiers }))
+      .toMatchObject({ matchTiers })
+    expect(await merge({ enabled: true, score: 40, minLength: 8, strictness: 'strict', matchTiers: [{ count: 1, score: 101 }] }))
+      .not.toHaveProperty('matchTiers')
+    expect(await merge({ enabled: true, score: 40, matchTiers: [] })).not.toHaveProperty('matchTiers')
+  })
+})
+
+describe('mergeFlatSignalGroups — match tiers on other batch signals', () => {
+  it('keeps valid tiers and falls back to the stored ones', async () => {
+    const { mergeFlatSignalGroups } = await import('./scanner-config-patch.js')
+    const { DEFAULT_ACTIVITY_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const stored = [{ count: 2, score: 40 }]
+    const base = { activity_signals: { ...DEFAULT_ACTIVITY_SIGNALS, inviteRequestDuplicate: { enabled: true, score: 40, matchTiers: stored } } } as never
+    const merge = (matchTiers: unknown) => mergeFlatSignalGroups(base, {
+      activity_signals: { inviteRequestDuplicate: { enabled: true, score: 40, matchTiers } },
+    }).activity_signals!.inviteRequestDuplicate
+    expect(merge([{ count: 1, score: 10 }]).matchTiers).toEqual([{ count: 1, score: 10 }])
+    expect(merge('nope').matchTiers).toEqual(stored)
+    expect(merge(undefined).matchTiers).toEqual(stored)
+    expect(merge(null)).not.toHaveProperty('matchTiers')
+  })
+
+  it('resets username tiers with null too', async () => {
+    const { mergeFlatSignalGroups } = await import('./scanner-config-patch.js')
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const base = { username_signals: { ...DEFAULT_USERNAME_SIGNALS, similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, matchTiers: [{ count: 1, score: 5 }] } } } as never
+    const out = mergeFlatSignalGroups(base, { username_signals: { similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, matchTiers: null } } })
+    expect(out.username_signals!.similarUsername).not.toHaveProperty('matchTiers')
+  })
 })
 
 describe('mergeFlatSignalGroups — username-template options', () => {
@@ -502,5 +535,14 @@ describe('mergeFlatSignalGroups — username-template options', () => {
   it('keeps the current option when one is missing or invalid', async () => {
     expect(await merge({ enabled: false, score: 15, minTailLength: 5, maxPrefixLength: 11, prefixMatch: 'fuzzy', hexTails: 1 }))
       .toEqual({ ...current, enabled: false, score: 15 })
+  })
+
+  it('keeps the stored match tiers when the request\'s are invalid', async () => {
+    const { mergeFlatSignalGroups } = await import('./scanner-config-patch.js')
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const matchTiers = [{ count: 2, score: 30 }]
+    const base = { username_signals: { ...DEFAULT_USERNAME_SIGNALS, usernameTemplate: { ...current, matchTiers } } } as never
+    const body = { username_signals: { usernameTemplate: { ...current, matchTiers: [{ count: 51, score: 30 }] } } }
+    expect(mergeFlatSignalGroups(base, body).username_signals!.usernameTemplate.matchTiers).toEqual(matchTiers)
   })
 })

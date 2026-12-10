@@ -28,6 +28,7 @@ export interface ScannerConfig {
   approve_enabled: boolean
   max_account_age_days: number
   last_run_at: number | null
+  last_listed_at: number | null  // when the last real run took its account listing
   timezone: string | null
   suspicious_tlds_custom: string[] | null
   not_common_provider_custom: string[] | null
@@ -67,8 +68,10 @@ export function clearScanAlerts(instanceId: string): void {
   db.prepare('UPDATE bot_scanner_config SET last_run_ipqs_error = NULL, last_run_service_errors = NULL, last_run_warnings = NULL WHERE instance_id = ?').run(instanceId)
 }
 
-export function touchScannerLastRunAt(instanceId: string, at = nowUnix()): void {
-  db.prepare('UPDATE bot_scanner_config SET last_run_at = ? WHERE instance_id = ?').run(at, instanceId)
+// `listedAt` (when given) is when the run took its account listing.
+export function touchScannerLastRunAt(instanceId: string, listedAt?: number): void {
+  db.prepare('UPDATE bot_scanner_config SET last_run_at = ?, last_listed_at = COALESCE(?, last_listed_at) WHERE instance_id = ?')
+    .run(nowUnix(), listedAt ?? null, instanceId)
 }
 
 // Updates only last_run_warnings, leaving summary stats intact. Used when
@@ -345,6 +348,7 @@ function loadScannerConfig(instanceId: string): { config: ScannerConfig; baselin
     approve_enabled: Boolean(row.approve_enabled ?? D.approve_enabled),
     max_account_age_days: Math.min(safeInt(row.max_account_age_days, 'max_account_age_days') ?? D.max_account_age_days, MAX_ACCOUNT_AGE_DAYS_LIMIT),
     last_run_at: row.last_run_at as number | null,
+    last_listed_at: (row.last_listed_at ?? null) as number | null,
     timezone: row.timezone as string | null,
     suspicious_tlds_custom: safeJsonParse<string[]>(row.suspicious_tlds_custom, isStringArray, 'suspicious_tlds_custom'),
     not_common_provider_custom: safeJsonParse<string[]>(row.not_common_provider_custom, isStringArray, 'not_common_provider_custom'),

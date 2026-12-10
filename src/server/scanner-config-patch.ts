@@ -7,9 +7,10 @@ import { updateScannerConfig, areEnabledThresholdsOrdered, normalizeThresholds }
 import { DEFAULT_COMMERCIAL_KEYWORD_LISTS, CUSTOM_GROUP_SCORE_MIN } from '../shared/scanner-defaults.js'
 import type { CommercialKeywordListConfig, CustomKeywordGroupConfig, CountryEntry, MxProviderEntry } from '../shared/scanner-defaults.js'
 import type { ScannerConfig } from './db/scanner-config.js'
-import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig, UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
+import type { IpqsIpSignalsConfig, MiscSignalsConfig, EmailSignalsConfig, UsernameSignalsConfig, TieredSignalCheck } from '../shared/scanner-signal-configs.js'
 import {
   sanitizeIpqsEmailSignals, sanitizeIpqsIpSignals, sanitizeMiscSignals, mergeSignalGroup, withValidSimilarUsernameOptions, withValidUsernameTemplateOptions,
+  isMatchTierSignal, validMatchTiers,
 } from '../shared/scanner-signal-configs.js'
 import { isValidRegexGroup } from '../shared/scanner-regex.js'
 
@@ -154,6 +155,15 @@ export function mergeFlatSignalGroups(base: ScannerConfig, body: Record<string, 
       ...username,
       similarUsername: withValidSimilarUsernameOptions(username.similarUsername, similarUsername),
       usernameTemplate: withValidUsernameTemplateOptions(username.usernameTemplate, usernameTemplate),
+    }
+  }
+  // Invalid match tiers keep the stored ones (or none); null resets to the default.
+  for (const [key, group] of Object.entries(out) as [FlatSignalGroup, Record<string, TieredSignalCheck>][]) {
+    const sent = body[key] as Record<string, TieredSignalCheck | undefined>
+    for (const signalKey of Object.keys(group).filter(isMatchTierSignal)) {
+      const { matchTiers: _drop, ...check } = group[signalKey]
+      const stored = (base[key] as unknown as Record<string, TieredSignalCheck | undefined>)[signalKey]?.matchTiers
+      group[signalKey] = { ...check, ...validMatchTiers(sent[signalKey] ? sent[signalKey].matchTiers : stored, stored) }
     }
   }
   return out as Partial<Pick<ScannerConfig, FlatSignalGroup>>

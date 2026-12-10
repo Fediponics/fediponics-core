@@ -264,7 +264,7 @@ describe('isSimilarUsername', () => {
 })
 
 describe('scoreSimilarUsernames', () => {
-  const check = { enabled: true, score: 20 }
+  const check = { enabled: true, score: 20, matchTiers: [{ count: 1, score: 10 }, { count: 2, score: 20 }] }
 
   it('gives half score for one similar account and excludes itself', () => {
     const r = scoreSimilarUsernames('Victorinnoent', ['Victorinnoent', 'Victorinnocen', 'gardenfan'], check)
@@ -309,14 +309,19 @@ describe('isSimilarUsername — options', () => {
 describe('scoreSimilarUsernames — options', () => {
   it('uses the configured options', () => {
     const batch = ['robert', 'roberta']
-    expect(scoreSimilarUsernames('robert', batch, { enabled: true, score: 20, minLength: 6, strictness: 'normal' }).score).toBe(10)
-    expect(scoreSimilarUsernames('robert', batch, { enabled: true, score: 20, minLength: 8, strictness: 'normal' }).score).toBe(0)
+    expect(scoreSimilarUsernames('robert', batch, { enabled: true, score: 20, minLength: 6, strictness: 'normal' as const, matchTiers: [{ count: 1, score: 10 }] }).score).toBe(10)
+    expect(scoreSimilarUsernames('robert', batch, { enabled: true, score: 20, minLength: 8, strictness: 'normal' as const, matchTiers: [{ count: 1, score: 10 }] }).score).toBe(0)
   })
 
   it('falls back to the defaults for invalid options', () => {
-    const check = { enabled: true, score: 20, minLength: 0, strictness: 'wild' } as never
+    const check = { enabled: true, score: 20, minLength: 0, strictness: 'wild', matchTiers: [{ count: 1, score: 10 }] } as never
     expect(scoreSimilarUsernames('alex', ['alex', 'alexa'], check).score).toBe(0)
     expect(scoreSimilarUsernames('Victorinnoent', ['Victorinnoent', 'Victorinnocen'], check).score).toBe(10)
+  })
+
+  it('scores by match tiers when set', () => {
+    const check = { enabled: true, score: 30, minLength: 6, strictness: 'normal' as const, matchTiers: [{ count: 1, score: 30 }] }
+    expect(scoreSimilarUsernames('Victorinnoent', ['Victorinnoent', 'Victorinnocen'], check).score).toBe(30)
   })
 })
 
@@ -341,7 +346,7 @@ describe('usernameTemplate', () => {
 })
 
 describe('scoreUsernameTemplates', () => {
-  const check = { enabled: true, score: 25 }
+  const check = { enabled: true, score: 25, matchTiers: [{ count: 1, score: 13 }, { count: 2, score: 25 }] }
   const batch = ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0', 'msc0cf710b58930f48', 'alice', 'ms6c07b2110ec689a6x']
 
   it('gives full score with 2+ others and names the shared prefix', () => {
@@ -353,6 +358,25 @@ describe('scoreUsernameTemplates', () => {
 
   it('gives half score with one other', () => {
     expect(scoreUsernameTemplates('ms7788a59ecb77be6d', ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0'], check).score).toBe(13)
+  })
+
+  it('scores by the highest match tier reached', () => {
+    const tiered = { ...check, matchTiers: [{ count: 3, score: 40 }, { count: 1, score: 5 }] }
+    const ms = ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0', 'msc0cf710b58930f48', 'ms6c07b2110ec689a6']
+    expect(scoreUsernameTemplates(ms[0], ms.slice(0, 2), tiered).score).toBe(5)
+    expect(scoreUsernameTemplates(ms[0], ms.slice(0, 3), tiered).score).toBe(5)
+    expect(scoreUsernameTemplates(ms[0], ms, tiered).score).toBe(40)
+    expect(scoreUsernameTemplates(ms[0], ms.slice(0, 2), { ...check, matchTiers: [{ count: 2, score: 30 }] }).score).toBe(0)
+  })
+
+  it('defaults to half score at 2 others and full at 4, also when tiers are invalid', () => {
+    const ms = ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0', 'msc0cf710b58930f48', 'ms6c07b2110ec689a6', 'ms0a1b2c3d4e5f6a7b']
+    for (const c of [{ enabled: true, score: 25 }, { ...check, matchTiers: [{ count: 0, score: 40 }] }]) {
+      expect(scoreUsernameTemplates(ms[0], ms.slice(0, 2), c).score).toBe(0)
+      expect(scoreUsernameTemplates(ms[0], ms.slice(0, 3), c).score).toBe(13)
+      expect(scoreUsernameTemplates(ms[0], ms.slice(0, 4), c).score).toBe(13)
+      expect(scoreUsernameTemplates(ms[0], ms, c).score).toBe(25)
+    }
   })
 
   it('still matches when the prefix letters change', () => {
@@ -387,7 +411,7 @@ describe('scoreUsernameTemplates', () => {
 })
 
 describe('scoreUsernameTemplates — options', () => {
-  const base = { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, score: 20 }
+  const base = { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, score: 20, matchTiers: [{ count: 2, score: 20 }] }
   const ms = ['ms7788a59ecb77be6d', 'ms39d1c825160ea8a0', 'msc0cf710b58930f48']
   const rotated = ['bp7788a59ecb77be6d', 'zz39d1c825160ea8a0', 'qw0cf710b58930f48a']
 
@@ -420,7 +444,7 @@ describe('scoreUsernameTemplates — options', () => {
   })
 
   it('falls back to the defaults for invalid options', () => {
-    const check = { enabled: true, score: 20, minTailLength: 99, maxPrefixLength: -1, prefixMatch: 'fuzzy', hexTails: 'yes' } as never
+    const check = { enabled: true, score: 20, minTailLength: 99, maxPrefixLength: -1, prefixMatch: 'fuzzy', hexTails: 'yes', matchTiers: [{ count: 2, score: 20 }] } as never
     expect(scoreUsernameTemplates(ms[0], ms, check).score).toBe(20)
   })
 })

@@ -225,12 +225,14 @@ async function recordReinstatement(
 // in Mastodon is logged here, and a stored row is kept for a suspended account.
 // `listed` is the run's local accounts in the age window. An account with a log
 // row after `listedAfterId` shows a stale state in the listing, so it waits a scan.
-// `prevRunAt` is when the previous run took its listing.
+// `prevRunAt` is when the previous run took its listing. Returns the stored
+// rows to keep and the accounts whose unsuspension it logged.
 async function moderatorSuspensions(
   instanceId: string, listed: AdminAccount[], scanRunId: number, listedAfterId: number, prevRunAt: number | null,
-): Promise<UpsertAccountScanResultOptions[]> {
+): Promise<{ upserts: UpsertAccountScanResultOptions[]; unsuspended: string[] }> {
   const ids = listed.map((a) => a.id)
-  if (!ids.length) return []
+  const unsuspended: string[] = []
+  if (!ids.length) return { upserts: [], unsuspended }
   const [latest, stored, stale] = await Promise.all([
     getLatestActionsByAccount(instanceId, ids),
     getStoredAccountScanResults(instanceId, ids),
@@ -248,6 +250,7 @@ async function moderatorSuspensions(
           instanceId, accountId: account.id, action: 'unsuspended',
           source: 'admin', username: account.username, score: null, notify: false,
         })
+        unsuspended.push(account.id)
       }
       continue
     }
@@ -255,8 +258,9 @@ async function moderatorSuspensions(
       suspended: account.suspended, silenced: account.silenced, disabled: account.disabled,
       approved: account.approved, confirmed: account.confirmed,
     }
-    // Only a suspension known to be new: one in place before tracking began has no date to log.
-    const seenBefore = prev?.account_status.suspended === false || last != null ||
+    // Only a suspension known to be new: one in place before tracking began has no
+    // date to log. An older log row isn't proof, since suspensions went unlogged before.
+    const seenBefore = prev?.account_status.suspended === false ||
       (prevRunAt != null && new Date(account.account.created_at).getTime() > prevRunAt * 1000)
     if (!isStale && seenBefore && last?.action !== 'suspended') {
       await recordScannerAction({
@@ -276,7 +280,7 @@ async function moderatorSuspensions(
       ipReputation: prev.ip_reputation, emailReputation: prev.email_reputation, scannedAt: prev.scanned_at,
     })
   }
-  return upserts
+  return { upserts, unsuspended }
 }
 
 export async function runScan(instanceId: string, dryRun = false, options: RunScanOptions = {}): Promise<ScanRunResult> {
@@ -332,7 +336,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Taken before the listing: anything actioned after it, the listing can't show.
     const listedAfterId = await getLatestScannerActionId(instanceId)
-    // Stored as last_run_at, so an account created after it wasn't in this listing.
+    // Stored as last_listed_at, so an account created after it wasn't in this listing.
     const listedAt = nowUnix()
     // The approval queue, and anything asked for by date or match, ignore max age.
     const narrowedListing = scope === 'pending' || isNarrowed(filter)
@@ -440,9 +444,11 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     })) ?? null
 
     // Before scoring, so the log rows this run writes don't read as newer than the listing.
-    const pendingUpserts: UpsertAccountScanResultOptions[] = dryRun ? [] : await moderatorSuspensions(
-      instanceId, accounts.filter((a) => !a.domain && createdMs(a) >= cutoff), scanRunId, listedAfterId, config.last_run_at,
+    const { upserts: pendingUpserts, unsuspended } = dryRun ? { upserts: [], unsuspended: [] } : await moderatorSuspensions(
+      instanceId, accounts.filter((a) => !a.domain && createdMs(a) >= cutoff), scanRunId, listedAfterId, config.last_listed_at,
     )
+    // So recordReinstatement doesn't log the same unsuspension again.
+    for (const id of unsuspended) allLatestActionsByAccount.set(id, { action: 'unsuspended', source: 'admin' })
     const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
       const { seenIps, seenDisplayNames, batchUsernames, inviteBatch } = signalsFor(account)
       const {

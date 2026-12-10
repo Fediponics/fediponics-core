@@ -1,4 +1,4 @@
-import { DEFAULT_USERNAME_SIGNALS, withValidSimilarUsernameOptions, withValidUsernameTemplateOptions } from '../shared/scanner-signal-configs.js'
+import { DEFAULT_USERNAME_SIGNALS, effectiveMatchTiers, matchTierScore, withValidSimilarUsernameOptions, withValidUsernameTemplateOptions } from '../shared/scanner-signal-configs.js'
 import type {
   SimilarUsernameSignalCheck, SimilarUsernameStrictness, UsernameSignalsConfig, UsernameTemplateOptions, UsernameTemplateSignalCheck,
 } from '../shared/scanner-signal-configs.js'
@@ -213,7 +213,7 @@ export function scoreSimilarUsernames(
   const self = username.toLowerCase()
   const matches = batchUsernames.filter((other) => other.toLowerCase() !== self && isSimilarUsername(self, other, check))
   if (!matches.length) return empty
-  const pts = matches.length >= 2 ? check.score : Math.round(check.score * 0.5)
+  const pts = matchTierScore(effectiveMatchTiers(check, 'similarUsername'), matches.length)
   if (pts <= 0) return empty
   const listed = matches.slice(0, SIMILAR_USERNAME_MAX_LISTED).map((m) => `@${m}`).join(', ')
   const more = matches.length > SIMILAR_USERNAME_MAX_LISTED ? `, +${matches.length - SIMILAR_USERNAME_MAX_LISTED} more` : ''
@@ -243,7 +243,7 @@ export function scoreUsernameTemplates(
     if (t && split != null) matches.push({ other, t, split })
   }
   if (!matches.length) return empty
-  const pts = matches.length >= 2 ? check.score : Math.round(check.score * 0.5)
+  const pts = matchTierScore(effectiveMatchTiers(check, 'usernameTemplate'), matches.length)
   if (pts <= 0) return empty
   const listed = matches.slice(0, SIMILAR_USERNAME_MAX_LISTED).map((m) => `@${m.other}`).join(', ')
   const more = matches.length > SIMILAR_USERNAME_MAX_LISTED ? `, +${matches.length - SIMILAR_USERNAME_MAX_LISTED} more` : ''

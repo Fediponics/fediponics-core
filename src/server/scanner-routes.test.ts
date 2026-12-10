@@ -1686,3 +1686,43 @@ describe('GET /api/scanner/actions', () => {
     expect(res.status).toBe(401)
   })
 })
+
+describe('match tiers via POST /config', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  async function post(cookie: string, body: object) {
+    const res = await request(env.app).post('/api/scanner/config').set('Cookie', cookie).set('x-requested-with', 'test').send(body)
+    expect(res.status).toBe(200)
+  }
+  const tiers = [{ count: 3, score: 40 }]
+
+  it('saves tiers, keeps them through a save of another check, and resets them with null', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const shared = { enabled: true, score: 40, matchTiers: tiers }
+    await post(cookie, { account_signals: { sharedDisplayName: shared } })
+    expect(env.db.getOrCreateScannerConfig(instanceId).account_signals.sharedDisplayName.matchTiers).toEqual(tiers)
+
+    await post(cookie, { account_signals: { noDisplayName: { enabled: true, score: 9 } } })
+    expect(env.db.getOrCreateScannerConfig(instanceId).account_signals.sharedDisplayName.matchTiers).toEqual(tiers)
+
+    await post(cookie, { account_signals: { sharedDisplayName: { ...shared, matchTiers: null } } })
+    expect(env.db.getOrCreateScannerConfig(instanceId).account_signals.sharedDisplayName).not.toHaveProperty('matchTiers')
+  })
+
+  it('resets username tiers with null after a reload', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const similarUsername = { ...DEFAULT_USERNAME_SIGNALS.similarUsername, matchTiers: tiers }
+    await post(cookie, { username_signals: { similarUsername } })
+    expect(env.db.getOrCreateScannerConfig(instanceId).username_signals.similarUsername.matchTiers).toEqual(tiers)
+
+    await post(cookie, { username_signals: { similarUsername: { ...similarUsername, matchTiers: null } } })
+    expect(env.db.getOrCreateScannerConfig(instanceId).username_signals.similarUsername).not.toHaveProperty('matchTiers')
+  })
+
+  it('drops invalid tiers instead of storing them', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    await post(cookie, { activity_signals: { inviteRequestDuplicate: { enabled: true, score: 50, matchTiers: [{ count: 0, score: 500 }] } } })
+    expect(env.db.getOrCreateScannerConfig(instanceId).activity_signals.inviteRequestDuplicate).not.toHaveProperty('matchTiers')
+  })
+})

@@ -4,6 +4,7 @@ import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, A
 import { Toggle, SignalRow, signalAccessor, CollapsibleSection, Highlight } from './ScoringPrimitives.tsx'
 import { SimilarUsernameOptions } from './SimilarUsernameOptions.tsx'
 import { UsernameTemplateOptions } from './UsernameTemplateOptions.tsx'
+import { MatchTierRow } from './MatchTierRow.tsx'
 import { CustomGroupRow, AddGroupForm } from './CustomKeywordGroups.tsx'
 import { HomoglyphDetails } from './HomoglyphTester.tsx'
 import { DecorativeScriptRow } from './DecorativeBands.tsx'
@@ -277,7 +278,11 @@ export function ScoringTestsSection(p: Props) {
       <CollapsibleSection title="Username pattern signals" count={USERNAME_SIGS.length} filterText={filterText} signals={USERNAME_SIGS}>
         {USERNAME_SIGS.map(def => def.key === 'similarUsername' ? (
           <div key={def.key}>
-            <SignalRow label={def.label} desc={def.desc} subtract={def.subtract} {...uSig(def.key)} filterText={filterText} />
+            <MatchTierRow
+              signalKey="similarUsername" label={def.label} desc={def.desc} filterText={filterText}
+              check={p.usernameSignals.similarUsername}
+              onChange={(similarUsername) => p.setUsernameSignals({ ...p.usernameSignals, similarUsername })}
+            />
             {p.usernameSignals.similarUsername.enabled && (
               <SimilarUsernameOptions
                 check={p.usernameSignals.similarUsername}
@@ -287,7 +292,11 @@ export function ScoringTestsSection(p: Props) {
           </div>
         ) : def.key === 'usernameTemplate' ? (
           <div key={def.key}>
-            <SignalRow label={def.label} desc={def.desc} subtract={def.subtract} {...uSig(def.key)} filterText={filterText} />
+            <MatchTierRow
+              signalKey="usernameTemplate" label={def.label} desc={def.desc} filterText={filterText}
+              check={p.usernameSignals.usernameTemplate}
+              onChange={(usernameTemplate) => p.setUsernameSignals({ ...p.usernameSignals, usernameTemplate })}
+            />
             {p.usernameSignals.usernameTemplate.enabled && (
               <UsernameTemplateOptions
                 check={p.usernameSignals.usernameTemplate}
@@ -328,7 +337,13 @@ export function ScoringTestsSection(p: Props) {
 
       {/* Account & profile signals (DECORATIVE_SIG is rendered here via DecorativeScriptRow, so include it in the section's search/count) */}
       <CollapsibleSection title="Account & profile signals" count={ACCOUNT_PROFILE_SIGS.length + 1} filterText={filterText} signals={[...ACCOUNT_PROFILE_SIGS, DECORATIVE_SIG]}>
-        {ACCOUNT_PROFILE_SIGS.map(def => (
+        {ACCOUNT_PROFILE_SIGS.map(def => def.key === 'sharedDisplayName' ? (
+          <MatchTierRow
+            key={def.key} signalKey="sharedDisplayName" label={def.label} desc={def.desc} filterText={filterText}
+            check={p.accountSignals.sharedDisplayName}
+            onChange={(sharedDisplayName) => p.setAccountSignals({ ...p.accountSignals, sharedDisplayName })}
+          />
+        ) : (
           <SignalRow key={def.key} label={def.label} desc={def.desc} subtract={def.subtract} {...aSig(def.key)} filterText={filterText} />
         ))}
         <DecorativeScriptRow
@@ -340,7 +355,13 @@ export function ScoringTestsSection(p: Props) {
 
       {/* Activity & timing signals */}
       <CollapsibleSection title="Activity & timing signals" count={ACTIVITY_SIGS.length} filterText={filterText} signals={ACTIVITY_SIGS}>
-        {ACTIVITY_SIGS.map(def => (
+        {ACTIVITY_SIGS.map(def => def.key === 'inviteRequestDuplicate' || def.key === 'inviteRequestNearDuplicate' ? (
+          <MatchTierRow
+            key={def.key} signalKey={def.key} label={def.label} desc={def.desc} filterText={filterText}
+            check={p.activitySignals[def.key]}
+            onChange={(check) => p.setActivitySignals({ ...p.activitySignals, [def.key]: check })}
+          />
+        ) : (
           <SignalRow key={def.key} label={def.label} desc={def.desc} subtract={def.subtract} {...actSig(def.key)} filterText={filterText} />
         ))}
       </CollapsibleSection>

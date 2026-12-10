@@ -886,6 +886,16 @@ describe('scanner config', () => {
       })
     })
 
+    it('stores the finish time as last_run_at and keeps the listing time apart', () => {
+      db.updateScannerConfig(instanceId, { enabled: true })
+      db.touchScannerLastRunAt(instanceId, 1000)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.last_listed_at).toBe(1000)
+      expect(config.last_run_at).toBeGreaterThan(1000)
+      db.touchScannerLastRunAt(instanceId)
+      expect(db.getOrCreateScannerConfig(instanceId).last_listed_at).toBe(1000)
+    })
+
     it('defaults interval_minutes to 5 when unset', () => {
       db.updateScannerConfig(instanceId, { enabled: true })
       const [entry] = db.getScannerScheduleSnapshot()

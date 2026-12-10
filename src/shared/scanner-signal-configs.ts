@@ -21,13 +21,58 @@ export interface BandedSignalCheck {
   bands: FraudBand[]
 }
 
+// Batch-match tier: award `score` when at least `count` other accounts match.
+export interface MatchTier {
+  count: number
+  score: number
+}
+export const MAX_MATCH_TIERS = 5
+export const MATCH_TIER_COUNT_MAX = 50
+
+export function isMatchTierArray(v: unknown): v is MatchTier[] {
+  const inRange = (n: unknown, max: number) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= max
+  return Array.isArray(v) && v.length >= 1 && v.length <= MAX_MATCH_TIERS && v.every((t) =>
+    t !== null && typeof t === 'object' &&
+    inRange((t as MatchTier).count, MATCH_TIER_COUNT_MAX) && inRange((t as MatchTier).score, 100))
+}
+
+export interface TieredSignalCheck extends SignalCheck {
+  matchTiers?: MatchTier[] | null  // absent = half score at the first default count, full at the second; null on save = reset
+}
+
+// Batch signals scored by match tiers: [half-score count, full-score count] of other accounts.
+export const MATCH_TIER_DEFAULT_COUNTS = {
+  similarUsername: [2, 4],
+  usernameTemplate: [2, 4],
+  sharedDisplayName: [1, 2],
+  inviteRequestDuplicate: [1, 2],
+  inviteRequestNearDuplicate: [1, 2],
+} as const satisfies Record<string, readonly [number, number]>
+export type MatchTierSignalKey = keyof typeof MATCH_TIER_DEFAULT_COUNTS
+
+export function isMatchTierSignal(key: string): key is MatchTierSignalKey {
+  return Object.prototype.hasOwnProperty.call(MATCH_TIER_DEFAULT_COUNTS, key)
+}
+
+// Saved tiers when valid, else the signal's default half-then-full tiers.
+export function effectiveMatchTiers(check: { score: number; matchTiers?: unknown }, key: MatchTierSignalKey): MatchTier[] {
+  if (isMatchTierArray(check.matchTiers)) return check.matchTiers
+  const [half, full] = MATCH_TIER_DEFAULT_COUNTS[key]
+  return [{ count: half, score: Math.round(check.score * 0.5) }, { count: full, score: check.score }].filter((t) => t.score >= 1)
+}
+
+// Highest score among the tiers `matches` reaches; tiers don't stack.
+export function matchTierScore(tiers: readonly MatchTier[], matches: number): number {
+  return Math.max(0, ...tiers.filter((t) => matches >= t.count).map((t) => t.score))
+}
+
 // strict: 1 edit · normal: 1, or 2 at 10+ letters · loose: 2, or 3 at 12+ letters.
 export const SIMILAR_USERNAME_STRICTNESS = ['strict', 'normal', 'loose'] as const
 export type SimilarUsernameStrictness = typeof SIMILAR_USERNAME_STRICTNESS[number]
 export const SIMILAR_USERNAME_MIN_LENGTH_MIN = 4
 export const SIMILAR_USERNAME_MIN_LENGTH_MAX = 12
 
-export interface SimilarUsernameSignalCheck extends SignalCheck {
+export interface SimilarUsernameSignalCheck extends TieredSignalCheck {
   minLength: number                       // usernames shorter than this (digits/underscores ignored) are never compared
   strictness: SimilarUsernameStrictness
 }
@@ -43,14 +88,23 @@ export function isSimilarUsernameStrictness(v: unknown): v is SimilarUsernameStr
 // Each option falls back to `fallback` on its own when missing or invalid.
 export function withValidSimilarUsernameOptions(
   check: Partial<SimilarUsernameSignalCheck> | undefined,
-  fallback: Pick<SimilarUsernameSignalCheck, 'minLength' | 'strictness'>,
+  fallback: Pick<SimilarUsernameSignalCheck, 'minLength' | 'strictness' | 'matchTiers'>,
 ): SimilarUsernameSignalCheck {
   return {
     enabled: check?.enabled === true,
     score: typeof check?.score === 'number' ? check.score : 0,
     minLength: isValidSimilarUsernameMinLength(check?.minLength) ? check.minLength : fallback.minLength,
     strictness: isSimilarUsernameStrictness(check?.strictness) ? check.strictness : fallback.strictness,
+    ...validMatchTiers(check?.matchTiers, fallback.matchTiers),
   }
+}
+
+// `{ matchTiers }` when `tiers` (or else `fallback`) is valid; `{}` leaves the
+// score-derived tiers, and is what an explicit `null` (reset to default) gives.
+export function validMatchTiers(tiers: unknown, fallback: MatchTier[] | null | undefined): { matchTiers?: MatchTier[] } {
+  if (tiers === null) return {}
+  const valid = isMatchTierArray(tiers) ? tiers : fallback
+  return valid ? { matchTiers: valid } : {}
 }
 
 // length: prefixes of the same length group together · exact: only identical prefixes.
@@ -61,7 +115,7 @@ export const USERNAME_TEMPLATE_MIN_TAIL_MAX = 16
 export const USERNAME_TEMPLATE_MAX_PREFIX_MIN = 0
 export const USERNAME_TEMPLATE_MAX_PREFIX_MAX = 10
 
-export interface UsernameTemplateSignalCheck extends SignalCheck {
+export interface UsernameTemplateSignalCheck extends TieredSignalCheck {
   minTailLength: number                    // shortest random tail that counts
   maxPrefixLength: number                  // longest prefix before the tail
   prefixMatch: UsernameTemplatePrefixMatch
@@ -93,6 +147,7 @@ export function withValidUsernameTemplateOptions(
     prefixMatch: isUsernameTemplatePrefixMatch(check?.prefixMatch) ? check.prefixMatch : fallback.prefixMatch,
     hexTails: bool(check?.hexTails, fallback.hexTails),
     digitTails: bool(check?.digitTails, fallback.digitTails),
+    ...validMatchTiers(check?.matchTiers, fallback.matchTiers),
   }
 }
 
@@ -104,8 +159,8 @@ export interface UsernameSignalsConfig {
   length: SignalCheck         // >24 chars (score), >18 (×0.5)
   consonantRun: SignalCheck   // 5+ consonants in a row
   botPattern: SignalCheck     // FirstName_LastName or Name+NNxx templates
-  similarUsername: SimilarUsernameSignalCheck // near-identical username elsewhere in this scan batch — 1 other: ×0.5, 2+: full score
-  usernameTemplate: UsernameTemplateSignalCheck // same prefix + random tail shape elsewhere in this scan batch — 1 other: ×0.5, 2+: full score
+  similarUsername: SimilarUsernameSignalCheck // near-identical username elsewhere in this scan batch, scored by matchTiers
+  usernameTemplate: UsernameTemplateSignalCheck // same prefix + random tail shape elsewhere in this scan batch, scored by matchTiers
 }
 
 export interface EmailSignalsConfig {
@@ -139,7 +194,7 @@ export interface AccountSignalsConfig {
   displayNameCaps: SignalCheck       // display name is all-caps
   displayNameEmoji: SignalCheck      // display name has 5+ emoji
   displayNameBusiness: SignalCheck   // display name has entity suffix (Ltd, LLC, GmbH…)
-  sharedDisplayName: SignalCheck     // same display name as others in batch — 2 accounts: ×0.5, 3+: full score
+  sharedDisplayName: TieredSignalCheck // same display name as others in batch, scored by matchTiers
   noDisplayName: SignalCheck         // no display name set
   profilePrice: SignalCheck         // profile/post contains price/currency pattern
   profilePhone: SignalCheck         // profile/post contains phone number
@@ -163,8 +218,8 @@ export interface ActivitySignalsConfig {
   inviteRequestPromoKeywords: SignalCheck // invite request contains promo keywords or a link
   inviteRequestRepeats: SignalCheck // repeated characters in invite request
   inviteRequestEqualsUsername: SignalCheck // invite request text matches the username (low-effort signup)
-  inviteRequestDuplicate: SignalCheck // identical invite request across batch — 2 accounts: ×0.5, 3+: full
-  inviteRequestNearDuplicate: SignalCheck // same skeleton (word-order/digit variant) across batch — 2: ×0.5, 3+: full
+  inviteRequestDuplicate: TieredSignalCheck // identical invite request across batch, scored by matchTiers
+  inviteRequestNearDuplicate: TieredSignalCheck // same skeleton (word-order/digit variant) across batch, scored by matchTiers
   inviteRequestBurst: SignalCheck  // identical invite request from a same-window signup burst (stacks with duplicate)
   firstFollowBskyBridgy: SignalCheck // first account followed is @bsky.brid.gy@bsky.brid.gy (Bluesky bridge)
 }

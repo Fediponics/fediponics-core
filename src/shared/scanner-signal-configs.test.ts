@@ -14,7 +14,51 @@ import {
   sanitizeIpqsEmailSignals,
   sanitizeIpqsIpSignals,
   sanitizeMiscSignals,
+  isMatchTierArray,
+  effectiveMatchTiers,
+  matchTierScore,
+  MATCH_TIER_DEFAULT_COUNTS,
+  MAX_MATCH_TIERS,
+  MATCH_TIER_COUNT_MAX,
 } from './scanner-signal-configs.js'
+
+describe('match tiers', () => {
+  it('accepts only 1–5 tiers of whole counts 1–50 and scores 1–100', () => {
+    expect(isMatchTierArray([{ count: 1, score: 1 }, { count: MATCH_TIER_COUNT_MAX, score: 100 }])).toBe(true)
+    for (const bad of [
+      [], [{ count: 0, score: 10 }], [{ count: MATCH_TIER_COUNT_MAX + 1, score: 10 }], [{ count: 2.5, score: 10 }],
+      [{ count: 2, score: 0 }], [{ count: 2, score: 101 }], [{ count: 2 }], [null], 'tiers', null,
+      Array.from({ length: MAX_MATCH_TIERS + 1 }, (_, i) => ({ count: i + 1, score: 10 })),
+    ]) expect(isMatchTierArray(bad), JSON.stringify(bad)).toBe(false)
+  })
+
+  it('derives each signal\'s default tiers from its score', () => {
+    expect(effectiveMatchTiers({ score: 25 }, 'usernameTemplate')).toEqual([{ count: 2, score: 13 }, { count: 4, score: 25 }])
+    expect(effectiveMatchTiers({ score: 30 }, 'sharedDisplayName')).toEqual([{ count: 1, score: 15 }, { count: 2, score: 30 }])
+    expect(effectiveMatchTiers({ score: 1 }, 'similarUsername')).toEqual([{ count: 2, score: 1 }, { count: 4, score: 1 }])
+    expect(effectiveMatchTiers({ score: 0 }, 'similarUsername')).toEqual([])
+  })
+
+  it('ignores invalid saved tiers', () => {
+    expect(effectiveMatchTiers({ score: 20, matchTiers: [{ count: 0, score: 5 }] }, 'similarUsername')).toEqual([{ count: 2, score: 10 }, { count: 4, score: 20 }])
+    expect(effectiveMatchTiers({ score: 20, matchTiers: null }, 'similarUsername')).toEqual([{ count: 2, score: 10 }, { count: 4, score: 20 }])
+  })
+
+  it('scores the highest tier reached, in any order, and 0 below every tier', () => {
+    const tiers = [{ count: 5, score: 50 }, { count: 1, score: 5 }, { count: 3, score: 60 }]
+    expect(matchTierScore(tiers, 0)).toBe(0)
+    expect(matchTierScore(tiers, 1)).toBe(5)
+    expect(matchTierScore(tiers, 4)).toBe(60)
+    expect(matchTierScore(tiers, 9)).toBe(60)
+  })
+
+  it('lists only signal keys that exist in the defaults', () => {
+    const allKeys = new Set([
+      ...Object.keys(DEFAULT_USERNAME_SIGNALS), ...Object.keys(DEFAULT_ACCOUNT_SIGNALS), ...Object.keys(DEFAULT_ACTIVITY_SIGNALS),
+    ])
+    for (const key of Object.keys(MATCH_TIER_DEFAULT_COUNTS)) expect(allKeys.has(key), key).toBe(true)
+  })
+})
 
 const ALL_DEFAULTS = [
   ['username', DEFAULT_USERNAME_SIGNALS],

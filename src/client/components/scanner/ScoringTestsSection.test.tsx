@@ -206,7 +206,9 @@ describe('ScoringTestsSection — decorative font tiers', () => {
   it('adds a new tier at a percentage that does not collide', async () => {
     renderSection()
     await expandSection('Account & profile signals')
-    await userEvent.click(screen.getByRole('button', { name: '+ Add tier' }))
+    // The last one: Shared display name's tier list comes first.
+    const addButtons = screen.getAllByRole('button', { name: '+ Add tier' })
+    await userEvent.click(addButtons[addButtons.length - 1])
     const values = thresholdInputs().map(i => Number(i.value))
     expect(values).toHaveLength(5)
     expect(new Set(values).size).toBe(5) // still all distinct
