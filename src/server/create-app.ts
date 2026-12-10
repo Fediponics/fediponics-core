@@ -626,7 +626,9 @@ export async function startServer(app: express.Express, options: StartServerOpti
     startOnboardingTick()
     startStaffReverifyTick(options.onStaffRoleLost)
     startRetentionSweep(options.retentionTasks)
-    // Unless TIMELINE_SCAN_WORKER=1 hands it to the separate worker process.
+    // Timeline scan runs in this process. TIMELINE_SCAN_WORKER=1 is for a
+    // deployment that runs it in a separate process of its own; leave it
+    // unset here, or timeline scan won't run at all.
     if (process.env.TIMELINE_SCAN_WORKER !== '1') new TimelineScanSupervisor().start()
     // Tells PM2 (wait_ready: true) the process is actually listening, so a
     // restart only counts as done once it is. With one forked process the

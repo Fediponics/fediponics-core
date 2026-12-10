@@ -1,8 +1,8 @@
 import type { ScoredSignal } from './scanner-action-types.js'
 
 // The shared signals API a self-hosted install calls with a Fediponics key
-// (see plans/SELF_HOSTED_SIGNALS_PLAN.md). Request and response shapes live
-// here so core's client and the hosted server can't drift.
+// (FEDIPONICS_API_KEY, see server/signals-remote-hook.ts). Request and
+// response shapes live here so core's client and the hosted server can't drift.
 
 export const SIGNALS_API_PATH = '/signals/v1'
 

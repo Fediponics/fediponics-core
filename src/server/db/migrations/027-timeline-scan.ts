@@ -1,7 +1,7 @@
 import type { IMigration } from '@blackglory/better-sqlite3-migrations'
 import type Database from 'better-sqlite3'
 
-// Timeline scan (src/core/server/timeline-scan/). Its own tables and no FKs,
+// Timeline scan (src/server/timeline-scan/). Its own tables and no FKs,
 // so nothing outside the feature reads or depends on them. IF NOT EXISTS and
 // the drops: databases that ran it before it moved to core already have them.
 export const migration: IMigration = {

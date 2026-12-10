@@ -26,7 +26,7 @@ import { extractPostFacts, type StreamStatus } from './timeline-scan/post-facts.
 import { recordSample, sampleFor } from './timeline-scan/samples.js'
 import { syncTimelineScanNow } from './timeline-scan/supervisor.js'
 
-// Timeline scan (plans/TIMELINE_SCAN_PLAN.md).
+// Timeline scan (src/server/timeline-scan/).
 
 const NO_ACCOUNT = 'Choose the account timeline scan runs as first'
 const TEST_TIMELINE_PAGES = 10

@@ -14,7 +14,7 @@ import {
   TIMELINE_SCAN_MATCH_RETENTION_DAYS, TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE, TIMELINE_SCAN_REPORTED_MATCH_RETENTION_DAYS,
 } from '../../shared/timeline-scan-retention.js'
 
-// Timeline scan (plans/TIMELINE_SCAN_PLAN.md). Tables: migration 027.
+// Timeline scan (src/server/timeline-scan/). Tables: migration 027.
 registerPinnableFeature({
   table: 'timeline_scan_config',
   label: 'Timeline scan',
