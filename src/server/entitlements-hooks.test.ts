@@ -1,6 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import {
-  setEntitlementsHook, getScannerEntitlements, applyCustomListEntitlement, clearEntitlementsCache, type ScannerEntitlements,
+  setEntitlementsHook, getScannerEntitlements, getScannerEntitlementsMany, applyCustomListEntitlement, clearEntitlementsCache,
+  type ScannerEntitlements,
 } from './entitlements-hooks.js'
 import { buildPreviewConfig } from './scanner-config-patch.js'
 import type { ScannerConfig } from './db/scanner-config.js'
@@ -34,25 +35,53 @@ describe('entitlements-hooks', () => {
       webhookScanningEnabled: true,
       customListsEnabled: true,
       onboardingEnabled: true,
-      externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+      externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     })
   })
 
   it('returns the registered hook\'s value', () => {
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     expect(getScannerEntitlements('inst-1')).toEqual({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
+    })
+  })
+
+  describe('getScannerEntitlementsMany', () => {
+    // Taken with no hook set, so the resolvers below don't call back into themselves.
+    const defaults = getScannerEntitlements('x')
+    const plan = (timelineScanEnabled: boolean): ScannerEntitlements => ({ ...defaults, timelineScanEnabled })
+
+    it('asks the batch resolver once for every cache miss, and caches the answers', () => {
+      const single = vi.fn(() => plan(false))
+      const batch = vi.fn((ids: string[]) => new Map(ids.map((id) => [id, plan(id === 'b')])))
+      setEntitlementsHook(single, batch)
+      getScannerEntitlements('a')
+      const result = getScannerEntitlementsMany(['a', 'b', 'c'])
+      expect(batch).toHaveBeenCalledTimes(1)
+      expect(batch).toHaveBeenCalledWith(['b', 'c'])
+      expect([...result.values()].map((e) => e.timelineScanEnabled)).toEqual([false, true, false])
+      expect(getScannerEntitlements('b').timelineScanEnabled).toBe(true)
+      expect(single).toHaveBeenCalledTimes(1)
+    })
+
+    it('falls back to the single resolver without a batch one, and to the default without either', () => {
+      const single = vi.fn(() => plan(false))
+      setEntitlementsHook(single)
+      expect(getScannerEntitlementsMany(['a', 'b']).get('b')!.timelineScanEnabled).toBe(false)
+      expect(single).toHaveBeenCalledTimes(2)
+      setEntitlementsHook(null)
+      expect(getScannerEntitlementsMany(['a']).get('a')!.timelineScanEnabled).toBe(true)
     })
   })
 
   it('can be cleared back to the permissive default', () => {
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     setEntitlementsHook(null)
     expect(getScannerEntitlements('inst-1').scanIntervalFloorMinutes).toBe(1)
@@ -63,7 +92,7 @@ describe('entitlements-hooks', () => {
     setEntitlementsHook(() => {
       calls++
       return { scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true }
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true }
     })
     getScannerEntitlements('inst-1')
     getScannerEntitlements('inst-1')
@@ -77,12 +106,12 @@ describe('entitlements-hooks', () => {
   it('invalidates the cache when the hook is re-registered, so a new resolver takes effect immediately', () => {
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 60, actionLogRetentionDays: 7, webhookScanningEnabled: false, customListsEnabled: false, onboardingEnabled: false,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     expect(getScannerEntitlements('inst-1').scanIntervalFloorMinutes).toBe(60)
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: 5, actionLogRetentionDays: 90, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     expect(getScannerEntitlements('inst-1').scanIntervalFloorMinutes).toBe(5)
   })
@@ -91,7 +120,7 @@ describe('entitlements-hooks', () => {
     let floor = 60
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: floor, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     expect(getScannerEntitlements('inst-1').scanIntervalFloorMinutes).toBe(60)
     floor = 5 // simulates a subscription change the resolver will now reflect
@@ -104,7 +133,7 @@ describe('entitlements-hooks', () => {
     let floors: Record<string, number> = { 'inst-a': 60, 'inst-b': 60 }
     setEntitlementsHook((id) => ({
       scanIntervalFloorMinutes: floors[id], actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     expect(getScannerEntitlements('inst-a').scanIntervalFloorMinutes).toBe(60)
     expect(getScannerEntitlements('inst-b').scanIntervalFloorMinutes).toBe(60)
@@ -120,7 +149,7 @@ describe('entitlements-hooks', () => {
     let floor = 60
     setEntitlementsHook(() => ({
       scanIntervalFloorMinutes: floor, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+        externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
     }))
     expect(getScannerEntitlements('inst-1').scanIntervalFloorMinutes).toBe(60)
     floor = 5
@@ -133,7 +162,7 @@ describe('entitlements-hooks', () => {
       const config = makeConfig()
       const entitlements: ScannerEntitlements = {
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }
       expect(applyCustomListEntitlement(config, entitlements)).toBe(config)
     })
@@ -142,7 +171,7 @@ describe('entitlements-hooks', () => {
       const config = makeConfig()
       const entitlements: ScannerEntitlements = {
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: false, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }
       const result = applyCustomListEntitlement(config, entitlements)
       expect(result.suspicious_tlds_custom).toBeNull()
@@ -165,7 +194,7 @@ describe('entitlements-hooks', () => {
       })
       const entitlements: ScannerEntitlements = {
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: false, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }
       const result = applyCustomListEntitlement(config, entitlements)
       expect(result.commercial_keyword_lists).toEqual([
@@ -194,7 +223,7 @@ describe('entitlements-hooks', () => {
 
       const entitlements: ScannerEntitlements = {
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: false, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }
       const restricted = applyCustomListEntitlement(previewConfig, entitlements)
       expect(restricted.suspicious_tlds_custom).toBeNull()
@@ -208,7 +237,7 @@ describe('entitlements-hooks', () => {
       const config = makeConfig()
       const entitlements: ScannerEntitlements = {
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: false, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }
       const result = applyCustomListEntitlement(config, entitlements)
       expect(result.misc_signals.mxCustomProviders).toEqual({ enabled: false, entries: [] })

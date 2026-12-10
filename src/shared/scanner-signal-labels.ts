@@ -10,6 +10,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   length: 'Unusually long username',
   consonantRun: 'Username has a long consonant run',
   botPattern: 'Username matches a bot naming template',
+  similarUsername: 'Username similar to others in batch',
   // email
   disposableLocal: 'Disposable email provider',
   disposableAlt: 'Disposable email provider (alt list)',
@@ -76,6 +77,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   earlyPost: 'Posted within minutes of registration',
   postRate: 'High post rate',
   inviteRequestEmpty: 'No reason given on approval signup',
+  inviteRequestNoField: 'Reason given where the signup form has none',
   inviteRequestShort: 'Very short invite request',
   inviteRequestTooShort: 'Short, low-effort invite request',
   inviteRequestRepeats: 'Repeated characters in invite request',
@@ -162,6 +164,7 @@ const LEGACY_REASON_RULES: LegacyRule[] = [
   { test: pre('Long username'), key: 'length' },
   { test: pre('Username contains long consonant run'), key: 'consonantRun' },
   { test: pre('Username matches '), key: 'botPattern' },
+  { test: pre('Username similar to '), key: 'similarUsername' },
   // email — the "Email domain has no …" rules must precede the generic subdomain rule
   { test: pre('Email alias/forwarding service'), key: 'disposableAlias' },
   { test: pre('Disposable email provider'), key: 'disposableLocal' },
@@ -223,6 +226,7 @@ const LEGACY_REASON_RULES: LegacyRule[] = [
   { test: pre('High post rate'), key: 'postRate' },
   { test: has('posts within first hour of registration'), key: 'postRate' },
   { test: pre('No reason given on an approval-required signup'), key: 'inviteRequestEmpty' },
+  { test: pre('Reason given on a signup with no reason field'), key: 'inviteRequestNoField' },
   { test: pre('Very short invite request text'), key: 'inviteRequestShort' },
   { test: pre('Short, low-effort invite request text'), key: 'inviteRequestTooShort' },
   { test: pre('Repeated characters in invite request'), key: 'inviteRequestRepeats' },

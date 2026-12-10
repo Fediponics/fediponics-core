@@ -4,4 +4,5 @@
 
 // What a plain sign-in gets; write needs an explicit /auth/elevate.
 export const READ_SCOPES = 'read:accounts read:statuses admin:read'
-export const FULL_SCOPES = 'read:accounts read:statuses read:search write:statuses write:media admin:read admin:write'
+// write:reports files user reports, which admin:write doesn't cover.
+export const FULL_SCOPES = 'read:accounts read:statuses read:search write:statuses write:media write:reports admin:read admin:write'

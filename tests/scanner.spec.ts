@@ -245,7 +245,7 @@ test.describe('Bot scanner', () => {
       // Enable the default score (comes on at 20) then change it to 42.
       const defaultLabel = page.getByText('Default score for all other countries')
       await defaultLabel.locator('xpath=preceding-sibling::button[1]').click()
-      const defaultScoreInput = defaultLabel.locator('xpath=following-sibling::input[1]')
+      const defaultScoreInput = defaultLabel.locator('xpath=..').getByRole('spinbutton')
       await expect(defaultScoreInput).toHaveValue('20')
       await defaultScoreInput.fill('42')
 
@@ -254,7 +254,7 @@ test.describe('Bot scanner', () => {
       await page.getByRole('button', { name: '+ Add country' }).click()
       const countrySearch = page.getByPlaceholder('Search country…')
       await countrySearch.fill('Germany (DE)')
-      await countrySearch.locator('xpath=following-sibling::input[1]').fill('77')
+      await countrySearch.locator('xpath=..').getByRole('spinbutton').fill('77')
 
       await expect(page.getByRole('button', { name: 'Save settings' })).toBeEnabled()
       await page.getByRole('button', { name: 'Save settings' }).click()
@@ -271,7 +271,7 @@ test.describe('Bot scanner', () => {
       await expect(page.getByText('Automatic scanning', { exact: true })).toBeVisible({ timeout: 5_000 })
       await page.locator('button').filter({ hasText: /Individual signals/ }).click()
       await expect(page.getByPlaceholder('Search country…')).toHaveValue('Germany (DE)')
-      await expect(page.getByText('Default score for all other countries').locator('xpath=following-sibling::input[1]')).toHaveValue('42')
+      await expect(page.getByText('Default score for all other countries').locator('xpath=..').getByRole('spinbutton')).toHaveValue('42')
 
       // Clean up so later tests (and other spec files sharing this DB) don't
       // see a stray IPQS key or an enabled country signal.
@@ -320,7 +320,7 @@ test.describe('Bot scanner', () => {
       await page.locator('button').filter({ hasText: /Individual signals/ }).click()
 
       const defaultLabel = page.getByText('Default score for all other countries')
-      const defaultScoreInput = defaultLabel.locator('xpath=following-sibling::input[1]')
+      const defaultScoreInput = defaultLabel.locator('xpath=..').getByRole('spinbutton')
       await expect(defaultScoreInput).toHaveValue('15')
       await defaultLabel.locator('xpath=preceding-sibling::button[1]').click()
       await expect(defaultScoreInput).not.toBeVisible()
@@ -384,14 +384,14 @@ test.describe('Bot scanner', () => {
       // Set a negative default score (real-person discount for every country).
       const defaultLabel = page.getByText('Default score for all other countries')
       await defaultLabel.locator('xpath=preceding-sibling::button[1]').click()
-      const defaultScoreInput = defaultLabel.locator('xpath=following-sibling::input[1]')
+      const defaultScoreInput = defaultLabel.locator('xpath=..').getByRole('spinbutton')
       await defaultScoreInput.fill('-10')
 
       // And a negative score on a specific country entry too.
       await page.getByRole('button', { name: '+ Add country' }).click()
       const countrySearch = page.getByPlaceholder('Search country…')
       await countrySearch.fill('Iceland (IS)')
-      await countrySearch.locator('xpath=following-sibling::input[1]').fill('-25')
+      await countrySearch.locator('xpath=..').getByRole('spinbutton').fill('-25')
 
       await expect(page.getByRole('button', { name: 'Save settings' })).toBeEnabled()
       await page.getByRole('button', { name: 'Save settings' }).click()
@@ -635,13 +635,12 @@ test.describe('Bot scanner', () => {
   })
 
   test.describe('API access sub-route', () => {
-    test('navigating to bot_scanner/api-access renders the API docs heading', async ({ page }) => {
+    test('the old bot_scanner/api-access route redirects to the public API docs', async ({ page }) => {
       await login(page)
 
-      // Direct URL navigation to the api-access sub-route — equivalent to
-      // clicking the "API access" link inside the bot scanner settings card.
       await page.goto('/localhost/bot_scanner/api-access')
 
+      await expect(page).toHaveURL(/\/bot-scanner-api$/)
       await expect(
         page.getByRole('heading', { name: 'Bot scanner API access' })
       ).toBeVisible({ timeout: 5_000 })

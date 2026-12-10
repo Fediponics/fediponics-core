@@ -80,6 +80,16 @@ describe('POST /webhooks/:instanceId', () => {
       .type('application/octet-stream').send(body)
     expect(res.status).toBe(200)
     expect(env.scanner.runScanByHandles).toHaveBeenCalledWith(instanceId, ['newbie'], false, { trigger: 'webhook' })
+    expect((await env.db.listWebhookDeliveries(instanceId))[0]).toMatchObject({ outcome: 'processed', via_legacy_id: true })
+  })
+
+  it('records a UUID-addressed delivery as not via a legacy id', async () => {
+    const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
+    await request(env.app)
+      .post(`/webhooks/${instanceId}`)
+      .set('x-hub-signature', sign('shh-secret', body))
+      .type('application/octet-stream').send(body)
+    expect((await env.db.listWebhookDeliveries(instanceId))[0]).toMatchObject({ outcome: 'processed', via_legacy_id: false })
   })
 
   it('200s and skips the scan dispatch when the scanner is not enabled for the instance', async () => {
@@ -142,6 +152,43 @@ describe('POST /webhooks/:instanceId', () => {
     expect(res.status).toBe(200)
     expect(env.scanner.runScanByHandles).toHaveBeenCalledWith(instanceId, ['newbie'], false, { trigger: 'webhook' })
     expect(env.scanner.runScan).not.toHaveBeenCalled()
+  })
+
+  describe('account.approved', () => {
+    const approved = Buffer.from(JSON.stringify({ event: 'account.approved', object: { id: '42', username: 'newbie' } }))
+    const send = () => request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', approved)).type('application/octet-stream').send(approved)
+
+    it('rescans just the approved handle when approve or reject is on', async () => {
+      env.db.updateScannerConfig(instanceId, { reject_enabled: true })
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).toHaveBeenCalledWith(instanceId, ['newbie'], false, { trigger: 'webhook' })
+      expect(env.scanner.runScan).not.toHaveBeenCalled()
+    })
+
+    it('does not rescan when approve and reject are off, since account.created already scanned it', async () => {
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).not.toHaveBeenCalled()
+      expect((await env.db.listWebhookDeliveries(instanceId))[0].outcome).toBe('ignored_event')
+    })
+
+    it('logs the delivery as processed when it rescans', async () => {
+      env.db.updateScannerConfig(instanceId, { approve_enabled: true })
+      await send()
+      expect((await env.db.listWebhookDeliveries(instanceId))[0].outcome).toBe('processed')
+    })
+
+    it('does not rescan an account the scanner itself just approved', async () => {
+      env.db.updateScannerConfig(instanceId, { approve_enabled: true })
+      await env.db.recordScannerAction({ instanceId, accountId: '42', action: 'approved', source: 'scanner', username: 'newbie', score: 3, notify: false })
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).not.toHaveBeenCalled()
+    })
+
+    it('does not rescan while the scanner is off', async () => {
+      env.db.updateScannerConfig(instanceId, { enabled: false, reject_enabled: true })
+      expect((await send()).status).toBe(200)
+      expect(env.scanner.runScanByHandles).not.toHaveBeenCalled()
+    })
   })
 
   it('falls back to a full scan when account.created has no username', async () => {
@@ -378,7 +425,7 @@ describe('POST /webhooks/:instanceId', () => {
       await env.db.setOnboardingEnabled(instanceId, true)
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: false,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify(fullPayload()))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -392,7 +439,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('does not trigger a scan when the caller\'s plan does not include webhook-driven scanning', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: false, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -405,7 +452,7 @@ describe('POST /webhooks/:instanceId', () => {
     it('still triggers a scan when webhookScanningEnabled is true', async () => {
       env.setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 1, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }))
       const body = Buffer.from(JSON.stringify({ event: 'account.created', object: { username: 'newbie' } }))
       const res = await request(env.app).post(`/webhooks/${instanceId}`).set('x-hub-signature', sign('shh-secret', body)).type('application/octet-stream').send(body)
@@ -611,8 +658,10 @@ describe('initializeEncryptionAtBoot', () => {
     const instanceId = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
       .run(instanceId, 'https://test.social', 'cid', 'csec')
+    const { tokenContext } = await import('./db/encryption-contexts.js')
+    const tokenId = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
-      .run(globalThis.crypto.randomUUID(), instanceId, encrypt('super-secret-token'), 'Bearer', 'read')
+      .run(tokenId, instanceId, encrypt('super-secret-token', tokenContext(tokenId)), 'Bearer', 'read')
 
     const { initializeEncryptionAtBoot } = await import('./create-app.js')
     const wrongKey = crypto.randomBytes(32).toString('base64')
@@ -637,8 +686,34 @@ describe('initializeEncryptionAtBoot', () => {
     initEncryption()
     const rawDb = (await import('./db/index.js')).default
     // No token row — e.g. onboarding started but no OAuth login completed yet.
+    const { instanceAppSecretContext } = await import('./db/encryption-contexts.js')
+    const instanceId = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
-      .run(globalThis.crypto.randomUUID(), 'https://test.social', 'cid', encrypt('csec'))
+      .run(instanceId, 'https://test.social', 'cid', encrypt('csec', instanceAppSecretContext(instanceId)))
+
+    const { initializeEncryptionAtBoot } = await import('./create-app.js')
+    const wrongKey = crypto.randomBytes(32).toString('base64')
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await initializeEncryptionAtBoot(async () => {
+      process.env.FEDIPONICS_ENCRYPTION_KEY = wrongKey
+    })
+
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    consoleSpy.mockRestore()
+    exitSpy.mockRestore()
+  })
+
+  it('catches a wrong key via an encrypted HMAC secret when no other encrypted row exists', async () => {
+    process.env.DB_PATH = ':memory:'
+    vi.resetModules()
+    process.env.FEDIPONICS_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64')
+    const { initEncryption, encrypt } = await import('./encryption.js')
+    initEncryption()
+    const { setAppSetting } = await import('./db/index.js')
+    const { appSettingContext } = await import('./db/encryption-contexts.js')
+    setAppSetting('ipqs_cache_key_secret', encrypt('ab'.repeat(32), appSettingContext('ipqs_cache_key_secret')))
 
     const { initializeEncryptionAtBoot } = await import('./create-app.js')
     const wrongKey = crypto.randomBytes(32).toString('base64')

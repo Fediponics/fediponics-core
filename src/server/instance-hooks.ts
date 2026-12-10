@@ -6,10 +6,14 @@ import * as Sentry from '@sentry/node'
 
 type InstanceHook = (instanceId: string) => void
 
-const createdHooks: InstanceHook[] = []
-const activatedHooks: InstanceHook[] = []
+// `linked`: an existing user added this instance, rather than it signing up.
+export interface ActivationContext { linked: boolean }
+type ActivatedHook = (instanceId: string, context: ActivationContext) => void
 
-function addTo(list: InstanceHook[], fn: InstanceHook): () => void {
+const createdHooks: InstanceHook[] = []
+const activatedHooks: ActivatedHook[] = []
+
+function addTo<H>(list: H[], fn: H): () => void {
   list.push(fn)
   return () => {
     const i = list.indexOf(fn)
@@ -18,10 +22,10 @@ function addTo(list: InstanceHook[], fn: InstanceHook): () => void {
 }
 
 // Best-effort: a failing hook is reported, never allowed to block sign-in.
-function runAll(list: InstanceHook[], instanceId: string, label: string): void {
+function runAll<A extends unknown[]>(list: ((...args: A) => void)[], label: string, ...args: A): void {
   for (const hook of list) {
     try {
-      hook(instanceId)
+      hook(...args)
     } catch (err) {
       console.error(`[instance-${label}] hook failed:`, err)
       Sentry.captureException(err)
@@ -34,14 +38,14 @@ export function addInstanceCreatedHook(fn: InstanceHook): () => void {
   return addTo(createdHooks, fn)
 }
 
-export function addInstanceActivatedHook(fn: InstanceHook): () => void {
+export function addInstanceActivatedHook(fn: ActivatedHook): () => void {
   return addTo(activatedHooks, fn)
 }
 
 export function runInstanceCreatedHooks(instanceId: string): void {
-  runAll(createdHooks, instanceId, 'created')
+  runAll(createdHooks, 'created', instanceId)
 }
 
-export function runInstanceActivatedHooks(instanceId: string): void {
-  runAll(activatedHooks, instanceId, 'activated')
+export function runInstanceActivatedHooks(instanceId: string, context: ActivationContext): void {
+  runAll(activatedHooks, 'activated', instanceId, context)
 }

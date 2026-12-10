@@ -14,6 +14,8 @@ export interface CountryEntry {
 // silently miss another.
 export const COUNTRY_SCORE_MIN = -100
 export const COUNTRY_SCORE_MAX = 100
+// A custom keyword group scores 1..100 per match, or subtracts down to this.
+export const CUSTOM_GROUP_SCORE_MIN = -1000
 
 export function isCountryEntryArray(v: unknown): v is CountryEntry[] {
   return Array.isArray(v) && v.every((e) =>

@@ -6,6 +6,8 @@ import AccountSidebarInfo from 'saas_else_core/components/AccountSidebarInfo'
 import AdminLinks from 'saas_else_core/components/AdminLinks'
 import FooterLinks from 'saas_else_core/components/FooterLinks'
 import type { DashboardTabDef } from '../lib/appTabs.tsx'
+import { resolveSection } from '../lib/tabSections.ts'
+import type { TabBadge } from '../lib/useTabBadges.ts'
 
 
 export interface ScannerStatus { enabled: boolean; is_scanning: boolean }
@@ -14,30 +16,61 @@ export interface RateLimitInfo { limit: number; remaining: number; reset: string
 const BADGE_TONES: Record<string, string> = {
   review_log: 'bg-yellow-100 text-yellow-700',
   reports: 'bg-red-100 text-red-700',
+  timeline_scan: 'bg-yellow-100 text-yellow-700',
 }
 
-function NavButton({ tab, active, onClick, scannerStatus, small, badge }: {
+const NEUTRAL_BADGE = 'bg-gray-200/80 text-gray-700'
+
+// With a badge, a tab's on/off status tints the badge instead of adding a dot.
+function badgeTone(tabId: string, status: 'on' | 'off' | null | undefined): string {
+  if (status === 'off') return NEUTRAL_BADGE
+  return BADGE_TONES[tabId] ?? (status === 'on' ? 'bg-green-100 text-green-700' : NEUTRAL_BADGE)
+}
+
+function StatusDot({ on }: { on: boolean }) {
+  return <span className={`inline-flex rounded-full h-2 w-2 ${on ? 'bg-green-500' : 'bg-gray-300'}`} />
+}
+
+const subNavClass = (active: boolean) => `flex items-center gap-2 pl-9 pr-3 py-1.5 rounded-lg text-xs font-medium transition-all text-left w-full mt-0.5 ${
+  active ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/30 text-gray-500 hover:bg-white/70 hover:text-gray-800'
+}`
+
+// An indented entry under an open tab: a child tab or one of its sections.
+function SubNavButton({ item, active, onClick }: { item: { label: string; icon: string }; active: boolean; onClick: () => void }) {
+  return (
+    <button onClick={onClick} aria-current={active ? 'page' : undefined} className={subNavClass(active)}>
+      <span>{item.icon}</span>
+      <span>{item.label}</span>
+    </button>
+  )
+}
+
+function NavButton({ tab, active, onClick, scannerStatus, small, badge, status }: {
   tab: DashboardTabDef
   active: boolean
   onClick: () => void
   scannerStatus: ScannerStatus | null
   small?: boolean
-  badge?: string
+  badge?: TabBadge
+  status?: 'on' | 'off' | null
 }) {
   return (
     <button
       onClick={onClick}
-      className={`flex items-center gap-2 px-3 rounded-lg font-medium transition-all text-left w-full ${
+      className={`relative flex items-center gap-2 px-3 rounded-lg font-medium transition-all text-left w-full ${
         small ? 'py-1.5 text-xs' : 'py-2 text-sm gap-2.5'
       } ${
         active ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow'
       }`}
     >
       <span>{tab.icon}</span>
-      <span className="flex-1">{tab.label}</span>
+      {/* With a badge, the label keeps clear of it, cut short rather than covered if it can't fit. */}
+      <span className={`flex-1 min-w-0 whitespace-nowrap ${badge ? 'truncate pr-6' : ''}`}>{tab.label}</span>
+      {/* Keyed on pulse so the pop replays each time the underlying list changes.
+          Floats into the button's right padding so a long label stays on one line. */}
       {badge && (
-        <span className={`min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-xs font-semibold text-center tabular-nums ${BADGE_TONES[tab.id] ?? 'bg-gray-200/80 text-gray-700'}`}>
-          {badge}
+        <span key={badge.pulse} title={status ? `Turned ${status}` : undefined} className={`absolute right-1 top-1/2 -translate-y-1/2 min-w-[1.25rem] px-1.5 py-0.5 rounded-full text-xs font-semibold text-center tabular-nums ${badge.pulse > 0 ? 'motion-safe:animate-badge-pop' : ''} ${badgeTone(tab.id, status)}`}>
+          {badge.label}
         </span>
       )}
       {tab.id === 'bot_scanner' && scannerStatus && (
@@ -46,12 +79,9 @@ function NavButton({ tab, active, onClick, scannerStatus, small, badge }: {
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500" />
           </span>
-        ) : scannerStatus.enabled ? (
-          <span className="inline-flex rounded-full h-2 w-2 bg-green-500" />
-        ) : (
-          <span className="inline-flex rounded-full h-2 w-2 bg-gray-300" />
-        )
+        ) : <StatusDot on={scannerStatus.enabled} />
       )}
+      {status && !badge && <StatusDot on={status === 'on'} />}
     </button>
   )
 }
@@ -67,10 +97,12 @@ function formatReset(reset: string): string {
 interface DashboardSidebarProps {
   auth: AuthStatus
   activeTab: string
+  // The open tab's section, from the URL (see DashboardTabDef.sections).
+  activeSection?: string
   scannerStatus: ScannerStatus | null
   rateLimits: RateLimitInfo | null
   instanceTabs: DashboardTabDef[]
-  settingsTab: DashboardTabDef
+  accountTab: DashboardTabDef
   footerTabs: DashboardTabDef[]
   appTabs: DashboardTabDef[]
   showAdmin: boolean
@@ -81,11 +113,11 @@ interface DashboardSidebarProps {
   onCloseNav: () => void
   onHello?: (e: React.MouseEvent<HTMLElement>) => void
   // Count shown beside an instance tab, keyed by tab id.
-  tabBadges?: Record<string, string>
+  tabBadges?: Record<string, TabBadge>
 }
 
 export default function DashboardSidebar({
-  auth, activeTab, scannerStatus, rateLimits, instanceTabs, settingsTab, footerTabs, appTabs,
+  auth, activeTab, activeSection, scannerStatus, rateLimits, instanceTabs, accountTab, footerTabs, appTabs,
   showAdmin, onLogout, tabBadges,
   onSelectTab, isCurrentAuthedHost, navOpen, onCloseNav, onHello,
 }: DashboardSidebarProps) {
@@ -144,7 +176,7 @@ export default function DashboardSidebar({
           <div key={tab.id}>
             <NavButton
               tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
-              scannerStatus={scannerStatus} badge={tabBadges?.[tab.id]}
+              scannerStatus={scannerStatus} badge={tabBadges?.[tab.id]} status={tab.status?.(auth)}
             />
             {/* Child tabs (parentId) only surface once you're inside the
                 parent feature — indented and styled as a sub-page, not a
@@ -152,32 +184,22 @@ export default function DashboardSidebar({
                 sub-link above. */}
             {instanceTabs
               .filter((child) => child.parentId === tab.id && (activeTab === tab.id || activeTab === child.id))
-              .map((child) => (
-                <button
-                  key={child.id}
-                  onClick={() => onSelectTab(child.id)}
-                  className={`flex items-center gap-2 pl-9 pr-3 py-1.5 rounded-lg text-xs font-medium transition-all text-left w-full mt-0.5 ${
-                    activeTab === child.id ? 'bg-indigo-50/90 text-indigo-700' : 'bg-white/30 text-gray-500 hover:bg-white/70 hover:text-gray-800'
-                  }`}
-                >
+              .map((child) => child.href ? (
+                <a key={child.id} href={child.href(auth)} target="_blank" rel="noopener noreferrer" className={subNavClass(activeTab === child.id)}>
                   <span>{child.icon}</span>
-                  <span>{child.label}</span>
-                </button>
+                  <span>{child.label} ↗</span>
+                </a>
+              ) : (
+                <SubNavButton key={child.id} item={child} active={activeTab === child.id} onClick={() => onSelectTab(child.id)} />
               ))}
+            {activeTab === tab.id && tab.sections?.map((section, _, sections) => (
+              <SubNavButton
+                key={section.id} item={section} active={section.id === resolveSection(sections, activeSection)}
+                onClick={() => onSelectTab(`${tab.id}/${section.id}`)}
+              />
+            ))}
           </div>
         ))}
-        {/* Hidden with the instance tabs while the subscription is inactive. */}
-        {auth.subscription_active !== false && (
-          <a
-            href={`${auth.instance_url}/admin/disputes/appeals`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all text-left bg-white/50 text-gray-600 hover:bg-white/80 hover:text-gray-900 hover:shadow"
-          >
-            <span>⚖️</span>
-            Appeals ↗
-          </a>
-        )}
 
         {showAdmin && (
           <div className="mt-3 pt-3 border-t border-gray-100">
@@ -229,11 +251,11 @@ export default function DashboardSidebar({
           {footerTabs.map(tab => (
             <NavButton
               key={tab.id} tab={tab} active={activeTab === tab.id} onClick={() => onSelectTab(tab.id)}
-              scannerStatus={scannerStatus} small
+              scannerStatus={scannerStatus} status={tab.status?.(auth)} small
             />
           ))}
           <NavButton
-            tab={settingsTab} active={activeTab === settingsTab.id} onClick={() => onSelectTab(settingsTab.id)}
+            tab={accountTab} active={activeTab === accountTab.id} onClick={() => onSelectTab(accountTab.id)}
             scannerStatus={scannerStatus} small
           />
           <FooterLinks onHello={onHello} />

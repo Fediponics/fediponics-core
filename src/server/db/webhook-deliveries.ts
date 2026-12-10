@@ -16,6 +16,7 @@ interface RawRow {
   signature_present: number
   signature_valid: number
   outcome: string
+  via_legacy_id: number
 }
 
 function toDelivery(row: RawRow): WebhookDelivery {
@@ -27,6 +28,7 @@ function toDelivery(row: RawRow): WebhookDelivery {
     signature_present: row.signature_present === 1,
     signature_valid: row.signature_valid === 1,
     outcome: row.outcome as WebhookDeliveryOutcome,
+    via_legacy_id: row.via_legacy_id === 1,
   }
 }
 
@@ -42,13 +44,14 @@ export async function recordWebhookDelivery(
     signaturePresent: boolean
     signatureValid: boolean
     outcome: WebhookDeliveryOutcome
+    viaLegacyId?: boolean
   }
 ): Promise<void> {
   await dbClient.transaction((tx) => {
     tx.run(
       `INSERT INTO webhook_deliveries
-         (instance_id, event, username, signature_present, signature_valid, outcome)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+         (instance_id, event, username, signature_present, signature_valid, outcome, via_legacy_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         instanceId,
         fields.event,
@@ -56,6 +59,7 @@ export async function recordWebhookDelivery(
         fields.signaturePresent ? 1 : 0,
         fields.signatureValid ? 1 : 0,
         fields.outcome,
+        fields.viaLegacyId ? 1 : 0,
       ]
     )
     tx.run(

@@ -97,7 +97,7 @@ export async function recordScannerAction(opts: RecordScannerActionOptions): Pro
 
   // Fan out to user-configured notification channels (Slack/Discord/Zulip).
   // Fire-and-forget: failures land in last_error on each channel record.
-  notify({
+  void notify({
     kind: 'scanner_action',
     instanceId: opts.instanceId,
     instanceUrl,
@@ -127,9 +127,17 @@ export async function getLatestScannerActionsByAccount(instanceId: string, accou
 
   const map = new Map<string, 'silenced' | 'frozen' | 'suspended'>()
   for (const row of rows) {
+    // A reject (account deleted) or an approve leaves no restriction to see reversed.
+    if (row.action === 'rejected' || row.action === 'approved') continue
     map.set(row.account_id, row.action as 'silenced' | 'frozen' | 'suspended')
   }
   return map
+}
+
+// Whether the account's latest logged action is the scanner's own approve.
+export async function approvedByScanner(instanceId: string, accountId: string): Promise<boolean> {
+  const latest = (await getLatestActionsByAccount(instanceId, [accountId])).get(accountId)
+  return latest?.action === 'approved' && latest.source === 'scanner'
 }
 
 const NEGATIVE_ACTIONS = new Set(['silenced', 'frozen', 'suspended', 'sensitized'])

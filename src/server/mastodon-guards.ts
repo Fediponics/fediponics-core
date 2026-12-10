@@ -17,6 +17,7 @@ const ALLOWED_POST_PATHS: RegExp[] = [
   /^\/api\/v1\/admin\/email_domain_blocks$/,
   /^\/api\/v1\/admin\/ip_blocks$/,
   /^\/api\/v1\/admin\/measures$/,
+  /^\/api\/v1\/reports$/,
 ]
 
 const ALLOWED_DELETE_PATHS: RegExp[] = [
@@ -58,6 +59,12 @@ export function assertAllowedMastodonMutation(method: string, path: string, body
       const type = (body as Record<string, unknown> | undefined)?.type
       if (!ALLOWED_ACCOUNT_ACTION_TYPES.has(String(type))) {
         throw new ForbiddenMastodonActionError(`Blocked account action type: "${type}"`)
+      }
+    }
+    if (path === '/api/v1/reports') {
+      const category = (body as Record<string, unknown> | undefined)?.category
+      if (!ALLOWED_REPORT_CATEGORIES.has(String(category))) {
+        throw new ForbiddenMastodonActionError(`Blocked report category: "${category}"`)
       }
     }
     return

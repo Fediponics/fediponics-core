@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch, apiSend, alertApiError } from '../lib/api.ts'
-import { refreshTabBadges } from '../lib/useTabBadges.ts'
+import { onOpenReportsChanged, refreshTabBadges } from '../lib/useTabBadges.ts'
 import { sanitizeHtml, safeHref } from '../lib/sanitize.ts'
 import { formatDate, formatDateTime } from '../lib/formatDate.ts'
 import { ApiErrorMessage } from './ApiErrorMessage.tsx'
@@ -46,9 +46,20 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
   const [expandedPosts, setExpandedPosts] = useState<Record<string, Status[] | 'loading' | 'error'>>({})
   const [hoveredReportId, setHoveredReportId] = useState<string | null>(null)
 
-  const fetchReports = useCallback(async (maxId?: string, targetAccountId?: string) => {
-    setLoading(true)
-    setError('')
+  // Only the newest fetch may write state, so a slow response can't replace a newer page.
+  const latestFetch = useRef(0)
+  const foregroundPending = useRef(false)
+
+  // A background reload keeps the current list on screen instead of flashing "Loading",
+  // and is skipped while a foreground load is already fetching fresh data.
+  const fetchReports = useCallback(async (maxId?: string, targetAccountId?: string, background = false) => {
+    if (background && foregroundPending.current) return
+    const gen = ++latestFetch.current
+    if (!background) {
+      foregroundPending.current = true
+      setLoading(true)
+      setError('')
+    }
     try {
       const params = new URLSearchParams({ limit: '20' })
       if (showResolved) params.set('resolved', 'true')
@@ -56,12 +67,19 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       if (targetAccountId) params.set('target_account_id', targetAccountId)
       const res = await apiSend(`/api/admin/reports?${params}`)
       const { data, nextMaxId: next } = await res.json()
+      if (gen !== latestFetch.current) return
       setReports(data)
       setNextMaxId(next ?? null)
+      setError('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load reports')
+      if (gen !== latestFetch.current) return
+      if (background) console.warn('ReportsTab: background reload failed', err)
+      else setError(err instanceof Error ? err.message : 'Failed to load reports')
     } finally {
-      setLoading(false)
+      if (!background && gen === latestFetch.current) {
+        foregroundPending.current = false
+        setLoading(false)
+      }
     }
   }, [showResolved, setNextMaxId])
 
@@ -71,6 +89,13 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
     resetPages()
     fetchReports(undefined, searchTarget?.id)
   }, [fetchReports, searchTarget, resetPages])
+
+  // When the sidebar's open reports change, reload the page being shown with the latest params.
+  const reloadInBackground = useRef(() => {})
+  useEffect(() => {
+    reloadInBackground.current = () => { void fetchReports(pages.current, searchTarget?.id, true) }
+  })
+  useEffect(() => onOpenReportsChanged(() => reloadInBackground.current()), [])
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -401,7 +426,8 @@ export default function ReportsTab({ instanceUrl }: { instanceUrl: string }) {
       alertApiError(err, 'Action failed')
     } finally {
       setActionLoading(null)
-      refreshTabBadges()
+      // Quiet: the page was just reloaded above, so don't trigger a second reload.
+      refreshTabBadges({ quiet: true })
     }
   }
 }

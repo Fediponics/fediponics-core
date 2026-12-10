@@ -32,6 +32,8 @@ export function canonicalHostname(hostname: string): string {
 // dropped. Null for anything carrying credentials, a path, query or fragment.
 export function canonicalInstanceUrl(raw: string): string | null {
   const trimmed = raw.trim()
+  // The parser decodes `%2e` in a host, so `good.social%2eevil.com` is a subdomain of evil.com.
+  if (trimmed.includes('%')) return null
   let url: URL
   try {
     url = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`)
@@ -41,8 +43,20 @@ export function canonicalInstanceUrl(raw: string): string | null {
   if (url.username || url.password || url.search || url.hash) return null
   if (url.pathname !== '/') return null
   const host = canonicalHostname(url.hostname)
-  if (!host) return null
+  if (!host || host.startsWith('.')) return null
   return `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}`
+}
+
+// The bot-scanner's X-Mastodon-Instance header as the canonical `https://host`
+// DB key. Null for http:// and malformed URLs; any path is dropped.
+export function normalizeHttpsInstanceUrl(raw: string | undefined | null): string | null {
+  if (!raw || typeof raw !== 'string') return null
+  let url: URL
+  try { url = new URL(raw) } catch { return null }
+  if (url.protocol !== 'https:') return null
+  const host = canonicalHostname(url.hostname)
+  if (!host) return null
+  return `https://${host}${url.port ? `:${url.port}` : ''}`
 }
 
 // The configured single-instance host, or null when the lock is disabled —

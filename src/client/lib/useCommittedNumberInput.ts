@@ -12,7 +12,11 @@ import { useEffect, useRef, useState } from 'react'
 // change elsewhere (a reset button, a sibling row, or a caller whose
 // onChange clamps/normalizes what was typed) can't fight an in-progress
 // edit; blur always reconciles the display to the real value regardless.
-export function useCommittedNumberInput(value: number, onChange: (v: number) => void) {
+//
+// `bounds` caps the typed text as soon as more digits can't bring it back in
+// range (above a positive max, below a negative min); a native max only limits
+// the spinner arrows.
+export function useCommittedNumberInput(value: number, onChange: (v: number) => void, bounds?: { min?: number; max?: number }) {
   const [text, setText] = useState(String(value))
   const focused = useRef(false)
 
@@ -22,11 +26,15 @@ export function useCommittedNumberInput(value: number, onChange: (v: number) => 
   }, [value])
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const raw = e.target.value
+    let raw = e.target.value
+    if (raw.trim() === '') { setText(raw); return } // mid-typing (cleared or just "-"); don't force a value yet
+    let n = Number(raw)
+    if (!Number.isFinite(n)) { setText(raw); return } // e.g. "1e400"; never commit or clamp it
+    const { min, max } = bounds ?? {}
+    if (max !== undefined && n > max && n > 0) { n = max; raw = String(max) }
+    if (min !== undefined && n < min && n < 0) { n = min; raw = String(min) }
     setText(raw)
-    if (raw.trim() === '') return // mid-typing (cleared or just "-"); don't force a value yet
-    const n = Number(raw)
-    if (Number.isFinite(n)) onChange(n)
+    onChange(n)
   }
 
   function handleFocus() {

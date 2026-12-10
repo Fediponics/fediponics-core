@@ -1,12 +1,12 @@
 import { getLatestScannerActionsByAccount, getLatestActionsByAccount, getAccountsActionedAfter, recordScannerAction } from './db/index.js'
 import { getScannerScoringHook } from './scanner-hooks.js'
-import { reversalActionToRecord, type Action } from './scanner-run-helpers.js'
+import { reversalActionToRecord, type LadderAction } from './scanner-run-helpers.js'
 import type { AdminAccount } from './scanner-types.js'
 
 type AccountState = Pick<AdminAccount, 'suspended' | 'disabled' | 'silenced'>
 
 // True when the state the scanner applied is no longer on the account.
-export function wasReversed(prevAction: Exclude<Action, 'none'>, account: AccountState): boolean {
+export function wasReversed(prevAction: LadderAction, account: AccountState): boolean {
   return (prevAction === 'suspended' && !account.suspended) ||
     (prevAction === 'frozen' && !account.disabled) ||
     (prevAction === 'silenced' && !account.silenced)
@@ -54,7 +54,14 @@ export async function retractReversals(instanceId: string, instanceUrl: string, 
   const hook = getScannerScoringHook()
   if (!hook?.heldAccountIds || !hook.recordReversed || !listed.length) return
   try {
-    const ids = listed.map((a) => a.id)
+    // Only the scanner's actions are contributed, so only those accounts can be held,
+    // and only one whose action has lifted needs anything done.
+    const prevActions = await getLatestScannerActionsByAccount(instanceId, listed.map((a) => a.id))
+    const ids = listed.filter((a) => {
+      const prev = prevActions.get(a.id)
+      return prev != null && (wasReversed(prev, a) || isCleared(a))
+    }).map((a) => a.id)
+    if (!ids.length) return
     const [held, stale] = await Promise.all([
       hook.heldAccountIds({ instanceId, instanceUrl, among: ids }).then((h) => new Set(h)),
       getAccountsActionedAfter(instanceId, listedAfterId, ids),

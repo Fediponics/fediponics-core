@@ -8,7 +8,10 @@ import type { ScannerStats, ScannerStatsPeriod, ScannerStatsHistoryRow } from '.
 afterEach(() => vi.unstubAllGlobals())
 
 function period(overrides: Partial<ScannerStatsPeriod> = {}): ScannerStatsPeriod {
-  return { runs: 0, checked: 0, actioned: 0, silenced: 0, frozen: 0, suspended: 0, ipqs_api_calls: 0, ipqs_cache_hits: 0, ...overrides }
+  return {
+    runs: 0, checked: 0, actioned: 0, silenced: 0, frozen: 0, suspended: 0, rejected: 0, approved: 0,
+    ipqs_api_calls: 0, ipqs_cache_hits: 0, ...overrides,
+  }
 }
 
 function stats(overrides: Partial<Record<keyof ScannerStats, ScannerStatsPeriod>> = {}): ScannerStats {
@@ -94,6 +97,17 @@ describe('ScannerStatsTab — charts', () => {
 
     await userEvent.click(screen.getByText('monthly'))
     expect(screen.getByText('monthly')).toHaveClass('bg-gray-100')
+  })
+
+  it('starts with approvals hidden, so they never stack on the moderation actions, and can show them', async () => {
+    vi.stubGlobal('fetch', defaultFetch())
+    render(<ScannerStatsTab />)
+    await screen.findByText('No data yet.')
+    const approved = screen.getByRole('button', { name: 'Approved' })
+    expect(approved).toHaveClass('text-gray-400')
+    expect(screen.getByRole('button', { name: 'Rejected' })).toHaveClass('text-gray-700')
+    await userEvent.click(approved)
+    expect(screen.getByRole('button', { name: 'Approved' })).toHaveClass('text-gray-700')
   })
 
   it('toggles a visible action series via the shared chart controls', async () => {

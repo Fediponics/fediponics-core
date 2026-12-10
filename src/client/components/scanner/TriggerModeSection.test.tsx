@@ -6,7 +6,6 @@ import userEvent from '@testing-library/user-event'
 import { TriggerModeSection } from './TriggerModeSection.tsx'
 
 function renderSection(overrides: Partial<{
-  instanceUrl: string
   intervalEnabled: boolean
   intervalMin: number
   intervalOptions: number[]
@@ -19,7 +18,6 @@ function renderSection(overrides: Partial<{
   automaticScanningEnabled: boolean
 }> = {}) {
   const props = {
-    instanceUrl: 'https://test.social',
     intervalEnabled: false,
     setIntervalEnabled: vi.fn(),
     intervalMin: 10,

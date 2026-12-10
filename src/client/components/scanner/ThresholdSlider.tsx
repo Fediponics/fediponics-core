@@ -1,13 +1,14 @@
 import { useRef } from 'react'
+import { ZoneLabels } from './ZoneLabels.tsx'
 
 // Values 0-40 get SPLIT_PCT of the track; 40-100 get the rest.
 const SPLIT_VALUE = 40
 const SPLIT_PCT = 0.12
-const toTrackPct = (v: number) =>
+export const toTrackPct = (v: number) =>
   v <= SPLIT_VALUE
     ? (v / SPLIT_VALUE) * SPLIT_PCT
     : SPLIT_PCT + ((v - SPLIT_VALUE) / (100 - SPLIT_VALUE)) * (1 - SPLIT_PCT)
-const fromTrackPct = (p: number) =>
+export const fromTrackPct = (p: number) =>
   p <= SPLIT_PCT
     ? Math.round((p / SPLIT_PCT) * SPLIT_VALUE)
     : Math.round(SPLIT_VALUE + ((p - SPLIT_PCT) / (1 - SPLIT_PCT)) * (100 - SPLIT_VALUE))
@@ -88,18 +89,10 @@ export function ThresholdSlider({
 
   return (
     <div className="py-1">
-      <div className="flex text-[10px] leading-tight mb-1 mx-10">
-        {zones.map((z, i) => (
-          <div
-            key={i}
-            className="flex flex-col items-center overflow-hidden px-0.5"
-            style={{ width: `${z.screenWidth}%`, minWidth: 0 }}
-          >
-            <span className="font-semibold truncate w-full text-center" style={{ color: z.color }}>{z.label}</span>
-            <span className="text-gray-400 truncate w-full text-center">{z.range}</span>
-          </div>
-        ))}
-      </div>
+      <ZoneLabels zones={zones.map((z, i) => ({
+        key: String(i), label: z.label, color: z.color, range: z.range,
+        left: zones.slice(0, i).reduce((sum, p) => sum + p.screenWidth, 0), width: z.screenWidth,
+      }))} />
       <div className="flex items-center gap-2">
         <span className="text-lg font-bold w-8 text-center shrink-0 select-none" style={{ color: zones[0].color }}>0</span>
         <div ref={trackRef} className="relative h-8 flex items-center select-none flex-1">

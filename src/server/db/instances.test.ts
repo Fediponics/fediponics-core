@@ -206,6 +206,33 @@ describe('instances', () => {
       expect(instances[0].instance_url).toBe('https://Émile.test')
     })
 
+    it('reports whether timeline scan is on', () => {
+      const delta = seedInstance('https://delta.test')
+      rawDb.prepare('INSERT INTO timeline_scan_config (instance_id, enabled) VALUES (?, 1)').run(delta.id)
+      const { instances } = db.listInstances()
+      expect(instances.find(i => i.instance_url === 'https://delta.test')!.timeline_scan_enabled).toBe(true)
+      expect(instances.find(i => i.instance_url === 'https://alpha.test')!.timeline_scan_enabled).toBe(false)
+    })
+
+    it('sorts instances with timeline scan switched on first', () => {
+      const beta = db.listInstances({ search: 'beta' }).instances[0]
+      rawDb.prepare('INSERT INTO timeline_scan_config (instance_id, enabled) VALUES (?, 1)').run(beta.instance_id)
+      expect(db.listInstances({ sort: 'timeline_scan' }).instances[0].instance_url).toBe('https://beta.test')
+    })
+
+    it('counts signed-out users apart from those holding a token, with the sign-in outcome', () => {
+      const delta = seedInstance('https://delta.test')
+      const insertToken = (accessToken: string) => rawDb.prepare(
+        "INSERT INTO tokens (id, instance_id, access_token, token_type) VALUES (?, ?, ?, 'Bearer')",
+      ).run(db.newId(), delta.id, accessToken)
+      insertToken('live')
+      insertToken(db.ERASED_CREDENTIAL)
+      insertToken(db.ERASED_CREDENTIAL)
+      db.recordSignInFailure(delta.id, 'invite_required')
+      const row = db.listInstances({ search: 'delta' }).instances[0]
+      expect(row).toMatchObject({ user_count: 1, signed_out_count: 2, activated_at: null, last_sign_in_failure: 'invite_required', turned_away_reason: 'invite_required' })
+    })
+
     it('respects limit and offset', () => {
       const page1 = db.listInstances({ limit: 2, offset: 0 })
       const page2 = db.listInstances({ limit: 2, offset: 2 })

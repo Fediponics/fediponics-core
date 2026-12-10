@@ -9,10 +9,16 @@ interface DashboardHeaderProps {
   // True whenever sign-out will actually delete the stored token. Drives
   // the button color and tooltip copy.
   tokenWillBeDeletedOnLogout: boolean
+  // The features keeping the token, when it's kept.
+  tokenKeptFor?: string[]
+}
+
+function listOf(names: string[]): string {
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
 export default function DashboardHeader({
-  onNavigateHome, onLogout, isCurrentAuthedHost, onToggleNav, ephemeralTokenMode, tokenWillBeDeletedOnLogout,
+  onNavigateHome, onLogout, isCurrentAuthedHost, onToggleNav, ephemeralTokenMode, tokenWillBeDeletedOnLogout, tokenKeptFor = [],
 }: DashboardHeaderProps) {
   return (
     <header className="bg-white border-b border-gray-200 px-3 sm:px-6 py-3 flex items-center justify-between shrink-0">
@@ -48,10 +54,12 @@ export default function DashboardHeader({
         <div className="absolute top-full right-0 mt-1 hidden group-hover:block z-50 pointer-events-none">
           <div className="w-56 bg-gray-800 text-white text-xs rounded-lg px-2.5 py-2 leading-snug">
             {ephemeralTokenMode
-              ? 'Bot Scanner token storage is set to Ephemeral: signing out deletes the stored Mastodon auth token from this app.'
+              ? 'Bot Scanner token storage is set to Ephemeral: signing out deletes the stored Mastodon auth token from this app, which signs out your other devices too.'
               : tokenWillBeDeletedOnLogout
                 ? "Bot Scanner token storage is set to Store OAuth token, but nothing is currently using this token: signing out will delete it."
-                : "Bot Scanner token storage is set to Store OAuth token: signing out keeps the stored Mastodon auth token, since it's pinned for the bot scanner or onboarding."}
+                : tokenKeptFor.length > 0
+                  ? `Bot Scanner token storage is set to Store OAuth token: signing out keeps the stored Mastodon auth token, because ${listOf(tokenKeptFor)} ${tokenKeptFor.length > 1 ? 'use' : 'uses'} it.`
+                  : "Bot Scanner token storage is set to Store OAuth token: signing out keeps the stored Mastodon auth token, since it's pinned for the bot scanner or onboarding."}
           </div>
         </div>
       </div>

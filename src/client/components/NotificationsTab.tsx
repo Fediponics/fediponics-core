@@ -76,11 +76,6 @@ function EventCheckboxes({
   )
 }
 
-interface ChannelWithSecret extends Channel {
-  webhook_url: string
-  config: { room: string; token: string } | null
-}
-
 const KIND_LABEL: Record<ChannelKind, string> = {
   slack: 'Slack',
   discord: 'Discord',
@@ -135,11 +130,9 @@ export default function NotificationsTab({ instanceHost, locked = false }: { ins
   const [editKind, setEditKind] = useState<ChannelKind>('slack')
   const [editLabel, setEditLabel] = useState('')
   const [editUrl, setEditUrl] = useState('')
-  const [editOriginalUrl, setEditOriginalUrl] = useState('')
   const [editRoom, setEditRoom] = useState('')
   const [editOriginalRoom, setEditOriginalRoom] = useState('')
   const [editToken, setEditToken] = useState('')
-  const [editOriginalToken, setEditOriginalToken] = useState('')
   const [editEvents, setEditEvents] = useState<EventKind[]>(['scanner_action'])
   const [editError, setEditError] = useState<string | null>(null)
   const [editBusy, setEditBusy] = useState(false)
@@ -180,30 +173,17 @@ export default function NotificationsTab({ instanceHost, locked = false }: { ins
     return () => { for (const t of timers.values()) clearTimeout(t) }
   }, [])
 
-  const startEdit = async (channel: Channel) => {
+  // The saved URL and token are write-only: blank fields keep them.
+  const startEdit = (channel: Channel) => {
     setEditingId(channel.id)
     setEditKind(channel.kind)
     setEditLabel(channel.label)
     setEditUrl('')
-    setEditOriginalUrl('')
-    setEditRoom('')
-    setEditOriginalRoom('')
+    setEditRoom(channel.matrix_room ?? '')
+    setEditOriginalRoom(channel.matrix_room ?? '')
     setEditToken('')
-    setEditOriginalToken('')
     setEditEvents(channel.events)
     setEditError(null)
-    const res = await apiFetch(`/api/notifications/channels/${channel.id}`)
-    if (res.ok) {
-      const data = await res.json() as { channel: ChannelWithSecret }
-      setEditUrl(data.channel.webhook_url)
-      setEditOriginalUrl(data.channel.webhook_url)
-      if (data.channel.config) {
-        setEditRoom(data.channel.config.room)
-        setEditOriginalRoom(data.channel.config.room)
-        setEditToken(data.channel.config.token)
-        setEditOriginalToken(data.channel.config.token)
-      }
-    }
   }
 
   const cancelEdit = () => {
@@ -219,12 +199,13 @@ export default function NotificationsTab({ instanceHost, locked = false }: { ins
     if (!channel) { cancelEdit(); return }
     const patch: Record<string, unknown> = { label: editLabel.trim() }
     const trimmedUrl = editUrl.trim()
-    if (trimmedUrl.length > 0 && trimmedUrl !== editOriginalUrl) patch.webhook_url = trimmedUrl
+    if (trimmedUrl.length > 0) patch.webhook_url = trimmedUrl
     if (isMatrix(editKind)) {
       const trimmedRoom = editRoom.trim()
       if (trimmedRoom.length > 0 && trimmedRoom !== editOriginalRoom) patch.room = trimmedRoom
       const trimmedToken = editToken.trim()
-      if (trimmedToken.length > 0 && trimmedToken !== editOriginalToken) patch.token = trimmedToken
+      if (trimmedToken.length > 0) patch.token = trimmedToken
+      if (patch.webhook_url && !patch.token) { setEditError('Enter the access token again to change the homeserver'); return }
     }
     if (JSON.stringify([...editEvents].sort()) !== JSON.stringify([...channel.events].sort())) {
       patch.events = editEvents
@@ -392,6 +373,7 @@ export default function NotificationsTab({ instanceHost, locked = false }: { ins
                               type="password"
                               value={editToken}
                               onChange={(e) => setEditToken(e.target.value)}
+                              placeholder="Saved. Leave blank to keep it"
                               className="w-full text-sm border border-gray-200 rounded px-2.5 py-1.5 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-400"
                             />
                           </div>

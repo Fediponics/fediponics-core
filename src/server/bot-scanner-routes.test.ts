@@ -1,30 +1,31 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { normalizeInstanceUrl, verifyToken, __testing } from './bot-scanner-routes.js'
+import { verifyToken, __testing } from './bot-scanner-routes.js'
+import { normalizeHttpsInstanceUrl } from './instance-lock.js'
 import type { instanceFetch } from './ssrf.js'
 
 beforeEach(() => __testing.reset())
 
-describe('normalizeInstanceUrl', () => {
+describe('normalizeHttpsInstanceUrl', () => {
   it('returns null for missing input', () => {
-    expect(normalizeInstanceUrl(undefined)).toBeNull()
-    expect(normalizeInstanceUrl(null)).toBeNull()
-    expect(normalizeInstanceUrl('')).toBeNull()
+    expect(normalizeHttpsInstanceUrl(undefined)).toBeNull()
+    expect(normalizeHttpsInstanceUrl(null)).toBeNull()
+    expect(normalizeHttpsInstanceUrl('')).toBeNull()
   })
 
   it('returns null for non-https URLs', () => {
-    expect(normalizeInstanceUrl('http://example.social')).toBeNull()
-    expect(normalizeInstanceUrl('ftp://example.social')).toBeNull()
+    expect(normalizeHttpsInstanceUrl('http://example.social')).toBeNull()
+    expect(normalizeHttpsInstanceUrl('ftp://example.social')).toBeNull()
   })
 
   it('returns null for malformed URLs', () => {
-    expect(normalizeInstanceUrl('not a url')).toBeNull()
-    expect(normalizeInstanceUrl('example.social')).toBeNull()
+    expect(normalizeHttpsInstanceUrl('not a url')).toBeNull()
+    expect(normalizeHttpsInstanceUrl('example.social')).toBeNull()
   })
 
   it('normalises a valid https URL to lowercase host without trailing slash', () => {
-    expect(normalizeInstanceUrl('https://Example.Social')).toBe('https://example.social')
-    expect(normalizeInstanceUrl('https://example.social/')).toBe('https://example.social')
-    expect(normalizeInstanceUrl('https://example.social/some/path')).toBe('https://example.social')
+    expect(normalizeHttpsInstanceUrl('https://Example.Social')).toBe('https://example.social')
+    expect(normalizeHttpsInstanceUrl('https://example.social/')).toBe('https://example.social')
+    expect(normalizeHttpsInstanceUrl('https://example.social/some/path')).toBe('https://example.social')
   })
 })
 

@@ -17,7 +17,10 @@ function jsonResponse(body: unknown, ok = true) {
 }
 
 function period(overrides: Record<string, unknown> = {}) {
-  return { runs: 0, checked: 0, actioned: 0, silenced: 0, frozen: 0, suspended: 0, ipqs_api_calls: 0, ipqs_cache_hits: 0, ...overrides }
+  return {
+    runs: 0, checked: 0, actioned: 0, silenced: 0, frozen: 0, suspended: 0, rejected: 0, approved: 0,
+    ipqs_api_calls: 0, ipqs_cache_hits: 0, ...overrides,
+  }
 }
 
 function stats(overrides: Record<string, unknown> = {}) {
@@ -101,6 +104,17 @@ describe('AppStatsTab — actions chart', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'monthly' }))
     expect(screen.getByRole('button', { name: 'monthly' })).toHaveClass('bg-gray-100')
+  })
+
+  it('starts with approvals hidden, so they never stack on the moderation actions, and can show them', async () => {
+    vi.stubGlobal('fetch', defaultFetch())
+    render(<AppStatsTab />)
+    await screen.findByText('Actions')
+    const approved = screen.getByRole('button', { name: 'Approved' })
+    expect(approved).toHaveClass('text-gray-400')
+    expect(screen.getByRole('button', { name: 'Rejected' })).toHaveClass('text-gray-700')
+    await userEvent.click(approved)
+    expect(screen.getByRole('button', { name: 'Approved' })).toHaveClass('text-gray-700')
   })
 
   it('shows a no-data message for a past month with no recorded data', async () => {

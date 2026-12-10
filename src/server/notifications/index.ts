@@ -166,7 +166,7 @@ function enqueueDispatch(channel: NotificationChannelWithSecret, msg: RenderedMe
   channelQueues.set(channel.id, next)
   // Drop the entry once this dispatch settles AND it's still the tail —
   // otherwise we'd evict a freshly-enqueued follow-up.
-  next.finally(() => {
+  void next.finally(() => {
     if (channelQueues.get(channel.id) === next) channelQueues.delete(channel.id)
   })
 }

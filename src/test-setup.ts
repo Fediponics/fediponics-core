@@ -13,3 +13,6 @@ afterEach(cleanup)
 // before building their app, so this default never affects their assertions
 // — it only fills the gap for tests that never touch the var at all.
 if (!process.env.INSTANCE_DOMAIN) process.env.INSTANCE_DOMAIN = 'test.social'
+
+// HMAC secrets are stored encrypted, so any test touching a hashed cache needs a key.
+if (!process.env.FEDIPONICS_ENCRYPTION_KEY) process.env.FEDIPONICS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64')

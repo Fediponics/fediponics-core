@@ -24,6 +24,17 @@ export interface ScannerScoreBatchContext {
   accounts: AdminAccount[]
 }
 
+// `unscored`: accounts whose lookup failed or was skipped, so a missing
+// contribution isn't read as "nothing known".
+export type ScoreBatchResult = Map<string, AccountScoreContribution> & { unscored?: Set<string> }
+
+// A lookup that errored: every account in the batch counts as unscored.
+export function failedScoreBatch(
+  accounts: { id: string }[], partial = new Map<string, AccountScoreContribution>(),
+): ScoreBatchResult {
+  return Object.assign(partial, { unscored: new Set(accounts.map((a) => a.id)) })
+}
+
 export interface ScannerActionedContext {
   instanceId: string
   instanceUrl: string
@@ -43,8 +54,8 @@ export interface ScannerScoringHook {
   // Called once per scan batch, before actions are decided. Read-only,
   // keyed by AdminAccount.id; absent accounts contribute nothing.
   // Implementations should swallow their own errors — a failing hook must
-  // never break a scan.
-  scoreBatch(ctx: ScannerScoreBatchContext): Promise<Map<string, AccountScoreContribution>>
+  // never break a scan — and return failedScoreBatch(ctx.accounts) so approvals hold off.
+  scoreBatch(ctx: ScannerScoreBatchContext): Promise<ScoreBatchResult>
 
   // Called once after a non-dry scan has applied its actions, with the accounts
   // that were actioned. Lets a hook persist outcomes (e.g. add their fingerprints

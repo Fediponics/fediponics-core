@@ -129,7 +129,7 @@ describe('the scheduled scanner', () => {
   }
   const allow = (scheduledScanningEnabled: boolean) => hooks.setEntitlementsHook(() => ({
     scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true,
-    onboardingEnabled: true, externalScanApiEnabled: true, scheduledScanningEnabled, notificationsEnabled: true,
+    onboardingEnabled: true, externalScanApiEnabled: true, scheduledScanningEnabled, notificationsEnabled: true, timelineScanEnabled: true,
   }))
 
   it('is paused while the plan does not allow it, and runs when it does', async () => {

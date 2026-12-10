@@ -17,4 +17,6 @@ export interface WebhookDelivery {
   signature_present: boolean
   signature_valid: boolean
   outcome: WebhookDeliveryOutcome
+  // Sent to the pre-UUID numeric webhook URL; Mastodon needs the new URL.
+  via_legacy_id: boolean
 }

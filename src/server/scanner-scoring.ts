@@ -6,7 +6,7 @@ import { mastodonFetch } from './scanner-mastodon.js'
 import type { AdminAccount, MastodonStatus, ScoreResult, DomainDnsResult, ScoringOptions } from './scanner-types.js'
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
-import { scoreUsernameSignals } from './scanner-scoring-username.js'
+import { scoreUsernameSignals, scoreSimilarUsernames } from './scanner-scoring-username.js'
 import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
 import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry } from './scanner-scoring-ip.js'
@@ -28,7 +28,8 @@ export async function scoreAccount(
   seenIps: Map<string, number>,
   seenDisplayNames: Map<string, number>,
   options?: ScoringOptions,
-  inviteBatch?: InviteRequestBatch
+  inviteBatch?: InviteRequestBatch,
+  batchUsernames: readonly string[] = [],
 ): Promise<ScoreResult> {
   const usernameSignalConfig = options?.usernameSignals ?? DEFAULT_USERNAME_SIGNALS
   const emailSignalConfig = options?.emailSignals ?? DEFAULT_EMAIL_SIGNALS
@@ -242,6 +243,9 @@ export async function scoreAccount(
 
   const usResult = scoreUsernameSignals(account.username.toLowerCase(), account.username, usernameSignalConfig)
   score += usResult.score; reasons.push(...usResult.reasons); signals.push(...usResult.signals)
+  // A missing check (caller-built options) reads as off; invalid options fall back to defaults.
+  const simResult = scoreSimilarUsernames(account.username, batchUsernames, usernameSignalConfig.similarUsername)
+  score += simResult.score; reasons.push(...simResult.reasons); signals.push(...simResult.signals)
 
   if (emailNorm) {
     const emResult = scoreEmailSignals({
@@ -277,7 +281,7 @@ export async function scoreAccount(
 
   const rawScore = Math.max(0, score)
   return {
-    score: Math.min(100, rawScore), raw_score: rawScore, reasons, signals,
+    score: Math.min(100, rawScore), raw_score: rawScore, net_score: score, reasons, signals,
     ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits,
     service_errors: serviceErrors.size > 0 ? [...serviceErrors] : undefined,
     ip_country_code: ipqsIp?.country_code ?? null,

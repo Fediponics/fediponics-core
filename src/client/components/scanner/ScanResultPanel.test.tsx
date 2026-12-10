@@ -108,7 +108,21 @@ describe('ScanResultPanel — header', () => {
         ],
       }),
     })
-    expect(screen.getByText(/1 would be suspended, 2 would be silenced\/limited/)).toBeInTheDocument()
+    expect(screen.getByText(/1 would be suspended, 0 would be frozen, 2 would be silenced\/limited/)).toBeInTheDocument()
+  })
+
+  it('counts frozen accounts in the summary, so the breakdown adds up', () => {
+    vi.stubGlobal('fetch', vi.fn())
+    renderPanel({
+      lastResult: result({
+        preview: [
+          entry({ account_id: 'a1', predicted_action: 'frozen' }),
+          entry({ account_id: 'a2', predicted_action: 'frozen' }),
+          entry({ account_id: 'a3', predicted_action: 'silenced' }),
+        ],
+      }),
+    })
+    expect(screen.getByText(/0 would be suspended, 2 would be frozen, 1 would be silenced\/limited/)).toBeInTheDocument()
   })
 })
 

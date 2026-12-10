@@ -65,7 +65,7 @@ export default function OverviewTab({ instanceUrl }: { instanceUrl: string }) {
     return () => { cancelled = true }
   }, [instanceUrl])
 
-  const recentSignups = (scanResults ?? []).filter(r => r.predicted_action === 'none')
+  const recentSignups = (scanResults ?? []).filter(r => r.predicted_action === 'none' || r.predicted_action === 'approved')
   const monitoredCount = (scanResults ?? []).length
 
   if (loading) {

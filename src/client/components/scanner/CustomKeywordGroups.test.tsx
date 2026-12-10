@@ -135,6 +135,65 @@ describe('CustomGroupRow', () => {
     await userEvent.type(score, '5')
     expect(score).toHaveValue(5)
   })
+
+  it('switches to subtracting, keeping the magnitude, and back', async () => {
+    function ControlledRow() {
+      const [g, setG] = useState(group({ score: 15 }))
+      return <><CustomGroupRow group={g} onChange={setG} onRemove={vi.fn()} /><output>{g.score}</output></>
+    }
+    render(<ControlledRow />)
+    await userEvent.click(screen.getByRole('button', { name: 'Subtract points' }))
+    expect(screen.getByRole('status')).toHaveTextContent('-15')
+    expect(screen.getByText('Points off per match')).toBeInTheDocument()
+    expect(screen.getByRole('spinbutton', { name: 'Points off per match' })).toHaveValue(15)
+    await userEvent.click(screen.getByRole('button', { name: 'Add points' }))
+    expect(screen.getByRole('status')).toHaveTextContent('15')
+    expect(screen.getByRole('spinbutton', { name: 'Points per match' })).toHaveValue(15)
+  })
+
+  it('stores a typed subtract amount as a negative score, up to 1000', async () => {
+    function ControlledRow() {
+      const [g, setG] = useState(group({ score: -15 }))
+      return <><CustomGroupRow group={g} onChange={setG} onRemove={vi.fn()} /><output>{g.score}</output></>
+    }
+    render(<ControlledRow />)
+    const input = screen.getByRole('spinbutton', { name: 'Points off per match' })
+    expect(input).toHaveAttribute('max', '1000')
+    await userEvent.clear(input)
+    await userEvent.type(input, '1000')
+    expect(screen.getByRole('status')).toHaveTextContent('-1000')
+  })
+
+  it('clamps typed scores to the range the server accepts', async () => {
+    function ControlledRow({ start }: { start: number }) {
+      const [g, setG] = useState(group({ score: start }))
+      return <><CustomGroupRow group={g} onChange={setG} onRemove={vi.fn()} /><output>{g.score}</output></>
+    }
+    const { unmount } = render(<ControlledRow start={-15} />)
+    let input = screen.getByRole('spinbutton')
+    await userEvent.clear(input)
+    await userEvent.type(input, '99999')
+    expect(screen.getByRole('status')).toHaveTextContent('-1000')
+    expect(input).toHaveValue(1000) // capped while still typing, not only on blur
+    unmount()
+
+    render(<ControlledRow start={15} />)
+    input = screen.getByRole('spinbutton')
+    await userEvent.clear(input)
+    await userEvent.type(input, '500')
+    expect(screen.getByRole('status')).toHaveTextContent('100')
+    expect(input).toHaveValue(100)
+    await userEvent.clear(input)
+    await userEvent.type(input, '0')
+    expect(screen.getByRole('status')).toHaveTextContent('1')
+  })
+
+  it('caps the magnitude at 100 when switching a large subtract back to adding', async () => {
+    const onChange = vi.fn()
+    render(<CustomGroupRow group={group({ score: -1000 })} onChange={onChange} onRemove={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Add points' }))
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ score: 100 }))
+  })
 })
 
 describe('CustomGroupRow regex mode', () => {

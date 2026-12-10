@@ -15,9 +15,15 @@ import warningPresetRouter from './warning-preset-routes.js'
 import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
+import { timelineScanRouter } from './timeline-scan-routes.js'
+import { timelineScanInUse, timelineScanRunnable } from './timeline-scan/runnable.js'
+import { TimelineScanSupervisor } from './timeline-scan/supervisor.js'
 import {
   getSessionById,
+  deadSessionReason,
+  hashSessionId,
   getOrCreateScannerConfig,
+  approvedByScanner,
   getInstanceByWebhookParam,
   getInstanceIdByHostname,
   getInstanceSetting,
@@ -26,6 +32,7 @@ import {
   getAllEnabledScannerInstanceIds,
   getAllInstanceUrls,
   migrateEncryptAtRest,
+  reencryptWithCurrentKey,
   verifyEncryptionKeyAgainstExistingData,
   recordWebhookDelivery,
   hasScannerActionForAccount,
@@ -217,23 +224,49 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
 
     // Past the guard, instance is known; use its UUID downstream.
     const instanceId = instance.id
+    const viaLegacyId = instanceId !== req.params.instanceId
     let payload: { event?: string; object?: { id?: string; username?: string; created_at?: string } }
     try {
       payload = JSON.parse((req.body as Buffer).toString()) as typeof payload
     } catch {
       res.status(400).end()
       await recordWebhookDelivery(instanceId, {
-        event: null, username: null, signaturePresent: true, signatureValid: true, outcome: 'invalid_json',
+        event: null, username: null, signaturePresent: true, signatureValid: true, outcome: 'invalid_json', viaLegacyId,
       })
       return
+    }
+    // A just-approved account is rescanned at once: with approve/reject on, the
+    // ladder only applies after approval, and the account may score higher by
+    // now. Otherwise (and on open sign-ups, which fire this for every sign-up)
+    // account.created already scanned it. Our own approve was just scored.
+    const approvedUsername = payload.event === 'account.approved' ? payload.object?.username : undefined
+    let rescanApproved = false
+    if (approvedUsername) {
+      const config = getOrCreateScannerConfig(instanceId)
+      const accountId = payload.object?.id
+      if (isScannerGloballyDisabled()) {
+        console.log(`[webhook:${instanceId}] account.approved — scan skipped (globally disabled)`)
+      } else {
+        rescanApproved = config.enabled && (config.reject_enabled || config.approve_enabled)
+          && getScannerEntitlements(instanceId).webhookScanningEnabled
+          && !(accountId && await approvedByScanner(instanceId, accountId))
+      }
     }
     await recordWebhookDelivery(instanceId, {
       event: payload.event ?? null,
       username: payload.object?.username ?? null,
       signaturePresent: true,
       signatureValid: true,
-      outcome: payload.event === 'account.created' ? 'processed' : 'ignored_event',
+      outcome: payload.event === 'account.created' || rescanApproved ? 'processed' : 'ignored_event',
+      viaLegacyId,
     })
+    if (rescanApproved && approvedUsername) {
+      console.log(`[webhook:${instanceId}] account.approved — scanning @${approvedUsername}`)
+      runScanByHandles(instanceId, [approvedUsername], false, { trigger: 'webhook' }).catch(err => {
+        console.error(`[webhook:${instanceId}] runScanByHandles failed:`, err)
+        hooks.onWebhookError?.(err, instanceId)
+      })
+    }
     if (payload.event === 'account.created') {
       // Resolved on first use, so deliveries that act on nothing skip the lookup.
       let resolved: ReturnType<typeof getScannerEntitlements> | undefined
@@ -249,6 +282,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
         // a both-subscribed channel gets the more informative
         // scanner_action instead. Reduces the common case, doesn't
         // guarantee it: a slow scan can still produce both messages.
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises -- the body catches its own errors
         setTimeout(async () => {
           try {
             const event = {
@@ -259,9 +293,9 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
               username,
             }
             if (await hasScannerActionForAccount(instanceId, accountId)) {
-              notify(event, channel => !channel.events.includes('scanner_action'))
+              void notify(event, channel => !channel.events.includes('scanner_action'))
             } else {
-              notify(event)
+              void notify(event)
             }
           } catch (err) {
             console.error(`[webhook:${instanceId}] account_registered notify check failed:`, err)
@@ -383,11 +417,31 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     }
     next()
   })
+  // Logged when a dead cookie's reason changes; only 'gone' is final, so only it skips the lookup.
+  const deadSessionReasons = new Map<string, Awaited<ReturnType<typeof deadSessionReason>>>()
+  const deadSessionReasonOnce = async (sessionId: string) => {
+    const key = hashSessionId(sessionId)
+    const cached = deadSessionReasons.get(key)
+    if (cached === 'gone') return cached
+    const reason = await deadSessionReason(sessionId)
+    if (reason !== cached) {
+      console.log(`[auth] signed out: this browser's session is ${reason}`)
+      if (deadSessionReasons.size >= 10_000) deadSessionReasons.clear()
+      deadSessionReasons.set(key, reason)
+    }
+    return reason
+  }
   app.get('/auth/status', async (req: Request, res: Response) => {
     const sessionId = getSessionIdFromRequest(req)
     if (!sessionId) { res.json({ authenticated: false }); return }
     const session = await getSessionById(sessionId)
-    if (!session) { res.json({ authenticated: false }); return }
+    if (!session) {
+      // Cookie not cleared: that could race a new sign-in in another tab.
+      const reason = await deadSessionReasonOnce(sessionId)
+      // Only a deleted session was signed out; an expired one just ended.
+      res.json(reason === 'gone' ? { authenticated: false, signed_out: true } : { authenticated: false })
+      return
+    }
     res.json({
       authenticated: true,
       instance_url: session.instance.instance_url,
@@ -395,6 +449,10 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
       scope: session.token.scope,
       app_role: getAppRole(session),
       instance_color: session.token.color,
+      // The Timeline Scan tab's green dot.
+      timeline_scan_active: timelineScanRunnable(session.instance.id),
+      // Its review-count badge, so instances that never use it don't poll.
+      timeline_scan_in_use: timelineScanInUse(session.instance.id),
       ...hooks.authStatusExtra?.(session),
     })
   })
@@ -433,6 +491,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use('/api/warning-presets', warningPresetRouter)
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
+  app.use('/api', timelineScanRouter)
   app.use('/api', mastodonProxyRouter)
   app.use('/api', appUsersRouter)
   app.use('/api', createAppAdminRouter(hooks.extraSignupModes))
@@ -457,7 +516,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
     console.error(err)
     const sentryId = (res as Response & { sentry?: string }).sentry
-    const isApiPath = /^\/(api|webhooks|bot-scanner|public|health|ready)/.test(req.path)
+    const isApiPath = /^\/(api|webhooks|bot-scanner|signals|public|health|ready)/.test(req.path)
     if (isApiPath) {
       res.status(500).json({ error: 'Internal server error', sentryId })
       return
@@ -520,6 +579,7 @@ export async function initializeEncryptionAtBoot(resolveEncryptionKey?: () => Pr
     // already copied it into its own module-private variable, and nothing
     // else in the app reads this env var again.
     delete process.env.FEDIPONICS_ENCRYPTION_KEY
+    delete process.env.FEDIPONICS_ENCRYPTION_KEY_PREVIOUS
   } catch (err) {
     console.error(err)
     process.exit(1)
@@ -552,6 +612,7 @@ export async function startServer(app: express.Express, options: StartServerOpti
 
   await initializeEncryptionAtBoot(options.resolveEncryptionKey)
   migrateEncryptAtRest()
+  reencryptWithCurrentKey()
   reconcileSingleInstance(options.multiTenant ?? false)
   loadDisposableDomains().catch(() => {})
   loadDisposableAltDomains().catch(() => {})
@@ -565,8 +626,13 @@ export async function startServer(app: express.Express, options: StartServerOpti
     startOnboardingTick()
     startStaffReverifyTick(options.onStaffRoleLost)
     startRetentionSweep(options.retentionTasks)
-    // Tells PM2 (wait_ready: true) the process is actually listening, so it
-    // doesn't tear down the previous instance until this one is up.
+    // Timeline scan runs in this process. TIMELINE_SCAN_WORKER=1 is for a
+    // deployment that runs it in a separate process of its own; leave it
+    // unset here, or timeline scan won't run at all.
+    if (process.env.TIMELINE_SCAN_WORKER !== '1') new TimelineScanSupervisor().start()
+    // Tells PM2 (wait_ready: true) the process is actually listening, so a
+    // restart only counts as done once it is. With one forked process the
+    // old one is already stopped by then; Caddy holds requests meanwhile.
     process.send?.('ready')
   })
 

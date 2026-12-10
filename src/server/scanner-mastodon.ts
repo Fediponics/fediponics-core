@@ -4,7 +4,7 @@ import { assertAllowedMastodonMutation } from './mastodon-guards.js'
 import { instanceFetch } from './ssrf.js'
 import type { AdminAccount } from './scanner-types.js'
 import { safeHref } from '../shared/safe-href.js'
-import { parseLinkNext } from './mastodon-instance.js'
+import { parseLinkNext, isOnInstance } from './mastodon-instance.js'
 
 interface RateLimitInfo { limit: number; remaining: number; reset: string }
 const SCANNER_RATE_LIMITS_MAX = 1000
@@ -101,6 +101,12 @@ export function isRecordNotFoundError(err: unknown): boolean {
   return err instanceof MastodonHttpError && err.status === 404 && err.body.includes('Record not found')
 }
 
+// A 403 "This action is not allowed" is Mastodon's policy refusal — on an
+// account action, the target's role outranks the token owner's.
+export function isNotPermittedError(err: unknown): boolean {
+  return err instanceof MastodonHttpError && err.status === 403 && err.body.includes('This action is not allowed')
+}
+
 // A 5xx on a mutation is ambiguous: Mastodon may have committed the change
 // and then failed on a later step (e.g. enqueueing the notification).
 export function isServerError(err: unknown): boolean {
@@ -142,7 +148,7 @@ export async function mastodonFetch(
 ): Promise<{ data: unknown; next: string | null }> {
   const url = path.startsWith('http') ? path : `${instanceUrl}${path}`
   // Reject any URL (including Link-header "next" values) that doesn't belong to this instance
-  if (!url.startsWith(`${instanceUrl}/`)) throw new Error(`Refusing off-instance URL: ${url}`)
+  if (!isOnInstance(url, instanceUrl)) throw new Error(`Refusing off-instance URL: ${url}`)
   let res: Awaited<ReturnType<typeof instanceFetch>>
   try {
     res = await instanceFetch(url, {
@@ -197,6 +203,8 @@ export async function mastodonRequest(
     if (err instanceof Error && err.name === 'TimeoutError') {
       throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: ${method} ${path}`), { name: 'TimeoutError' })
     }
+    const code = unreachableCode(err)
+    if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): ${method} ${path}`), { name: 'TimeoutError' })
     throw err
   }
 
@@ -297,6 +305,8 @@ export async function uploadMedia(
     if (err instanceof Error && err.name === 'TimeoutError') {
       throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: POST /api/v2/media`), { name: 'TimeoutError' })
     }
+    const code = unreachableCode(err)
+    if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): POST /api/v2/media`), { name: 'TimeoutError' })
     throw err
   }
   if (res.status === 429) throw new RateLimitError(res.headers.get('x-ratelimit-reset'))

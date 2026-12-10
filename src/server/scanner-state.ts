@@ -1,4 +1,4 @@
-import { getOrCreateScannerConfig, getInstanceById, getInstanceSetting, countOrphanTokensForInstance, isTokenInUseByAnyFeature, getProtectedTokenIdsForInstance } from './db/index.js'
+import { getOrCreateScannerConfig, getInstanceById, getInstanceSetting, countOrphanTokensForInstance, isTokenInUseByAnyFeature, tokenKeepersForInstance, tokensSignedInOnSeveralBrowsers, tokenSignedInOnSeveralBrowsers } from './db/index.js'
 import { getAppSetting } from './db/app-settings.js'
 import { broadcastConfig } from './scanner-sse.js'
 import { getScannerEntitlements, applyCustomListEntitlement, effectiveIntervalMinutes } from './entitlements-hooks.js'
@@ -89,17 +89,19 @@ export function broadcastState(instanceId: string): void {
   broadcastConfig(instanceId, payload, tokenFateEnricher(instanceId, payload.ephemeral_token_mode))
 }
 
-// Whether a token would be deleted by a non-ephemeral sign-out (auth.ts's
-// /auth/logout): ephemeral mode always deletes it; Store mode deletes it
-// only when nothing currently relies on it.
+// Whether /auth/logout would delete the token: always in ephemeral mode, else
+// only when no feature uses it and no other device is signed in with it.
 export function willDeleteTokenOnLogout(instanceId: string, tokenId: string): boolean {
-  return getOrCreateScannerConfig(instanceId).ephemeral_token_mode || !isTokenInUseByAnyFeature(instanceId, tokenId)
+  return getOrCreateScannerConfig(instanceId).ephemeral_token_mode
+    || (!isTokenInUseByAnyFeature(instanceId, tokenId) && !tokenSignedInOnSeveralBrowsers(tokenId))
 }
+
+const OTHER_DEVICE_LABEL = 'another device you are signed in on'
 
 // For a single known session's own response (initial SSE write, GET
 // /config, a POST /config's own JSON reply).
 export function withTokenFate(payload: ReturnType<typeof buildScannerStatePayload>, instanceId: string, tokenId: string) {
-  return { ...payload, token_will_be_deleted_on_logout: willDeleteTokenOnLogout(instanceId, tokenId) }
+  return { ...payload, ...tokenFateEnricher(instanceId, payload.ephemeral_token_mode)(tokenId) }
 }
 
 // For broadcastConfig's enrichForClient: each connected client supplies its
@@ -110,11 +112,16 @@ export function withTokenFate(payload: ReturnType<typeof buildScannerStatePayloa
 // it happens once per broadcast (not once per client) while still running
 // inside broadcastConfig's own try/catch — this function itself must stay
 // DB-free so a query failure can't escape before broadcastConfig is entered.
+// token_kept_for names the features keeping the token, for the Sign out tooltip.
 function tokenFateEnricher(instanceId: string, ephemeralTokenMode: boolean) {
-  let protectedIds: Set<string> | null = null
+  let keepers: Map<string, string[]> | null = null
+  let onSeveralBrowsers: Set<string> | null = null
   return (tokenId: string) => {
-    if (!ephemeralTokenMode && !protectedIds) protectedIds = getProtectedTokenIdsForInstance(instanceId)
-    return { token_will_be_deleted_on_logout: ephemeralTokenMode || !protectedIds!.has(tokenId) }
+    if (ephemeralTokenMode) return { token_will_be_deleted_on_logout: true, token_kept_for: [] as string[] }
+    keepers ??= tokenKeepersForInstance(instanceId)
+    onSeveralBrowsers ??= tokensSignedInOnSeveralBrowsers(instanceId)
+    const keptFor = [...keepers.get(tokenId) ?? [], ...onSeveralBrowsers.has(tokenId) ? [OTHER_DEVICE_LABEL] : []]
+    return { token_will_be_deleted_on_logout: keptFor.length === 0, token_kept_for: keptFor }
   }
 }
 

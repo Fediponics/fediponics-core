@@ -1,8 +1,8 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isTokenInUseByAnyFeature, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken } from './db/index.js'
-import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, clearOauthStateCookie, oauthStateCookieName } from './session-cookie.js'
-import { stopScanner } from './scanner.js'
+import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken, isStoredToken, recordSignInStarted, recordSignInFailure, getSessionBrowserId, endBrowserSessions, endAllOwnedSessions, logSessionsEnded, listSignedInBrowsers, endOwnedBrowser, publicBrowserId, browserTokenIds, signOutTokenIfUnneeded } from './db/index.js'
+import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, markOauthStateCookieUsed, OAUTH_STATE_USED, oauthStateCookieName } from './session-cookie.js'
+import { stopScanner, broadcastState, applyApprovalModeDefaults } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
 import { MASTODON_TIMEOUT_MS, fetchActiveMonth } from './mastodon-instance.js'
 import { tokenHasScope } from '../shared/scope.js'
@@ -16,6 +16,7 @@ import { READ_SCOPES, FULL_SCOPES } from './oauth-scopes.js'
 import { createInstanceDeleter } from './instance-deletion.js'
 import { nowUnix } from './db/time.js'
 import { detectInstanceSoftware, NON_MASTODON_SOFTWARE } from './instance-software.js'
+import { isSafeReturnTo } from './return-to.js'
 
 export interface AuthHooks {
   onLoginToken?: (state: string, token: string) => void | Promise<void>
@@ -54,6 +55,26 @@ export interface StaffRoleLost { tokenId: string; appUserId: string | null; inst
 
 export { getSessionIdFromRequest }
 
+// After a sign-out: ephemeral mode always erases the token (not revoked at
+// Mastodon); Store mode erases it only if unused, else clears the profile.
+// `keep`: tokens the asking device is still signed in with.
+function settleSignedOutTokens(tokenIds: string[], keep: string[] = []): void {
+  const instanceIds = new Set<string>()
+  for (const tokenId of tokenIds.filter(id => !keep.includes(id))) {
+    const instanceId = (db.prepare('SELECT instance_id FROM tokens WHERE id = ?').get(tokenId) as { instance_id: string } | undefined)?.instance_id
+    if (instanceId == null) continue
+    instanceIds.add(instanceId)
+    if (getOrCreateScannerConfig(instanceId).ephemeral_token_mode) {
+      signOutToken(tokenId, { reason: 'signed out in ephemeral token mode' })
+      stopScanner(instanceId)
+    } else if (!signOutTokenIfUnneeded(instanceId, tokenId, 'signed out')) {
+      clearTokenProfile(tokenId)
+    }
+  }
+  // Refreshes the Sign out tooltip on other devices.
+  for (const instanceId of instanceIds) broadcastState(instanceId)
+}
+
 function scopeList(scope: string): string[] {
   return scope.split(/\s+/).filter(Boolean)
 }
@@ -61,12 +82,12 @@ function scopeList(scope: string): string[] {
 // The stored token if it grants more than `newScope` and verifies as `username`.
 // Null when unverifiable: the new token just worked, and re-consent can restore scope.
 async function strongerStoredToken(
-  instanceUrl: string, username: string, stored: { access_token: string; scope: string | null } | undefined, newScope: string,
+  instanceUrl: string, username: string, stored: { id: string; access_token: string; scope: string | null } | undefined, newScope: string,
 ): Promise<string | null> {
   if (!stored?.scope) return null
   if (!scopeList(newScope).every(s => tokenHasScope(stored.scope, s))) return null
   if (scopeList(stored.scope).every(s => tokenHasScope(newScope, s))) return null
-  const token = readCredential(stored.access_token)
+  const token = readCredential(stored.access_token, stored.id)
   if (!token) return null
   const check = await verifyCredentials(instanceUrl, token)
   if (check.result !== 'account' || check.account.username?.toLowerCase() !== username.toLowerCase()) return null
@@ -98,21 +119,6 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   const singleInstanceUnconfigured = !multiTenant && INSTANCE_DOMAIN == null
   if (singleInstanceUnconfigured) {
     console.warn('[auth] INSTANCE_DOMAIN is not set — sign-in is disabled until it is configured.')
-  }
-  
-  // A safe return_to is a same-origin path: single leading `/`, no scheme,
-  // no authority. Backslashes are rejected too (URL parsers normalize
-  // `/\evil.com` to `//evil.com`, cross-origin), as are control
-  // chars/whitespace some browsers strip before parsing.
-  function isSafeReturnTo(path: string | null | undefined): path is string {
-    if (typeof path !== 'string') return false
-    if (path.length === 0 || path.length > 2048) return false
-    if (!path.startsWith('/')) return false
-    if (path.startsWith('//')) return false
-    if (path.startsWith('/\\')) return false
-    // eslint-disable-next-line no-control-regex
-    if (/[\x00-\x1f\x7f\\]/.test(path)) return false
-    return true
   }
   
   // Failures of browser navigations go back to the app with an error code:
@@ -273,6 +279,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     }
   
     sweepPendingOauth()
+    recordSignInStarted(instance.id)
     const state = createPendingOauthState(instance.id, READ_SCOPES, null, linkAppUserId)
 
     const authUrl =
@@ -432,6 +439,9 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   
   // GET /auth/callback?code=...&state=...
   router.get('/callback', async (req: Request, res: Response) => {
+    // Set as the flow gets that far, so an error it throws is recorded and cleaned up too.
+    let recordFailure: ((failCode: string) => void) | null = null
+    let revokeUnusedGrant: (() => void) | null = null
     try {
     const { code, state, error: oauthError } = req.query as { code?: string; state?: string; error?: string }
 
@@ -439,13 +449,24 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // setOauthStateCookie). Checked before consuming, so a forged link
     // can't burn a legitimate user's in-flight state either. A missing
     // cookie is also what a flow that finished in another browser looks like.
-    if (!state || getCookie(req, oauthStateCookieName(state)) == null) {
+    const stateCookie = state ? getCookie(req, oauthStateCookieName(state)) : null
+    // A reload of a finished flow: its outcome was already shown.
+    if (stateCookie === OAUTH_STATE_USED) {
+      const currentSessionId = getSessionIdFromRequest(req)
+      const signedIn = currentSessionId != null && await getSessionById(currentSessionId) != null
+      console.log(`[auth] callback loaded again after it finished (signed in: ${signedIn ? 'yes' : 'no'})`)
+      res.redirect(signedIn ? `${FRONTEND_URL}/` : `${FRONTEND_URL}/signin`)
+      return
+    }
+    if (!state || stateCookie == null) {
+      console.log(`[auth] callback refused: ${state ? 'no state cookie in this browser' : 'no state'}`)
       res.redirect(signInError('oauth_state_invalid'))
       return
     }
-    clearOauthStateCookie(res, state)
+    markOauthStateCookieUsed(req, res, state)
     const pending = consumePendingOauthState(state)
     if (!pending) {
+      console.log('[auth] callback refused: state expired or already used')
       res.redirect(signInError('oauth_state_invalid'))
       return
     }
@@ -453,20 +474,30 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const failTo = (failCode: string) => isSafeReturnTo(pending.return_to)
       ? returnWithError(pending.return_to, failCode)
       : signInError(failCode)
+    // Recorded on the instance so the operator can see why sign-ins stop short.
+    // Not for an elevation: that's someone signed in already, asking for more.
+    const record = (failCode: string) => {
+      if (pending.return_to == null) recordSignInFailure(pending.instance_id, failCode)
+    }
+    recordFailure = record
+    const fail = (failCode: string, location = failTo(failCode)) => {
+      record(failCode)
+      res.redirect(location)
+    }
     // Mastodon sends error=access_denied, and no code, when the user taps Deny.
     if (!code) {
-      res.redirect(failTo(oauthError === 'access_denied' ? 'oauth_cancelled' : 'oauth_failed'))
+      fail(oauthError === 'access_denied' ? 'oauth_cancelled' : 'oauth_failed')
       return
     }
     const instanceRow = db.prepare('SELECT instance_url FROM instances WHERE id = ?').get(pending.instance_id) as { instance_url: string } | undefined
     const instance = instanceRow ? getInstanceByUrl(instanceRow.instance_url) : undefined
     if (!instance) {
-      res.redirect(failTo('oauth_failed'))
+      fail('oauth_failed')
       return
     }
     // Blocked after this flow started.
     if (rejectsNewInstance(instance.instance_url)) {
-      res.redirect(failTo('instance_blocked'))
+      fail('instance_blocked')
       return
     }
 
@@ -489,23 +520,35 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!tokenRes.ok) {
       const errBody = await tokenRes.text().catch(() => '(unreadable)')
       console.error('Token exchange failed', tokenRes.status, errBody, 'redirect_uri:', REDIRECT_URI)
-      res.redirect(failTo('oauth_failed'))
+      fail('oauth_failed')
       return
     }
-  
+
     const tokenData = (await tokenRes.json()) as {
       access_token: string
       token_type: string
       scope: string
     }
-  
+    // A refusal from here on leaves a grant at Mastodon nothing will use, so
+    // it's revoked (best-effort, never awaited), unless it's one stored here.
+    const revokeUnused = () => {
+      if (!isStoredToken(instance.id, tokenData.access_token)) void revokeMastodonToken(instance, tokenData.access_token)
+    }
+    // Someone linking or elevating is signed in already, and Mastodon hands the
+    // same token to a sign-in of theirs in another tab, which may not have stored it yet.
+    if (pending.return_to == null && pending.link_app_user_id == null) revokeUnusedGrant = revokeUnused
+    const refuse = (failCode: string, location = failTo(failCode)) => {
+      revokeUnused()
+      fail(failCode, location)
+    }
+
     // Verify credentials before writing anything to the DB
     const verifyRes = await instanceFetch(`${instance.instance_url}/api/v1/accounts/verify_credentials`, {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
       signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
     })
     if (!verifyRes.ok) {
-      res.redirect(failTo('oauth_failed'))
+      refuse('oauth_failed')
       return
     }
   
@@ -528,7 +571,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
         && username.length > 0
         && currentSession.token.instance_id === instance.id
         && sessionUsername.toLowerCase() !== username.toLowerCase()) {
-      res.redirect(`${FRONTEND_URL}/signin?error=elevation_account_mismatch`)
+      // Not revoked: see revokeUnusedGrant.
+      fail('elevation_account_mismatch', `${FRONTEND_URL}/signin?error=elevation_account_mismatch`)
       return
     }
   
@@ -541,7 +585,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       // roles, so their non-staff users still get not_staff.
       const software = await detectInstanceSoftware(instance.instance_url)
       if (software != null && software !== 'mastodon' && (account.role == null || NON_MASTODON_SOFTWARE.has(software))) {
-        res.redirect(`${FRONTEND_URL}/signin?error=unsupported_platform&software=${encodeURIComponent(software)}`)
+        refuse('unsupported_platform', `${FRONTEND_URL}/signin?error=unsupported_platform&software=${encodeURIComponent(software)}`)
         return
       }
       // Someone who was staff here before and isn't now loses the instance.
@@ -559,13 +603,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
           }
         }
       }
-      res.redirect(`${FRONTEND_URL}/signin?error=${hasAdminRead ? 'not_staff' : 'insufficient_permissions'}`)
+      const failCode = hasAdminRead ? 'not_staff' : 'insufficient_permissions'
+      refuse(failCode, `${FRONTEND_URL}/signin?error=${failCode}`)
       return
     }
-  
+
     const blocked = db.prepare('SELECT 1 FROM blocked_app_users WHERE username = ? AND instance_url = ?').get(username, instance.instance_url)
     if (blocked) {
-      res.redirect(`${FRONTEND_URL}/signin?error=blocked`)
+      refuse('blocked', `${FRONTEND_URL}/signin?error=blocked`)
       return
     }
   
@@ -573,7 +618,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // scope so auto-elevate below can restore write access the stored
     // token already had (downgradeToken clears scope specifically to
     // block this).
-    const existingTokenEarly = db.prepare('SELECT app_user_id, access_token, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { app_user_id: string | null; access_token: string; scope: string | null } | undefined
+    const existingTokenEarly = db.prepare('SELECT id, app_user_id, access_token, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { id: string; app_user_id: string | null; access_token: string; scope: string | null } | undefined
 
     // Link only on an explicit POST /auth/link, and only while the app user
     // that asked for it still holds this browser's session. Any other flow
@@ -584,7 +629,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     const linking = pending.link_app_user_id != null
       && currentSession?.token.app_user_id === pending.link_app_user_id
     if (pending.link_app_user_id != null && !linking) {
-      res.redirect(`${FRONTEND_URL}/signin?error=link_session_changed`)
+      // Not revoked: see revokeUnusedGrant.
+      fail('link_session_changed', `${FRONTEND_URL}/signin?error=link_session_changed`)
       return
     }
     const earlyAppUserId = linking
@@ -599,14 +645,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!existingRole && !linking) {
       const mode = anyUsersExist() ? getHomeSignupMode() : 'open'
       if (mode === 'closed') {
-        res.redirect(`${FRONTEND_URL}/signin?error=signup_closed`)
+        refuse('signup_closed', `${FRONTEND_URL}/signin?error=signup_closed`)
         return
       }
       if (mode !== 'open' && mode !== 'closed') {
         const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`, instance.id)) ?? false
         if (!valid) {
           if (!hooks.validateSignup) console.warn(`[auth] signup blocked: unrecognized signup_mode '${mode}' with no validateSignup hook`)
-          res.redirect(`${FRONTEND_URL}/signin?error=invite_required`)
+          refuse('invite_required', `${FRONTEND_URL}/signin?error=invite_required`)
           return
         }
       }
@@ -672,17 +718,22 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       ).run(appUserId, appRole)
     }
   
-    if (firstSignIn) markInstanceActivated(instance.id)
+    if (firstSignIn && markInstanceActivated(instance.id, { linked: linking })) {
+      // Awaited (it never throws) so the settings page can't load, and save, before it lands.
+      await applyApprovalModeDefaults(instance.id, instance.instance_url, keptToken ?? tokenData.access_token)
+    }
 
-    // Create a browser session and set cookie
-    const sessionId = await createSession(tokenId)
+    // Joins this browser's group if it's the same person's.
+    const sameUser = currentSession != null && currentSessionId != null && currentSession.token.app_user_id === appUserId
+    const sessionId = await createSession(tokenId, sameUser ? await getSessionBrowserId(currentSessionId) : null)
+    broadcastState(instance.id)
 
     // Re-consent on the same token: rotate out the old session so a
     // captured pre-elevation cookie can't inherit the newly-granted
     // scope. Done AFTER creating the new session so a failure above
     // leaves the old one intact.
     if (currentSession != null && currentSession.token.id === tokenId && currentSessionId) {
-      await deleteSessionById(currentSessionId)
+      await deleteSessionById(currentSessionId, 'replaced by a new sign-in', `token ${tokenId}`)
     }
 
     setSessionCookie(req, res, sessionId)
@@ -720,70 +771,80 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     } catch (err) {
       console.error('[auth] callback error:', err)
       Sentry.captureException(err)
-      if (!res.headersSent) res.redirect(signInError('oauth_failed'))
+      if (!res.headersSent) {
+        try {
+          revokeUnusedGrant?.()
+          recordFailure?.('oauth_failed')
+        } catch (cleanupErr) {
+          Sentry.captureException(cleanupErr)
+        }
+        res.redirect(signInError('oauth_failed'))
+      }
     }
   })
   
-  // POST /auth/logout
+  // POST /auth/logout { everywhere? } — signs out this browser, or every one.
   router.post('/logout', async (req: Request, res: Response) => {
     const sessionId = getSessionIdFromRequest(req)
     if (sessionId) {
-      // Ephemeral mode: the token must not outlive the session, so it's
-      // always erased here regardless of what else might reference it
-      // (unlike the Store-mode branch below) — that's the whole point of
-      // the setting. Not revoked at Mastodon (unlike /auth/downgrade): the
-      // contract is "no stored credential here," not "no grant at Mastodon."
-      //
-      // Store OAuth token mode keeps the token until nothing needs it —
-      // isTokenInUseByAnyFeature covers explicit pins and the unpinned
-      // "latest" fallback for any enabled feature.
       const session = await getSessionById(sessionId)
       if (session) {
-        const ephemeral = getOrCreateScannerConfig(session.instance.id).ephemeral_token_mode
-        if (ephemeral) {
-          // enabled is forced off in ephemeral mode, so stopScanner is
-          // just cleanup, not an interruption.
-          signOutToken(session.token.id)
-          stopScanner(session.instance.id)
-        } else if (!isTokenInUseByAnyFeature(session.instance.id, session.token.id)) {
-          // Not in use means the scanner (if running) uses a different
-          // token, so no stopScanner here — that would kill a live scan.
-          signOutToken(session.token.id)
-        } else {
-          clearTokenProfile(session.token.id)
-        }
-        // Sweep sessions for every instance under the same app user — the
-        // cookie is being cleared, so they'd be unreachable otherwise.
-        if (session.token.app_user_id != null) {
-          db.prepare(`
-            DELETE FROM sessions WHERE token_id IN (
-              SELECT id FROM tokens WHERE app_user_id = ?
-            )
-          `).run(session.token.app_user_id)
-        } else {
-          await deleteSessionById(sessionId)
-        }
+        const subject = `token ${session.token.id}`
+        const ended = (req.body as { everywhere?: unknown } | undefined)?.everywhere === true
+          ? await endAllOwnedSessions({ app_user_id: session.token.app_user_id, token_id: session.token.id }, subject)
+          : await endBrowserSessions((await getSessionBrowserId(sessionId)) ?? '', 'signed out', subject)
+        settleSignedOutTokens(ended.tokenIds)
       }
     }
     clearSessionCookie(req, res)
     res.json({ ok: true })
   })
   
+  // GET /auth/browsers — where this person is signed in. Under /auth so no
+  // /api gate a deployment adds blocks signing out a lost device.
+  router.get('/browsers', async (req: Request, res: Response) => {
+    const session = await requireSession(req, res)
+    if (!session) return
+    const owner = { app_user_id: session.token.app_user_id, token_id: session.token.id }
+    const browsers = await listSignedInBrowsers(owner, getSessionIdFromRequest(req) ?? '')
+    const ephemeralInstances = [...new Set(browsers.flatMap(b => b.instances))].filter(url => {
+      const instance = getInstanceByUrl(url)
+      return instance != null && getOrCreateScannerConfig(instance.id).ephemeral_token_mode
+    })
+    res.json({ browsers, ephemeral_instances: ephemeralInstances })
+  })
+
+  // DELETE /auth/browsers/:id — signs out another browser (this one uses /auth/logout).
+  router.delete('/browsers/:id', async (req: Request, res: Response) => {
+    const session = await requireSession(req, res)
+    if (!session) return
+    const owner = { app_user_id: session.token.app_user_id, token_id: session.token.id }
+    const id = req.params.id as string
+    const currentBrowser = await getSessionBrowserId(getSessionIdFromRequest(req) ?? '')
+    if (currentBrowser != null && publicBrowserId(currentBrowser) === id) { res.status(400).json({ error: 'Use Sign out for this device' }); return }
+    const ended = await endOwnedBrowser(owner, id, `token ${session.token.id}`)
+    if (ended.count === 0) { res.status(404).json({ error: 'Not signed in there' }); return }
+    settleSignedOutTokens(ended.tokenIds, currentBrowser == null ? [session.token.id] : await browserTokenIds(currentBrowser))
+    res.json({ ok: true })
+  })
+
   // DELETE /auth/credentials/user — delete only this user's token, sessions, and app role
   router.delete('/credentials/user', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return
     const { id: token_id, app_user_id } = session.token
-    db.transaction(() => {
-      db.prepare('DELETE FROM sessions WHERE token_id = ?').run(token_id)
+    const ended = db.transaction(() => {
+      const { changes } = db.prepare('DELETE FROM sessions WHERE token_id = ?').run(token_id)
       db.prepare('DELETE FROM tokens WHERE id = ?').run(token_id)
       // Clean up the role only if this was the last token for this app user (signed-out rows count)
       if (app_user_id) {
         const remaining = (db.prepare('SELECT COUNT(*) as cnt FROM tokens WHERE app_user_id = ?').get(app_user_id) as { cnt: number }).cnt
         if (remaining === 0) db.prepare('DELETE FROM app_user_roles WHERE app_user_id = ?').run(app_user_id)
       }
+      return changes
     })()
-  
+    logSessionsEnded('own data deleted', ended, `token ${token_id}`)
+
     clearSessionCookie(req, res)
     res.json({ ok: true })
   })
@@ -962,7 +1023,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       else res.status(403).json({ error: DELETE_INSTANCE_FORBIDDEN })
       return
     }
-    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: readCredential(target.access_token) })
+    const allowed = await mayDeleteInstance(app_user_id, { ...target, id: target_token_id, access_token: readCredential(target.access_token, target_token_id) })
     if (allowed !== 'allowed') {
       refuseInstanceDeletion(res, allowed)
       return

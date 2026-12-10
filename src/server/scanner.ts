@@ -1,17 +1,19 @@
 import * as Sentry from '@sentry/node'
-import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, type UpsertAccountScanResultOptions } from './db/index.js'
+import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, enableRejectIfUnsaved, getStoredAccountStatuses, type UpsertAccountScanResultOptions } from './db/index.js'
 import { nowUnix } from './db/time.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { ipBucket } from './scanner-scoring-ip.js'
 import { buildInviteRequestBatch, withInviteRequest } from './scanner-scoring-account.js'
+import { registrationModeOf, type RegistrationMode, type InstanceRegistrationInfo } from '../shared/registration-mode.js'
 import { getScannerScoringHook } from './scanner-hooks.js'
 import { buildScoringOptions, getActiveIpReputationConfig, getSfsRegion } from './scanner-scoring-options.js'
 import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 import type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
-import { type AdminAccount, type Action, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
+import { approveHeldReason, approveHoldsFor, restrictedWhilePending, frozenByModerator, isNegativeAction, statusAfterAction } from './scanner-run-helpers.js'
+import { type AdminAccount, type Action, type LadderAction, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, skipForAssignedRole, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { accountsListingPath, isNarrowed, signupWindow, type DryRunFilter, type DryRunScope } from './scanner-dry-run.js'
 import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
@@ -22,18 +24,10 @@ import type { ScannerAction, ScannerActionTrigger } from '../shared/scanner-acti
 export type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 export { getScannerState, clearScannerError, buildScannerStatePayload, isScannerGloballyDisabled, willDeleteTokenOnLogout, withTokenFate, broadcastState } from './scanner-state.js'
 
-// /api/v1/instance and /api/v2/instance disagree on where the approval flag
-// lives: v1 exposes a top-level `approval_required`, v2 nests it under
-// `registrations`. Read both so the invite-request "empty reason" signal only
-// fires on instances that actually require approval.
-interface InstanceInfo {
-  languages?: string[]
-  approval_required?: boolean
-  registrations?: { approval_required?: boolean }
-}
+export { registrationModeOf } from '../shared/registration-mode.js'
 
-function isApprovalRequired(info: InstanceInfo): boolean {
-  return info.registrations?.approval_required ?? info.approval_required ?? false
+export interface InstanceInfo extends InstanceRegistrationInfo {
+  languages?: string[]
 }
 
 // ── Setup shared by every scan entry point ──────────────────────────────────
@@ -42,16 +36,46 @@ function accessTokenFor(instanceId: string, options: RunScanOptions): string | n
   return options.tokenOverride?.access_token ?? getLatestTokenForInstance(instanceId)?.access_token ?? null
 }
 
-// Language and approval-required signals from /api/v1/instance. Best-effort,
-// since they only feed two signals, but a 429 is rethrown so the run stops.
-async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; approvalRequired: boolean }> {
+// Language and registration-mode signals from /api/v1/instance. Best-effort,
+// since they only feed a few signals, but a 429 is rethrown so the run stops.
+async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; registrationMode: RegistrationMode }> {
   try {
     const { data } = await mastodonFetch(instanceUrl, accessToken, '/api/v1/instance')
     const info = data as InstanceInfo
-    return { instanceLanguage: info.languages?.[0] ?? null, approvalRequired: isApprovalRequired(info) }
+    return { instanceLanguage: info.languages?.[0] ?? null, registrationMode: registrationModeOf(info) }
   } catch (err) {
     if (err instanceof RateLimitError) throw err
-    return { instanceLanguage: null, approvalRequired: false }
+    return { instanceLanguage: null, registrationMode: 'unknown' }
+  }
+}
+
+export const PENDING_RULES_OFF_WARNING =
+  'Approve and reject for accounts awaiting approval were turned off: your instance now lets anyone sign up without approval. ' +
+  'Turn approvals back on in Mastodon to use them again.'
+
+// Open sign-ups have (almost) no approval queue and the settings page hides
+// approve/reject, so they're switched off rather than left on unseen. Closed
+// sign-ups keep them: invitees can still need approval. A dry run previews
+// without saving; 'unknown' (lookup failed) changes nothing.
+export function applyPendingRulesForMode(
+  instanceId: string, config: ScannerConfig, mode: RegistrationMode, save: boolean,
+): { config: ScannerConfig; warning: string | null } {
+  if (mode !== 'open' || !(config.reject_enabled || config.approve_enabled)) return { config, warning: null }
+  if (save) {
+    updateScannerConfig(instanceId, { reject_enabled: false, approve_enabled: false })
+    broadcastState(instanceId)
+  }
+  return { config: { ...config, reject_enabled: false, approve_enabled: false }, warning: save ? PENDING_RULES_OFF_WARNING : null }
+}
+
+// On an instance's first activation: sign-ups that need approval start with
+// reject on (unless already saved). Best-effort; never throws.
+export async function applyApprovalModeDefaults(instanceId: string, instanceUrl: string, accessToken: string): Promise<void> {
+  try {
+    const { registrationMode } = await fetchInstanceSignals(instanceUrl, accessToken)
+    if (registrationMode === 'approval' && enableRejectIfUnsaved(instanceId)) broadcastState(instanceId)
+  } catch (err) {
+    console.warn(`[scanner:${instanceId}] approval-mode default check failed:`, err)
   }
 }
 
@@ -60,18 +84,19 @@ function scoringOptionsFor(instanceId: string, instanceUrl: string, config: Scan
   return buildScoringOptions(getEntitledScoringConfig(instanceId, config), apiKey, vendor, getSfsRegion(instanceUrl))
 }
 
-// How many accounts in this batch share each IP bucket and display name.
+// How many accounts in this batch share each IP bucket and display name, plus every username.
 function batchFrequencies(accounts: AdminAccount[]) {
-  const freq = { seenIps: new Map<string, number>(), seenDisplayNames: new Map<string, number>() }
+  const freq = { seenIps: new Map<string, number>(), seenDisplayNames: new Map<string, number>(), batchUsernames: [] as string[] }
   for (const a of accounts) addFrequencies(freq, a)
   return freq
 }
 
-function addFrequencies({ seenIps, seenDisplayNames }: ReturnType<typeof batchFrequencies>, a: AdminAccount): void {
+function addFrequencies({ seenIps, seenDisplayNames, batchUsernames }: ReturnType<typeof batchFrequencies>, a: AdminAccount): void {
   const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
   for (const bucket of new Set(ips.map(ipBucket))) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
   const dn = a.account.display_name.trim().toLowerCase()
   if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
+  batchUsernames.push(a.username)
 }
 
 // Fills in which of the batch's inviters the scanner has already actioned.
@@ -178,14 +203,14 @@ function noteRateLimited(instanceId: string, err: RateLimitError): void {
 
 // The scanner won't act again on an account an admin reinstated.
 function reinstatedPreview(entry: DryRunEntry): DryRunEntry {
-  return entry.predicted_action === 'none'
+  return entry.predicted_action === 'none' || entry.predicted_action === 'approved'
     ? entry
     : { ...entry, predicted_action: 'none', reasons: [...entry.reasons, REINSTATED_REASON] }
 }
 
 // Logs an admin's reinstatement once: the record written here is what stops a repeat.
 async function recordReinstatement(
-  instanceId: string, account: AdminAccount, prevAction: Exclude<Action, 'none'>, latestLogged: ScannerAction | undefined,
+  instanceId: string, account: AdminAccount, prevAction: LadderAction, latestLogged: ScannerAction | undefined,
 ): Promise<void> {
   const reversalAction = reversalActionToRecord(prevAction, latestLogged)
   if (!reversalAction) return
@@ -243,7 +268,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     state.lastRunError = null
 
-    const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
+    let config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
     const scope: DryRunScope = dryRun ? options.scope ?? 'recent' : 'recent'
     const filter: DryRunFilter = dryRun ? options.filter ?? {} : {}
 
@@ -254,10 +279,13 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const { sinceMs, beforeMs } = signupWindow(filter, config.timezone || 'UTC')
     const listingPath = accountsListingPath(scope, { match: filter.match, beforeMs })
     const realRunListingPath = accountsListingPath('recent')
-    const [{ instanceLanguage, approvalRequired }, { data: accountsData }] = await Promise.all([
+    const [{ instanceLanguage, registrationMode }, { data: accountsData }] = await Promise.all([
       fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, listingPath),
     ])
+    const pendingRules = applyPendingRulesForMode(instanceId, config, registrationMode, !dryRun)
+    config = pendingRules.config
+    if (pendingRules.warning) warnings.push(pendingRules.warning)
 
     const accounts = accountsData as AdminAccount[]
 
@@ -279,7 +307,10 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       : scope === 'flagged' ? toScan.filter((a) => prevActionsByAccountId.has(a.id))
       : toScan
     // All sources — used to detect manually-applied states we haven't recorded yet.
-    const allLatestActionsByAccount = await getLatestActionsByAccount(instanceId, toScanIds)
+    const [allLatestActionsByAccount, storedStatuses] = await Promise.all([
+      getLatestActionsByAccount(instanceId, toScanIds),
+      getStoredAccountStatuses(instanceId, toScanIds),
+    ])
 
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
 
@@ -320,12 +351,16 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       : listingPath === realRunListingPath ? accounts
       : null
     const realRunBatch = realRunListing ? realRunListing.filter(isRealRunCandidate) : toScan
-    const realRunSignals = { ...batchFrequencies(realRunBatch), inviteBatch: buildInviteRequestBatch(realRunBatch, approvalRequired) }
+    const realRunSignals = { ...batchFrequencies(realRunBatch), inviteBatch: buildInviteRequestBatch(realRunBatch, registrationMode) }
     const realRunIds = new Set(realRunBatch.map((a) => a.id))
     // An account a real run wouldn't list is scored as if it had joined that batch.
     const signalsFor = (a: AdminAccount) => {
       if (realRunIds.has(a.id)) return realRunSignals
-      const freq = { seenIps: new Map(realRunSignals.seenIps), seenDisplayNames: new Map(realRunSignals.seenDisplayNames) }
+      const freq = {
+        seenIps: new Map(realRunSignals.seenIps),
+        seenDisplayNames: new Map(realRunSignals.seenDisplayNames),
+        batchUsernames: [...realRunSignals.batchUsernames],
+      }
       addFrequencies(freq, a)
       return { ...freq, inviteBatch: withInviteRequest(realRunSignals.inviteBatch, a) }
     }
@@ -339,29 +374,39 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Cross-instance (or other deployment-specific) signals: computed once for
     // the whole batch, merged per account below. No-op when no hook is registered
-    // (e.g. the self-hosted build).
+    // (a self-hosted install without FEDIPONICS_API_KEY).
     const crossInstanceContrib = (await getScannerScoringHook()?.scoreBatch({
       instanceId, instanceUrl: instance_url, accounts: toScore,
     })) ?? null
 
     const pendingUpserts: UpsertAccountScanResultOptions[] = []
     const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
-      const { seenIps, seenDisplayNames, inviteBatch } = signalsFor(account)
+      const { seenIps, seenDisplayNames, batchUsernames, inviteBatch } = signalsFor(account)
       const {
-        raw_score: baseRawScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
+        net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
         service_errors, ip_country_code, dns, ip_reputation, email_reputation,
-      } = await scoreAccount(account, instanceLanguage, instance_url, access_token, config.timezone, seenIps, seenDisplayNames, scoringOptions, inviteBatch)
+      } = await scoreAccount(
+        account, instanceLanguage, instance_url, access_token, config.timezone,
+        seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames,
+      )
 
       const contrib = crossInstanceContrib?.get(account.id)
-      const { score, raw_score } = combineScore(baseRawScore, contrib)
+      const { score, raw_score } = combineScore(baseNetScore, contrib)
       if (contrib) { reasons.push(...contrib.reasons); signals.push(...contrib.signals) }
 
-      let action: Action = decideAction(score, config, account)
+      const latestLogged = allLatestActionsByAccount.get(account.id)?.action
+      const previousStatus = storedStatuses.get(account.id)
+      const history = { latestLogged, previousStatus }
+      const holds = approveHoldsFor(account.id, service_errors, crossInstanceContrib, restrictedWhilePending(account, history))
+      const held = approveHeldReason(score, config, account, holds)
+      if (held) reasons.push(held)
+      let action: Action = skipForAssignedRole(decideAction(score, config, account, holds), account, reasons)
 
       const prevAction = prevActionsByAccountId.get(account.id)
       if (prevAction) {
         if (wasReversed(prevAction, account)) {
-          if (action !== 'none') {
+          // Only punishments are held back; an approve is still welcome.
+          if (isNegativeAction(action)) {
             reasons.push(REINSTATED_REASON)
             action = 'none'
           }
@@ -399,9 +444,11 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       // Mastodon (not by this scanner). Suspended accounts are pre-filtered out
       // of toScan, so only 'silenced' and 'frozen' are reachable here.
       // Guard with !didAction so we never misattribute our own just-applied action.
-      const currentNegativeState: Exclude<Action, 'none'> | null =
+      // A pending account disabled from sign-up (postponed confirmation emails) isn't frozen.
+      const frozen = frozenByModerator(account, history)
+      const currentNegativeState: LadderAction | null =
         account.suspended ? 'suspended' :
-        account.disabled ? 'frozen' :
+        frozen ? 'frozen' :
         account.silenced ? 'silenced' : null
 
       if (!dryRun && currentNegativeState !== null && !didAction) {
@@ -416,6 +463,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
         }
       }
 
+      // Stored and shown as it is after our approve, so it no longer looks pending.
+      const statusAfter = statusAfterAction(accountStatus, action, didAction && !dryRun)
       if (!dryRun) {
         pendingUpserts.push({
           instanceId,
@@ -429,7 +478,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
           // just apply, record that state so the review log treats it as handled.
           predictedAction: (currentNegativeState !== null && !didAction) ? currentNegativeState : action,
           didAction,
-          accountStatus,
+          accountStatus: statusAfter,
           ipCountryCode: ip_country_code,
           inviteRequest: account.invite_request?.slice(0, 500) ?? null,
           dns,
@@ -444,13 +493,14 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
         ipqs_cache_hits,
         service_errors,
         didAction,
-        actionedOnOwnScore: !contrib || actionedWithoutHook(baseRawScore, config, account),
+        // An approve is never evidence against the account.
+        actionedOnOwnScore: isNegativeAction(action) && (!contrib || actionedWithoutHook(baseNetScore, config, account)),
         scopeError,
         action,
         previewEntry: buildPreviewEntry(
           account, score, raw_score, reasons,
           (currentNegativeState !== null && !didAction) ? currentNegativeState : action,
-          accountStatus, ip_country_code, dns, ip_reputation, email_reputation
+          statusAfter, ip_country_code, dns, ip_reputation, email_reputation
         ),
       }
     })
@@ -469,7 +519,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       await retractReversals(instanceId, instance_url, accounts, listedAfterId)
     }
 
-    let actioned = 0, silenced = 0, frozen = 0, suspended = 0
+    let actioned = 0, silenced = 0, frozen = 0, suspended = 0, rejected = 0, approved = 0
     let ipqsApiCalls = 0
     let ipqsCacheHits = 0
     const allServiceErrors = new Set<string>()
@@ -480,11 +530,13 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       ipqsCacheHits += r.ipqs_cache_hits
       r.service_errors?.forEach((e) => allServiceErrors.add(e))
       if (r.scopeError) scopeErrorSeen = true
-      if (r.didAction) {
+      if (r.didAction && r.action === 'approved') approved++
+      else if (r.didAction) {
         actioned++
         if (r.action === 'silenced') silenced++
         else if (r.action === 'frozen') frozen++
         else if (r.action === 'suspended') suspended++
+        else if (r.action === 'rejected') rejected++
       }
       preview.push(r.previewEntry)
     }
@@ -506,7 +558,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
         warnings,
       })
       recordScanRun(instanceId,
-        { checked: toScan.length, actioned, silenced, frozen, suspended, ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits },
+        { checked: toScan.length, actioned, silenced, frozen, suspended, rejected, approved, ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits },
         config.timezone)
       state.lastRunAt = new Date()
       state.lastRunAccountsChecked = toScan.length
@@ -565,10 +617,10 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
   if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
 
   const { instance_url } = instance
-  const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
+  let config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
 
   try {
-    const [{ instanceLanguage, approvalRequired }, accountLookup] = await Promise.all([
+    const [{ instanceLanguage, registrationMode }, accountLookup] = await Promise.all([
       fetchInstanceSignals(instance_url, access_token),
       mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${encodeURIComponent(accountId)}`)
         .then((r) => ({ ok: true as const, account: r.data as AdminAccount }))
@@ -582,9 +634,11 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       return { ...empty, service_errors: [`Account lookup failed: ${accountLookup.error instanceof Error ? accountLookup.error.message : 'unknown error'}`] }
     }
     const account = accountLookup.account
+    // Preview only: the next real scan is what turns pending rules off.
+    config = applyPendingRulesForMode(instanceId, config, registrationMode, false).config
 
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
-    const inviteBatch = buildInviteRequestBatch([account], approvalRequired)
+    const inviteBatch = buildInviteRequestBatch([account], registrationMode)
     await resolveInviteChain(scoringOptions, instanceId, [account], instance_url, access_token)
 
     // Admin-tool preview: surface cross-instance reasons. scoreBatch is read-only,
@@ -593,7 +647,12 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       instanceId, instanceUrl: instance_url, accounts: [account],
     })) ?? null
 
-    const prevAction = (await getLatestScannerActionsByAccount(instanceId, [account.id])).get(account.id)
+    const [prevActions, latestActions, storedStatuses] = await Promise.all([
+      getLatestScannerActionsByAccount(instanceId, [account.id]),
+      getLatestActionsByAccount(instanceId, [account.id]),
+      getStoredAccountStatuses(instanceId, [account.id]),
+    ])
+    const prevAction = prevActions.get(account.id)
     const scored = await scoreAccountForPreview({
       account,
       instanceLanguage,
@@ -608,20 +667,21 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       seenDisplayNames: new Map(),
       inviteBatch,
       crossInstanceContrib,
+      history: { latestLogged: latestActions.get(account.id)?.action, previousStatus: storedStatuses.get(account.id) },
     })
     const { ipqs_api_calls, ipqs_cache_hits, service_errors } = scored
     const previewEntry = prevAction && wasReversed(prevAction, account) ? reinstatedPreview(scored.previewEntry) : scored.previewEntry
 
     return {
       checked: 1,
-      actioned: previewEntry.predicted_action !== 'none' ? 1 : 0,
+      actioned: isNegativeAction(previewEntry.predicted_action) ? 1 : 0,
       dry_run: true,
       preview: [previewEntry],
       ipqs_api_calls,
       ipqs_cache_hits,
       service_errors,
       warnings: [
-        'Single-account check: signals that compare against other recent accounts (shared IP/display name, duplicate invite requests) are not included. A full scan may score this account higher.',
+        'Single-account check: signals that compare against other recent accounts (shared IP/display name, similar usernames, duplicate invite requests) are not included. A full scan may score this account higher.',
       ],
     }
   } catch (err) {
@@ -689,10 +749,12 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
 
   if (cleaned.length === 0) return { ...empty, service_errors: ['No valid handles supplied'] }
 
-  const config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
+  const savedConfig = options.configOverride ?? getOrCreateScannerConfig(instanceId)
 
   try {
-    const { instanceLanguage, approvalRequired } = await fetchInstanceSignals(instance_url, access_token)
+    const { instanceLanguage, registrationMode } = await fetchInstanceSignals(instance_url, access_token)
+    const pendingRules = applyPendingRulesForMode(instanceId, savedConfig, registrationMode, !dryRun)
+    const config = pendingRules.config
 
     const lookups = await mapWithConcurrency(cleaned, SCAN_CONCURRENCY, async (username) => {
       try {
@@ -709,8 +771,8 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     const errors = lookups.filter((l) => l.account === null).map((l) => `@${l.username}: ${l.error}`)
 
     const foundAccounts = found.map((f) => f.account)
-    const { seenIps, seenDisplayNames } = batchFrequencies(foundAccounts)
-    const inviteBatch = buildInviteRequestBatch(foundAccounts, approvalRequired)
+    const { seenIps, seenDisplayNames, batchUsernames } = batchFrequencies(foundAccounts)
+    const inviteBatch = buildInviteRequestBatch(foundAccounts, registrationMode)
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
     await resolveInviteChain(scoringOptions, instanceId, foundAccounts, instance_url, access_token)
 
@@ -719,6 +781,15 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     const crossInstanceContrib = (await getScannerScoringHook()?.scoreBatch({
       instanceId, instanceUrl: instance_url, accounts: found.map((f) => f.account),
     })) ?? null
+
+    const foundIds = foundAccounts.map((a) => a.id)
+    const [prevActionsByAccountId, allLatestActionsByAccount, storedStatuses] = await Promise.all([
+      getLatestScannerActionsByAccount(instanceId, foundIds),
+      getLatestActionsByAccount(instanceId, foundIds),
+      getStoredAccountStatuses(instanceId, foundIds),
+    ])
+    const historyOf = (account: AdminAccount) =>
+      ({ latestLogged: allLatestActionsByAccount.get(account.id)?.action, previousStatus: storedStatuses.get(account.id) })
 
     const scored = await mapWithConcurrency(found, SCAN_CONCURRENCY, ({ account }) =>
       scoreAccountForPreview({
@@ -730,17 +801,19 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         scoringOptions,
         seenIps,
         seenDisplayNames,
+        batchUsernames,
         inviteBatch,
         crossInstanceContrib,
+        history: historyOf(account),
       })
     )
 
     let ipqsApiCalls = 0
     let ipqsCacheHits = 0
-    let actioned = 0, silenced = 0, frozen = 0, suspended = 0
+    let actioned = 0, silenced = 0, frozen = 0, suspended = 0, rejected = 0, approved = 0
     let scopeErrorSeen = false
     const allServiceErrors = new Set<string>(errors)
-    const warnings: string[] = []
+    const warnings: string[] = pendingRules.warning ? [pendingRules.warning] : []
     const preview: import('./scanner-types.js').DryRunEntry[] = []
     // Actioned on their own score; only these go to the scoring hook.
     const actionedAccounts: AdminAccount[] = []
@@ -749,11 +822,6 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
     // handle scan never owns the full instance snapshot (see upsertAccountScanResult
     // call below, which upserts without pruning other accounts' rows).
     const scanRunId = dryRun ? 0 : Date.now()
-    const foundIds = foundAccounts.map((a) => a.id)
-    const [prevActionsByAccountId, allLatestActionsByAccount] = await Promise.all([
-      getLatestScannerActionsByAccount(instanceId, foundIds),
-      dryRun ? null : getLatestActionsByAccount(instanceId, foundIds),
-    ])
 
     for (let i = 0; i < scored.length; i++) {
       const r = scored[i]
@@ -767,21 +835,23 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
 
       if (dryRun) {
         const entry = reinstated ? reinstatedPreview(r.previewEntry) : r.previewEntry
-        if (entry.predicted_action !== 'none') actioned++
+        if (isNegativeAction(entry.predicted_action)) actioned++
         preview.push(entry)
         continue
       }
 
       // Real run: decide against the account's actual current state (not the
       // forced suspended:false scoreAccountForPreview uses for its prediction)
-      // so an already-actioned account isn't re-actioned.
-      let action = decideAction(r.score, config, account)
+      // so an already-actioned account isn't re-actioned. scoreAccountForPreview
+      // already noted any approve held back.
+      const holds = approveHoldsFor(account.id, r.service_errors, crossInstanceContrib, restrictedWhilePending(account, historyOf(account)))
+      let action = skipForAssignedRole(decideAction(r.score, config, account, holds), account, r.reasons)
       if (reinstated) {
-        if (action !== 'none') {
+        if (isNegativeAction(action)) {
           r.reasons.push(REINSTATED_REASON)
           action = 'none'
         }
-        await recordReinstatement(instanceId, account, reinstated, allLatestActionsByAccount?.get(account.id)?.action)
+        await recordReinstatement(instanceId, account, reinstated, allLatestActionsByAccount.get(account.id)?.action)
       }
       let didAction = false
       if (action !== 'none') {
@@ -793,13 +863,16 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         didAction = result.didAction
         if (result.scopeError) scopeErrorSeen = true
       }
-      if (didAction) {
+      if (didAction && action === 'approved') approved++
+      else if (didAction) {
         actioned++
         if (action === 'silenced') silenced++
         else if (action === 'frozen') frozen++
         else if (action === 'suspended') suspended++
+        else if (action === 'rejected') rejected++
         if (actionedWithoutHook(r.base_raw_score, config, account)) actionedAccounts.push(account)
       }
+      const statusAfter = statusAfterAction(r.accountStatus, action, didAction)
 
       await upsertAccountScanResult({
         instanceId,
@@ -814,7 +887,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         // stays visible to the admin instead of looking like a clean account.
         predictedAction: action,
         didAction,
-        accountStatus: r.accountStatus,
+        accountStatus: statusAfter,
         ipCountryCode: r.ipCountryCode,
         inviteRequest: account.invite_request?.slice(0, 500) ?? null,
         dns: r.dns,
@@ -824,7 +897,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
 
       preview.push(buildPreviewEntry(
         account, r.score, r.raw_score, r.reasons, action,
-        r.accountStatus, r.ipCountryCode, r.dns,
+        statusAfter, r.ipCountryCode, r.dns,
         r.previewEntry.ip_reputation, r.previewEntry.email_reputation
       ))
     }
@@ -836,7 +909,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         })
       }
       recordScanRun(instanceId,
-        { checked: found.length, actioned, silenced, frozen, suspended, ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits },
+        { checked: found.length, actioned, silenced, frozen, suspended, rejected, approved, ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits },
         config.timezone)
       const scopeWarning = recordScopeErrorOutcome(instanceId, scopeErrorSeen, options.tokenOverride != null)
       if (scopeWarning) warnings.push(scopeWarning)

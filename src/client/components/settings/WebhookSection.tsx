@@ -27,7 +27,7 @@ const OUTCOME_CLASS: Record<WebhookDelivery['outcome'], string> = {
 // called this endpoint. A mismatch gets a 404 Mastodon treats as
 // "delivered, don't retry," so a misconfigured secret fails silently —
 // this panel is the only place that's visible.
-function DeliveriesPanel({ deliveries }: { deliveries: WebhookDelivery[] }) {
+function DeliveriesPanel({ deliveries, webhookUrl }: { deliveries: WebhookDelivery[]; webhookUrl: string | null }) {
   if (deliveries.length === 0) {
     return (
       <p className="text-xs text-gray-500 mt-3 pt-3 border-t border-gray-100">
@@ -39,8 +39,20 @@ function DeliveriesPanel({ deliveries }: { deliveries: WebhookDelivery[] }) {
       </p>
     )
   }
+  // Newest first. A rejected request to the new URL (e.g. an unsigned test) says nothing about where Mastodon sends.
+  const latestAccepted = deliveries.find((d) => d.outcome === 'processed' || d.outcome === 'ignored_event')
   return (
     <div className="mt-3 pt-3 border-t border-gray-100">
+      {/* Accepted deliveries only: rejects to a legacy id are never recorded (create-app.ts). */}
+      {latestAccepted?.via_legacy_id && webhookUrl && (
+        <div className="mb-3 p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-800 space-y-1.5">
+          <p>
+            Mastodon is sending to an older webhook URL. It still works for now, but please change the URL
+            under <strong>Administration &gt; Webhooks</strong> in Mastodon to this one. The secret stays the same.
+          </p>
+          <code className="block font-mono bg-white border border-amber-200 px-2 py-1.5 rounded break-all">{webhookUrl}</code>
+        </div>
+      )}
       <p className="text-xs font-medium text-gray-600 mb-2">Recent deliveries</p>
       <ul className="space-y-1.5">
         {deliveries.map((d) => (
@@ -138,7 +150,8 @@ export default function WebhookSection({ webhookScanningEnabled = true }: { webh
             </div>
             <p className="text-xs text-gray-500">
               Set up in your Mastodon admin panel under <strong>Administration &gt; Webhooks</strong>,
-              selecting the <strong>account.created</strong> event.
+              selecting the <strong>account.created</strong> event. If sign-ups need approval, also select{' '}
+              <strong>account.approved</strong> so the Bot Scanner rechecks each account as soon as it's approved.
             </p>
 
             <p className="text-xs font-medium text-gray-600 pt-1">2. Paste the secret Mastodon generated:</p>
@@ -166,7 +179,7 @@ export default function WebhookSection({ webhookScanningEnabled = true }: { webh
         {/* Shown whenever a webhook is either live or mid-setup (URL issued,
             secret not yet saved): deliveries can arrive, and be recorded, in
             both states, including right after "Disable webhook" is clicked. */}
-        {(info?.webhook_active || info?.webhook_url) && <DeliveriesPanel deliveries={deliveries} />}
+        {(info?.webhook_active || info?.webhook_url) && <DeliveriesPanel deliveries={deliveries} webhookUrl={info?.webhook_url ?? null} />}
       </div>
     </div>
   )

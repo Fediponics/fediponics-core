@@ -39,6 +39,10 @@ function defaultConfig(overrides: Partial<ScannerConfig> = {}): ScannerConfig {
     freeze_enabled: true,
     suspend_threshold: 90,
     suspend_enabled: false,
+    reject_threshold: 90,
+    reject_enabled: false,
+    approve_threshold: 10,
+    approve_enabled: false,
     max_account_age_days: 7,
     last_run_at: null,
     last_run_accounts_checked: 0,
@@ -260,6 +264,93 @@ describe('BotScannerTab — save settings', () => {
       const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/scanner/config' && (init as RequestInit)?.method === 'POST')
       expect(call).toBeDefined()
     })
+  })
+})
+
+describe('BotScannerTab — reject pending', () => {
+  const registrations = (r: { enabled: boolean; approval_required: boolean }) =>
+    ({ '/api/v2/instance': () => jsonResponse({ registrations: r }) })
+  const toggle = () => screen.getByText('Reject', { selector: 'label' }).previousElementSibling as HTMLElement
+
+  it('hides the pending group when sign-ups need no approval', async () => {
+    await renderTab(defaultConfig(), { handlers: registrations({ enabled: true, approval_required: false }) })
+    await waitFor(() => expect(screen.queryByText('Awaiting approval')).not.toBeInTheDocument())
+    expect(screen.queryByText('Reject', { selector: 'label' })).not.toBeInTheDocument()
+    expect(screen.queryByText('All accounts')).not.toBeInTheDocument()
+    expect(screen.getByText('Silence/limit', { selector: 'label' })).toBeInTheDocument()
+  })
+
+  it('keeps the pending group when sign-ups are closed, since invitees can need approval', async () => {
+    await renderTab(defaultConfig(), { handlers: registrations({ enabled: false, approval_required: false }) })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.getByText('Awaiting approval')).toBeInTheDocument()
+    expect(toggle()).toHaveAttribute('aria-disabled', 'false')
+  })
+
+  it('warns when an approved account would run straight into an enabled action', async () => {
+    await renderTab(defaultConfig({ approve_enabled: true, approve_threshold: 40, silence_enabled: true, silence_threshold: 30 }))
+    expect(screen.getByText(/approved at 30–40 is then limited straight away/)).toBeInTheDocument()
+  })
+
+  it('shows the pending group while the mode is unknown', async () => {
+    await renderTab(defaultConfig())
+    expect(screen.getByText('Awaiting approval')).toBeInTheDocument()
+    expect(toggle()).toHaveAttribute('aria-disabled', 'false')
+  })
+
+  it('keeps a rule that is on reachable, so it can be turned off, and explains the other', async () => {
+    await renderTab(defaultConfig({ reject_enabled: true }), { handlers: registrations({ enabled: true, approval_required: false }) })
+    await waitFor(() => expect(screen.getByText('Approve', { selector: 'label' }).previousElementSibling).toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(screen.getByText('Approve', { selector: 'label' }).previousElementSibling as HTMLElement)
+    expect(screen.getByText('Approve needs sign-up approvals')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Got it' }))
+    // Turning the last rule off hides the group, and Save carries the change.
+    await userEvent.click(toggle())
+    expect(screen.queryByText('Awaiting approval')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+  })
+
+  it('turns on after the warning, shows both lines and saves the setting', async () => {
+    const handlers = { ...registrations({ enabled: true, approval_required: true }), 'POST /api/scanner/config': () => jsonResponse({}) }
+    await renderTab(defaultConfig(), { handlers })
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-disabled', 'false'))
+    await userEvent.click(toggle())
+    expect(screen.getByText('All accounts')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Enable reject' }))
+    expect(screen.getByText('Rejected at or above this score; below it, left in the queue for a moderator.')).toBeInTheDocument()
+    expect(screen.getByText('Approved')).toBeInTheDocument()
+    expect(screen.queryByText('All accounts')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    const fetchMock = vi.mocked(fetch)
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/scanner/config' && (init as RequestInit)?.method === 'POST')
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ reject_enabled: true, reject_threshold: 90 })
+    })
+  })
+
+  it('turns approve on after its own warning and saves it, default score 10', async () => {
+    const handlers = { ...registrations({ enabled: true, approval_required: true }), 'POST /api/scanner/config': () => jsonResponse({}) }
+    await renderTab(defaultConfig(), { handlers })
+    const approveToggle = () => screen.getByText('Approve', { selector: 'label' }).previousElementSibling as HTMLElement
+    await waitFor(() => expect(approveToggle()).toHaveAttribute('aria-disabled', 'false'))
+    await userEvent.click(approveToggle())
+    await userEvent.click(screen.getByRole('button', { name: 'Enable approve' }))
+    expect(screen.getByText('Approved at or below this score; above it, left in the queue for a moderator.')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    const fetchMock = vi.mocked(fetch)
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/scanner/config' && (init as RequestInit)?.method === 'POST')
+      expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ approve_enabled: true, approve_threshold: 10, reject_enabled: false })
+    })
+  })
+
+  it('keeps the approved toggles but drops its slider when reject is the only action on', async () => {
+    await renderTab(defaultConfig({ reject_enabled: true, silence_enabled: false, freeze_enabled: false }))
+    expect(screen.getByText('All off: approved accounts are left alone.')).toBeInTheDocument()
+    expect(screen.getByText('Silence/limit', { selector: 'label' })).toBeInTheDocument()
+    expect(screen.getAllByText('No action')).toHaveLength(1)
   })
 })
 

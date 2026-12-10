@@ -81,6 +81,13 @@ export function setOauthStateCookie(req: Request, res: Response, state: string):
   )
 }
 
-export function clearOauthStateCookie(res: Response, state: string): void {
-  res.append('Set-Cookie', `${oauthStateCookieName(state)}=; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=0`)
+// Marked used, not deleted, so a reload isn't mistaken for another browser.
+export const OAUTH_STATE_USED = 'used'
+
+export function markOauthStateCookieUsed(req: Request, res: Response, state: string): void {
+  const secure = (req.secure || process.env.NODE_ENV === 'production') ? '; Secure' : ''
+  res.append(
+    'Set-Cookie',
+    `${oauthStateCookieName(state)}=${OAUTH_STATE_USED}; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=${OAUTH_STATE_TTL_SECONDS}${secure}`
+  )
 }

@@ -25,6 +25,21 @@ import { migration as migration023 } from './023-scanner-signal-baseline.js'
 import { migration as migration024 } from './024-delete-phantom-admin-reversals.js'
 import { migration as migration025 } from './025-monthly-totals-points.js'
 import { migration as migration026 } from './026-account-warning-presets.js'
+import { migration as migration027 } from './027-timeline-scan.js'
+import { migration as migration028 } from './028-timeline-scan-scope-default.js'
+import { migration as migration029 } from './029-timeline-scan-report-limit.js'
+import { migration as migration030 } from './030-timeline-scan-review-mode.js'
+import { migration as migration031 } from './031-timeline-scan-test-posts.js'
+import { migration as migration032 } from './032-timeline-scan-post-rules-compact.js'
+import { migration as migration033 } from './033-timeline-scan-posts-compact.js'
+import { migration as migration034 } from './034-drop-unused-scanner-columns.js'
+import { migration as migration035 } from './035-timeline-scan-daily-stats.js'
+import { migration as migration036 } from './036-instance-sign-in-outcomes.js'
+import { migration as migration037 } from './037-instance-turned-away.js'
+import { migration as migration038 } from './038-session-browser.js'
+import { migration as migration039 } from './039-scanner-reject-pending.js'
+import { migration as migration040 } from './040-scanner-approve-pending.js'
+import { migration as migration041 } from './041-webhook-delivery-legacy-id.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -53,4 +68,19 @@ export const migrations: IMigration[] = [
   migration024,
   migration025,
   migration026,
+  migration027,
+  migration028,
+  migration029,
+  migration030,
+  migration031,
+  migration032,
+  migration033,
+  migration034,
+  migration035,
+  migration036,
+  migration037,
+  migration038,
+  migration039,
+  migration040,
+  migration041,
 ]

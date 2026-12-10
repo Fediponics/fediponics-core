@@ -1,11 +1,12 @@
 import db from './client.js'
 import { encrypt, decrypt } from '../encryption.js'
+import { instanceAppSecretContext, instanceSettingContext } from './encryption-contexts.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
 import { escapeLikePattern } from './like-utils.js'
 import { ERASED_CREDENTIAL, storedTokenSql } from './tokens.js'
 import { ensureScannerConfigRow, resetSignalBaselineIfUnsaved } from './scanner-config.js'
-import { runInstanceCreatedHooks, runInstanceActivatedHooks } from '../instance-hooks.js'
+import { runInstanceCreatedHooks, runInstanceActivatedHooks, type ActivationContext } from '../instance-hooks.js'
 
 // All known per-instance setting keys. Adding a new key here makes it visible
 // to TypeScript at every call site. If the key holds a secret, also add it to
@@ -44,7 +45,12 @@ export interface InstanceListItem {
   created_at: number
   // Users holding a token; signed-out rows aren't counted.
   user_count: number
+  signed_out_count: number
+  activated_at: number | null
+  last_sign_in_failure: string | null
+  turned_away_reason: string | null
   scanner_enabled: boolean
+  timeline_scan_enabled: boolean
   active_users: number | null
 }
 
@@ -56,6 +62,16 @@ export interface InstanceDetail {
   active_users: number | null
   active_users_updated_at: number | null
   has_credentials: boolean
+  // First completed sign-in; null if nobody has finished one.
+  activated_at: number | null
+  sign_in_started_at: number | null
+  sign_in_failures: number
+  // A sign-in error code, such as invite_required or oauth_cancelled.
+  last_sign_in_failure: string | null
+  last_sign_in_failure_at: number | null
+  // The last time staff were turned away; later failures don't overwrite it.
+  turned_away_at: number | null
+  turned_away_reason: string | null
   users: {
     token_id: string
     username: string | null
@@ -88,7 +104,7 @@ export function getInstanceStats(): InstanceStats {
   `).get() as InstanceStats
 }
 
-export function listInstances(opts: { search?: string; limit?: number; offset?: number; sort?: 'active_users' | 'scanner' } = {}): { instances: InstanceListItem[]; total: number } {
+export function listInstances(opts: { search?: string; limit?: number; offset?: number; sort?: 'active_users' | 'scanner' | 'timeline_scan' } = {}): { instances: InstanceListItem[]; total: number } {
   const { search, limit = 50, offset = 0, sort } = opts
   // LOWER() on both sides rather than relying on SQLite's default
   // case-insensitive LIKE — that default doesn't hold on Postgres, whose
@@ -102,30 +118,45 @@ export function listInstances(opts: { search?: string; limit?: number; offset?: 
     ? 'ORDER BY (i.active_users IS NULL), i.active_users DESC, i.created_at DESC'
     : sort === 'scanner'
     ? 'ORDER BY COALESCE(s.enabled, 0) DESC, i.created_at DESC'
+    : sort === 'timeline_scan'
+    ? 'ORDER BY COALESCE(ts.enabled, 0) DESC, i.created_at DESC'
     : 'ORDER BY i.created_at DESC'
   const { c: total } = db.prepare(`SELECT COUNT(*) as c FROM instances i ${where}`).get(...searchParam) as { c: number }
   const rows = db.prepare(`
     SELECT i.id AS instance_id, i.instance_url, i.created_at,
            COUNT(CASE WHEN ${storedTokenSql('t')} THEN 1 END) AS user_count,
+           COUNT(t.id) - COUNT(CASE WHEN ${storedTokenSql('t')} THEN 1 END) AS signed_out_count,
+           i.activated_at, i.last_sign_in_failure, i.turned_away_reason,
            COALESCE(s.enabled, 0) AS scanner_enabled,
+           COALESCE(ts.enabled, 0) AS timeline_scan_enabled,
            i.active_users
     FROM instances i
     LEFT JOIN tokens t ON t.instance_id = i.id
     LEFT JOIN bot_scanner_config s ON s.instance_id = i.id
+    LEFT JOIN timeline_scan_config ts ON ts.instance_id = i.id
     ${where}
     GROUP BY i.id
     ${orderBy}
     LIMIT ? OFFSET ?
-  `).all(...searchParam, limit, offset) as (Omit<InstanceListItem, 'scanner_enabled'> & { scanner_enabled: number })[]
-  const instances: InstanceListItem[] = rows.map(r => ({ ...r, scanner_enabled: r.scanner_enabled === 1 }))
+  `).all(...searchParam, limit, offset) as (Omit<InstanceListItem, 'scanner_enabled' | 'timeline_scan_enabled'> & { scanner_enabled: number; timeline_scan_enabled: number })[]
+  const instances: InstanceListItem[] = rows.map(r => ({
+    ...r, scanner_enabled: r.scanner_enabled === 1, timeline_scan_enabled: r.timeline_scan_enabled === 1,
+  }))
   return { instances, total }
 }
 
 export function getInstanceDetail(instanceId: string): InstanceDetail | null {
-  const inst = db.prepare('SELECT id, instance_url, created_at, notes, active_users, active_users_updated_at, client_id FROM instances WHERE id = ?')
-    .get(instanceId) as {
+  const inst = db.prepare(`
+    SELECT id, instance_url, created_at, notes, active_users, active_users_updated_at, client_id, activated_at,
+           sign_in_started_at, sign_in_failures, last_sign_in_failure, last_sign_in_failure_at,
+           turned_away_at, turned_away_reason
+    FROM instances WHERE id = ?
+  `).get(instanceId) as {
       id: string; instance_url: string; created_at: number; notes: string | null
       active_users: number | null; active_users_updated_at: number | null; client_id: string | null
+      activated_at: number | null; sign_in_started_at: number | null; sign_in_failures: number
+      last_sign_in_failure: string | null; last_sign_in_failure_at: number | null
+      turned_away_at: number | null; turned_away_reason: string | null
     } | undefined
   if (!inst) return null
   const users = db.prepare(`
@@ -139,15 +170,37 @@ export function getInstanceDetail(instanceId: string): InstanceDetail | null {
   return {
     instance_id: inst.id, instance_url: inst.instance_url, created_at: inst.created_at,
     notes: inst.notes, active_users: inst.active_users, active_users_updated_at: inst.active_users_updated_at,
-    has_credentials: !!inst.client_id, users: users.map(u => ({ ...u, signed_out: u.signed_out === 1 })),
+    has_credentials: !!inst.client_id, activated_at: inst.activated_at,
+    sign_in_started_at: inst.sign_in_started_at, sign_in_failures: inst.sign_in_failures,
+    last_sign_in_failure: inst.last_sign_in_failure, last_sign_in_failure_at: inst.last_sign_in_failure_at,
+    turned_away_at: inst.turned_away_at, turned_away_reason: inst.turned_away_reason,
+    users: users.map(u => ({ ...u, signed_out: u.signed_out === 1 })),
   }
 }
 
-export function previousApp(row: Record<string, unknown>): Pick<Instance, 'prev_client_id' | 'prev_client_secret'> {
+export function recordSignInStarted(instanceId: string): void {
+  db.prepare('UPDATE instances SET sign_in_started_at = ? WHERE id = ?').run(nowUnix(), instanceId)
+}
+
+// Failures that come after Mastodon confirmed a staff account: someone on a
+// real server wanted in, so the instance is kept for the operator to see.
+const TURNED_AWAY_FAILURES: ReadonlySet<string> = new Set(['invite_required', 'signup_closed'])
+
+export function recordSignInFailure(instanceId: string, failCode: string): void {
+  const turnedAway = TURNED_AWAY_FAILURES.has(failCode) ? 1 : 0
+  db.prepare(`
+    UPDATE instances SET sign_in_failures = sign_in_failures + 1, last_sign_in_failure = @failCode, last_sign_in_failure_at = @now,
+      turned_away_at = CASE WHEN @turnedAway THEN @now ELSE turned_away_at END,
+      turned_away_reason = CASE WHEN @turnedAway THEN @failCode ELSE turned_away_reason END
+    WHERE id = @instanceId
+  `).run({ failCode, now: nowUnix(), turnedAway, instanceId })
+}
+
+export function previousApp(row: Record<string, unknown>, instanceId: string): Pick<Instance, 'prev_client_id' | 'prev_client_secret'> {
   const rawSecret = row.prev_client_secret as string | null
   return {
     prev_client_id: (row.prev_client_id as string | null) || null,
-    prev_client_secret: rawSecret ? decrypt(rawSecret) : null,
+    prev_client_secret: rawSecret ? decrypt(rawSecret, instanceAppSecretContext(instanceId)) : null,
   }
 }
 
@@ -161,10 +214,10 @@ export function getInstanceById(instanceId: string): Instance | null {
     id: row.id as string,
     instance_url: row.instance_url as string,
     client_id: row.client_id as string,
-    client_secret: rawSecret != null ? decrypt(rawSecret) : null,
+    client_secret: rawSecret != null ? decrypt(rawSecret, instanceAppSecretContext(row.id as string)) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
-    ...previousApp(row),
+    ...previousApp(row, row.id as string),
   }
 }
 
@@ -178,10 +231,10 @@ export function getInstanceByUrl(instanceUrl: string): Instance | null {
     id: row.id as string,
     instance_url: row.instance_url as string,
     client_id: row.client_id as string | null,
-    client_secret: rawSecret != null ? decrypt(rawSecret) : null,
+    client_secret: rawSecret != null ? decrypt(rawSecret, instanceAppSecretContext(row.id as string)) : null,
     oauth_state: row.oauth_state as string | null,
     registered_scope: row.registered_scope as string | null,
-    ...previousApp(row),
+    ...previousApp(row, row.id as string),
   }
 }
 
@@ -230,7 +283,7 @@ export function insertInstance(instanceUrl: string, clientId: string, clientSecr
   const id = newId()
   setUpNewInstance(id, () => {
     db.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret, registered_scope) VALUES (?, ?, ?, ?, ?)')
-      .run(id, instanceUrl, clientId, encrypt(clientSecret), scope)
+      .run(id, instanceUrl, clientId, encrypt(clientSecret, instanceAppSecretContext(id)), scope)
   })
   return getInstanceByUrl(instanceUrl)!
 }
@@ -260,14 +313,14 @@ export function getInstanceActivatedAt(instanceId: string): number | null {
 // Its signal baselines move to that day's defaults unless something was
 // already saved: the row may date from an abandoned sign-in long before, and
 // an instance nobody has activated has no customer to give notice to.
-export function markInstanceActivated(instanceId: string): boolean {
+export function markInstanceActivated(instanceId: string, context: ActivationContext = { linked: false }): boolean {
   const first = db.transaction(() => {
     const changed = db.prepare('UPDATE instances SET activated_at = ? WHERE id = ? AND activated_at IS NULL')
       .run(nowUnix(), instanceId).changes === 1
     if (changed) resetSignalBaselineIfUnsaved(instanceId)
     return changed
   })()
-  if (first) runInstanceActivatedHooks(instanceId)
+  if (first) runInstanceActivatedHooks(instanceId, context)
   return first
 }
 
@@ -275,7 +328,7 @@ export function markInstanceActivated(instanceId: string): boolean {
 export function listAbandonedInstances(olderThan: number, limit: number): { id: string; instance_url: string }[] {
   return db.prepare(`
     SELECT i.id, i.instance_url FROM instances i
-    WHERE i.activated_at IS NULL AND i.created_at < ?
+    WHERE i.activated_at IS NULL AND i.created_at < ? AND i.turned_away_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.instance_id = i.id)
       AND NOT EXISTS (SELECT 1 FROM pending_oauth_states p WHERE p.instance_id = i.id)
     ORDER BY i.created_at LIMIT ?
@@ -290,7 +343,7 @@ export function updateInstanceCredentials(instanceId: string, clientId: string, 
       prev_client_secret = CASE WHEN client_id != '' AND client_id != ? THEN client_secret ELSE prev_client_secret END,
       client_id = ?, client_secret = ?, registered_scope = ?
     WHERE id = ?
-  `).run(clientId, clientId, clientId, encrypt(clientSecret), scope, instanceId)
+  `).run(clientId, clientId, clientId, encrypt(clientSecret, instanceAppSecretContext(instanceId)), scope, instanceId)
 }
 
 // Includes the previous OAuth app kept for revoking older tokens: with no
@@ -326,14 +379,14 @@ export function getInstanceSetting(instanceUrl: string, key: InstanceSettingKey)
     .prepare('SELECT value FROM instance_settings WHERE instance_url = ? AND key = ?')
     .get(instanceUrl, key) as { value: string } | undefined
   if (!row) return null
-  return SENSITIVE_INSTANCE_KEYS.has(key) ? decrypt(row.value) : row.value
+  return SENSITIVE_INSTANCE_KEYS.has(key) ? decrypt(row.value, instanceSettingContext(key, instanceUrl)) : row.value
 }
 
 export function setInstanceSetting(instanceUrl: string, key: InstanceSettingKey, value: string | null): void {
   if (value === null) {
     db.prepare('DELETE FROM instance_settings WHERE instance_url = ? AND key = ?').run(instanceUrl, key)
   } else {
-    const stored = SENSITIVE_INSTANCE_KEYS.has(key) ? encrypt(value) : value
+    const stored = SENSITIVE_INSTANCE_KEYS.has(key) ? encrypt(value, instanceSettingContext(key, instanceUrl)) : value
     db.prepare(`
       INSERT INTO instance_settings (instance_url, key, value) VALUES (?, ?, ?)
       ON CONFLICT (instance_url, key) DO UPDATE SET value = excluded.value

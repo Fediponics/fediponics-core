@@ -32,7 +32,7 @@ export async function getTokensDueForStaffReverify(verifiedBefore: number, limit
   )
   // An erased or undecryptable credential can't be checked, and mustn't stop the batch.
   return rows.flatMap(r => {
-    const accessToken = readCredential(r.access_token)
+    const accessToken = readCredential(r.access_token, r.id)
     return accessToken ? [{ ...r, stored_token: r.access_token, access_token: accessToken }] : []
   })
 }

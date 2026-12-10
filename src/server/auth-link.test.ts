@@ -405,7 +405,7 @@ describe('first sign-in resets an untouched signal baseline', () => {
 
     scriptMastodon('alice')
     expect((await callback(env, await link(user.cookie), [user.cookie])).status).toBe(302)
-    expect(hook).toHaveBeenCalledWith(mockId)
+    expect(hook).toHaveBeenCalledWith(mockId, { linked: true })
     expect(tokenFor(env, mockId, 'alice')).toBeDefined()
     expect(baseline(mockId).username_signals.hex).toEqual({ enabled: true, score: 30 })
   })
@@ -495,6 +495,32 @@ describe('abandoned instance registrations', () => {
     expect(exists(abandoned)).toBe(false)
     expect(exists(activated)).toBe(true)
     expect(exists(recent)).toBe(true)
+  })
+
+  it('keeps one whose staff were turned away, even after a later failure anyone could cause', async () => {
+    const aged = (url: string, ...failures: string[]) => {
+      const id = insertInstance(env, url)
+      env.rawDb.prepare('UPDATE instances SET created_at = 1, activated_at = NULL WHERE id = ?').run(id)
+      for (const failure of failures) env.db.recordSignInFailure(id, failure)
+      return id
+    }
+    const uninvited = aged('https://uninvited.social', 'invite_required', 'oauth_cancelled')
+    const closed = aged('https://closed.social', 'signup_closed')
+    const cancelled = aged('https://cancelled.social', 'oauth_cancelled')
+    insertInstance(env, 'http://mock.test')
+
+    await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'http://mock.test' })
+    const exists = (id: string) => env.rawDb.prepare('SELECT 1 FROM instances WHERE id = ?').get(id) !== undefined
+    expect(exists(uninvited)).toBe(true)
+    expect(exists(closed)).toBe(true)
+    expect(exists(cancelled)).toBe(false)
+    expect(env.db.getInstanceDetail(uninvited)).toMatchObject({ last_sign_in_failure: 'oauth_cancelled', turned_away_reason: 'invite_required' })
+  })
+
+  it('records when a sign-in starts', async () => {
+    const id = insertInstance(env, 'http://mock.test')
+    await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'http://mock.test' })
+    expect(env.db.getInstanceDetail(id)?.sign_in_started_at).toEqual(expect.any(Number))
   })
 
   it('does not sweep the abandoned instance a new flow is starting on', async () => {

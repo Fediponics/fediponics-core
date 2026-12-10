@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import { dbClient } from './client.js'
 import { encrypt, decrypt } from '../encryption.js'
+import { instanceAppSecretContext, tokenContext } from './encryption-contexts.js'
 import { newId } from './ids.js'
 import { nowUnix } from './time.js'
 import { previousApp, type Instance } from './instances.js'
@@ -46,10 +47,124 @@ export function hashSessionId(sessionId: string): string {
   return crypto.createHash('sha256').update(sessionId).digest('hex')
 }
 
-export async function createSession(tokenId: string): Promise<string> {
+// `browserId` keeps a switch or re-consent in the same browser's group.
+export async function createSession(tokenId: string, browserId: string | null = null): Promise<string> {
   const id = crypto.randomUUID()
-  await dbClient.run('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, ?)', [hashSessionId(id), tokenId, nowUnix()])
+  await dbClient.run('INSERT INTO sessions (id, token_id, last_used_at, browser_id) VALUES (?, ?, ?, ?)',
+    [hashSessionId(id), tokenId, nowUnix(), browserId ?? crypto.randomUUID()])
   return id
+}
+
+// Logs each server sign-out; names a token or instance, never a session.
+export function logSessionsEnded(reason: string, count: number, subject: string): void {
+  if (count > 0) console.log(`[sessions] ${count} ended: ${reason} (${subject})`)
+}
+
+export async function getSessionBrowserId(sessionId: string): Promise<string | null> {
+  const row = await dbClient.get<{ browser_id: string }>('SELECT browser_id FROM sessions WHERE id = ?', [hashSessionId(sessionId)])
+  return row?.browser_id ?? null
+}
+
+// The tokens a browser is still signed in with, on every instance.
+export async function browserTokenIds(browserId: string): Promise<string[]> {
+  const rows = await dbClient.all<{ token_id: string }>('SELECT DISTINCT token_id FROM sessions WHERE browser_id = ?', [browserId])
+  return rows.map(r => r.token_id)
+}
+
+// Why a session cookie no longer signs anyone in, for the log.
+export async function deadSessionReason(sessionId: string): Promise<'gone' | 'expired' | 'blocked' | 'inactive'> {
+  const row = await dbClient.get<{ last_used_at: number; blocked: number }>(`
+    SELECT s.last_used_at, EXISTS (
+      SELECT 1 FROM tokens t JOIN instances i ON i.id = t.instance_id
+      JOIN blocked_app_users b ON b.username = t.username AND b.instance_url = i.instance_url
+      WHERE t.id = s.token_id
+    ) AS blocked
+    FROM sessions s WHERE s.id = ?
+  `, [hashSessionId(sessionId)])
+  if (!row) return 'gone'
+  if (row.last_used_at <= nowUnix() - SESSION_MAX_AGE_SECONDS) return 'expired'
+  return row.blocked ? 'blocked' : 'inactive'
+}
+
+// Which tokens lost sessions, so the caller can settle them.
+export interface EndedSessions {
+  count: number
+  tokenIds: string[]
+}
+
+async function endSessions(sql: string, params: unknown[], reason: string, subject: string): Promise<EndedSessions> {
+  const rows = await dbClient.all<{ token_id: string }>(`${sql} RETURNING token_id`, params)
+  logSessionsEnded(reason, rows.length, subject)
+  return { count: rows.length, tokenIds: [...new Set(rows.map(r => r.token_id))] }
+}
+
+// Signs out one browser: every session it holds, for any linked instance.
+export function endBrowserSessions(browserId: string, reason: string, subject: string): Promise<EndedSessions> {
+  return endSessions('DELETE FROM sessions WHERE browser_id = ?', [browserId], reason, subject)
+}
+
+export interface SignedInBrowser {
+  // A hash of the browser id: enough to sign it out, never to sign in.
+  id: string
+  current: boolean
+  signed_in_at: number
+  last_used_at: number
+  instances: string[]
+}
+
+function ownerFilter(owner: { app_user_id: string | null; token_id: string }): [string, string] {
+  return owner.app_user_id != null ? ['t.app_user_id = ?', owner.app_user_id] : ['t.id = ?', owner.token_id]
+}
+
+export function publicBrowserId(browserId: string): string {
+  return crypto.createHash('sha256').update(`browser:${browserId}`).digest('hex').slice(0, 32)
+}
+
+async function ownerBrowserRows(owner: { app_user_id: string | null; token_id: string }) {
+  const [where, value] = ownerFilter(owner)
+  return dbClient.all<{ id: string; browser_id: string; created_at: number; last_used_at: number; instance_url: string }>(`
+    SELECT s.id, s.browser_id, s.created_at, s.last_used_at, i.instance_url
+    FROM sessions s
+    JOIN tokens t ON s.token_id = t.id
+    JOIN instances i ON t.instance_id = i.id
+    WHERE ${where} AND s.last_used_at > ?
+  `, [value, nowUnix() - SESSION_MAX_AGE_SECONDS])
+}
+
+// Where this person is signed in: one entry per browser, this one first.
+export async function listSignedInBrowsers(
+  owner: { app_user_id: string | null; token_id: string }, currentSessionId: string,
+): Promise<SignedInBrowser[]> {
+  const currentHash = hashSessionId(currentSessionId)
+  const browsers = new Map<string, SignedInBrowser>()
+  for (const row of await ownerBrowserRows(owner)) {
+    const entry = browsers.get(row.browser_id)
+      ?? { id: publicBrowserId(row.browser_id), current: false, signed_in_at: row.created_at, last_used_at: row.last_used_at, instances: [] }
+    entry.current ||= row.id === currentHash
+    entry.signed_in_at = Math.min(entry.signed_in_at, row.created_at)
+    entry.last_used_at = Math.max(entry.last_used_at, row.last_used_at)
+    if (!entry.instances.includes(row.instance_url)) entry.instances.push(row.instance_url)
+    browsers.set(row.browser_id, entry)
+  }
+  return [...browsers.values()].sort((a, b) => Number(b.current) - Number(a.current) || b.last_used_at - a.last_used_at)
+}
+
+// Signs out another of this person's browsers, by the id listSignedInBrowsers gave.
+export async function endOwnedBrowser(
+  owner: { app_user_id: string | null; token_id: string }, publicId: string, subject: string,
+): Promise<EndedSessions> {
+  const key = (await ownerBrowserRows(owner)).map(r => r.browser_id).find(k => publicBrowserId(k) === publicId)
+  if (key == null) return { count: 0, tokenIds: [] }
+  const [where, value] = ownerFilter(owner)
+  return endSessions(`DELETE FROM sessions WHERE browser_id = ? AND token_id IN (SELECT t.id FROM tokens t WHERE ${where})`,
+    [key, value], 'signed out from another device', subject)
+}
+
+// Every session this person holds, on every browser.
+export function endAllOwnedSessions(owner: { app_user_id: string | null; token_id: string }, subject: string): Promise<EndedSessions> {
+  const [where, value] = ownerFilter(owner)
+  return endSessions(`DELETE FROM sessions WHERE token_id IN (SELECT t.id FROM tokens t WHERE ${where})`,
+    [value], 'signed out everywhere', subject)
 }
 
 // Blocking deletes sessions but keeps tokens, so anything that mints a
@@ -62,8 +177,24 @@ export async function isAppUserBlocked(username: string | null, instanceUrl: str
   return row !== undefined
 }
 
-export async function deleteSessionById(sessionId: string): Promise<void> {
-  await dbClient.run('DELETE FROM sessions WHERE id = ?', [hashSessionId(sessionId)])
+export async function deleteSessionById(sessionId: string, reason: string, subject: string): Promise<void> {
+  const result = await dbClient.run('DELETE FROM sessions WHERE id = ?', [hashSessionId(sessionId)])
+  logSessionsEnded(reason, result.changes, subject)
+}
+
+// Expired sessions can't be used, but nothing else deletes them. Each token
+// keeps its most recent one: the admin user list and "last seen" read them.
+export async function pruneExpiredSessions(): Promise<void> {
+  await dbClient.run(`
+    DELETE FROM sessions
+    WHERE last_used_at <= ?
+      AND EXISTS (
+        SELECT 1 FROM sessions newer
+        WHERE newer.token_id = sessions.token_id
+          AND (newer.last_used_at > sessions.last_used_at
+            OR (newer.last_used_at = sessions.last_used_at AND newer.id > sessions.id))
+      )
+  `, [nowUnix() - SESSION_MAX_AGE_SECONDS])
 }
 
 // Read-only: unlike getSessionById, polling this doesn't keep a session alive.
@@ -98,7 +229,7 @@ export async function getSessionById(sessionId: string): Promise<ActiveSession |
     token: {
       id: row.token_id as string,
       instance_id: row.instance_id as string,
-      access_token: decrypt(row.access_token as string),
+      access_token: decrypt(row.access_token as string, tokenContext(row.token_id as string)),
       token_type: row.token_type as string,
       scope: row.scope as string,
       username: row.username as string | null,
@@ -111,10 +242,10 @@ export async function getSessionById(sessionId: string): Promise<ActiveSession |
       id: row.instance_id as string,
       instance_url: row.instance_url as string,
       client_id: row.client_id as string,
-      client_secret: decrypt(row.client_secret as string),
+      client_secret: decrypt(row.client_secret as string, instanceAppSecretContext(row.instance_id as string)),
       oauth_state: row.oauth_state as string | null,
       registered_scope: row.registered_scope as string | null,
-      ...previousApp(row),
+      ...previousApp(row, row.instance_id as string),
     },
   }
 }
@@ -143,10 +274,12 @@ export async function upsertToken(
   appUserId: string,
   isInstanceAdmin: boolean | null = null
 ): Promise<string> {
-  const encryptedToken = encrypt(accessToken)
   const existing = await dbClient.get<{ id: string }>(
     'SELECT id FROM tokens WHERE instance_id = ? AND username = ?', [instanceId, username]
   )
+  // Sealed to the row's id, so it's chosen before encrypting.
+  const id = existing?.id ?? newId()
+  const encryptedToken = encrypt(accessToken, tokenContext(id))
   if (existing) {
     await dbClient.run(
       `UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ?,
@@ -155,7 +288,6 @@ export async function upsertToken(
     )
     return existing.id
   }
-  const id = newId()
   await dbClient.run(
     `INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, display_name, role, app_user_id,
                          is_instance_admin, staff_verified_at)

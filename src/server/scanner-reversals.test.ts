@@ -72,6 +72,20 @@ describe('reversals outside the scan window', () => {
     expect(env.actions('3')).toEqual(['silenced', 'suspended', 'unsuspended'])
   })
 
+  it('asks the hook only about scanner-actioned accounts whose action has lifted', async () => {
+    const heldAccountIds = vi.fn(async () => [] as string[])
+    env.setScannerScoringHook({ scoreBatch: async () => new Map(), recordReversed: env.recordReversed, heldAccountIds })
+    await env.act('1', 'suspended')
+    await env.act('2', 'suspended')
+    await env.run([account('1'), account('2', { suspended: true }), account('3')])
+    expect(heldAccountIds).toHaveBeenCalledTimes(1)
+    expect(heldAccountIds).toHaveBeenCalledWith(expect.objectContaining({ among: ['1'] }))
+    // Nothing lifted: no call at all.
+    heldAccountIds.mockClear()
+    await env.run([account('2', { suspended: true }), account('3')])
+    expect(heldAccountIds).not.toHaveBeenCalled()
+  })
+
   it('leaves accounts the scan did not fetch alone', async () => {
     await env.act('1', 'suspended')
     await env.run([account('2')])

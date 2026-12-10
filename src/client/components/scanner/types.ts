@@ -31,6 +31,10 @@ export interface ScannerConfig {
   freeze_enabled: boolean
   suspend_threshold: number
   suspend_enabled: boolean
+  reject_threshold: number
+  reject_enabled: boolean
+  approve_threshold: number
+  approve_enabled: boolean
   max_account_age_days: number
   last_run_at: string | null
   last_run_accounts_checked: number
@@ -103,7 +107,7 @@ export interface ScanEntry {
   score: number
   raw_score?: number
   reasons: string[]
-  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended'
+  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended' | 'rejected' | 'approved'
   account_status: AccountStatus | null
   created_at: string
   domain: string | null
@@ -149,7 +153,7 @@ export interface AccountScanResult {
   score: number
   raw_score: number
   reasons: string[]
-  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended'
+  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended' | 'rejected' | 'approved'
   did_action: boolean
   account_status: AccountStatus
   scanned_at: number
@@ -167,6 +171,8 @@ export interface ScannerStatsPeriod {
   silenced: number
   frozen: number
   suspended: number
+  rejected: number
+  approved: number
   ipqs_api_calls: number
   ipqs_cache_hits: number
 }

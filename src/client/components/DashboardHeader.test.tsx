@@ -73,6 +73,16 @@ describe('DashboardHeader', () => {
     expect(screen.getByText(/Bot Scanner token storage.*keeps the stored Mastodon auth token.*pinned/)).toBeInTheDocument()
   })
 
+  it('names the features keeping the token', () => {
+    render(
+      <DashboardHeader
+        onNavigateHome={vi.fn()} onLogout={vi.fn()} isCurrentAuthedHost={false} onToggleNav={vi.fn()}
+        ephemeralTokenMode={false} tokenWillBeDeletedOnLogout={false} tokenKeptFor={['Bot scanner', 'Timeline scan']}
+      />,
+    )
+    expect(screen.getByText(/keeps the stored Mastodon auth token, because Bot scanner and Timeline scan use it\./)).toBeInTheDocument()
+  })
+
   it('shows an orange button and an "unused token" tooltip when in Store mode but nothing relies on the token', () => {
     render(
       <DashboardHeader

@@ -27,6 +27,48 @@ describe('scanner config', () => {
     ).run(instanceId, 'https://test.social', 'cid', 'csecret')
   })
 
+  describe('approve pending', () => {
+    it('defaults to off at 10', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.approve_enabled).toBe(false)
+      expect(config.approve_threshold).toBe(10)
+    })
+
+    it('is not turned on by the approval-mode activation default', () => {
+      db.enableRejectIfUnsaved(instanceId)
+      expect(db.getOrCreateScannerConfig(instanceId).approve_enabled).toBe(false)
+    })
+  })
+
+  describe('reject pending', () => {
+    it('defaults to off at 90', () => {
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.reject_enabled).toBe(false)
+      expect(config.reject_threshold).toBe(90)
+    })
+
+    it('round-trips a saved threshold and flag', () => {
+      db.updateScannerConfig(instanceId, { reject_enabled: true, reject_threshold: 80 })
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.reject_enabled).toBe(true)
+      expect(config.reject_threshold).toBe(80)
+    })
+
+    it('turns on for an unsaved setting and needs admin:write', () => {
+      db.updateScannerConfig(instanceId, { silence_enabled: false, freeze_enabled: false })
+      expect(db.enableRejectIfUnsaved(instanceId)).toBe(true)
+      expect(db.getOrCreateScannerConfig(instanceId).reject_enabled).toBe(true)
+      expect(db.getScannerUserIntent(instanceId).scanner_needs_admin_write).toBe(true)
+    })
+
+    it('leaves a saved setting alone', () => {
+      db.updateScannerConfig(instanceId, { reject_enabled: true })
+      db.updateScannerConfig(instanceId, { reject_enabled: false })
+      expect(db.enableRejectIfUnsaved(instanceId)).toBe(false)
+      expect(db.getOrCreateScannerConfig(instanceId).reject_enabled).toBe(false)
+    })
+  })
+
   describe('defaults', () => {
     it('creates default config on first access', () => {
       const config = db.getOrCreateScannerConfig(instanceId)
@@ -106,7 +148,10 @@ describe('scanner config', () => {
         misc_signals: '{not json',
       })
       const config = db.getOrCreateScannerConfig(instanceId)
-      expect(config.username_signals).toEqual({ ...DEFAULT_USERNAME_SIGNALS, hex: { enabled: false, score: 30 } })
+      expect(config.username_signals).toEqual({
+        ...DEFAULT_USERNAME_SIGNALS, hex: { enabled: false, score: 30 },
+        similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
+      })
       expect(config.email_signals.stopForumSpam).toEqual({ enabled: true, score: 90, useBlacklist: false, hashEmail: true })
       // A corrupt group falls back to the baseline, not to all-off.
       expect(config.misc_signals).toEqual(DEFAULT_MISC_SIGNALS)
@@ -164,7 +209,10 @@ describe('scanner config', () => {
       insertRow({ signal_baseline: '{not json' })
       const { config, baseline } = db.getScannerConfigWithBaseline(instanceId)
       expect(config.account_signals).toEqual(LEGACY_SIGNAL_BASELINE.account_signals)
-      expect(baseline.username_signals).toEqual(LEGACY_SIGNAL_BASELINE.username_signals)
+      expect(baseline.username_signals).toEqual({
+        ...LEGACY_SIGNAL_BASELINE.username_signals,
+        similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
+      })
     })
   })
 
@@ -580,7 +628,7 @@ describe('scanner config', () => {
       ['timezone string in suspend_threshold', 'suspend_threshold', 'America/New_York'],
       ['timezone string in freeze_threshold', 'freeze_threshold', 'America/New_York'],
       ['timezone string in silence_threshold', 'silence_threshold', 'America/New_York'],
-      ['text in a score column', 'suspicious_tlds_score', 'oops'],
+      ['text in max_account_age_days', 'max_account_age_days', 'oops'],
       ['text in interval_minutes', 'interval_minutes', 'five'],
     ])('nulls out %s', async (_desc, column, value) => {
       await writeRawInt(column, value)
@@ -591,11 +639,11 @@ describe('scanner config', () => {
 
     it('preserves valid integer values', async () => {
       await writeRawInt('suspend_threshold', 95)
-      await writeRawInt('suspicious_tlds_score', 30)
+      await writeRawInt('max_account_age_days', 30)
       const { sweepCorruptScannerIntegers } = await import('./schema.js')
       sweepCorruptScannerIntegers()
       expect(await readRaw('suspend_threshold')).toBe(95)
-      expect(await readRaw('suspicious_tlds_score')).toBe(30)
+      expect(await readRaw('max_account_age_days')).toBe(30)
     })
 
     it('leaves NULL columns untouched', async () => {
@@ -853,7 +901,7 @@ describe('scanner config', () => {
       db.updateScannerConfig(instanceId, { enabled: true, interval_minutes: 5 })
       setEntitlementsHook(() => ({
         scanIntervalFloorMinutes: 60, actionLogRetentionDays: null, webhookScanningEnabled: true, customListsEnabled: true, onboardingEnabled: true,
-          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true,
+          externalScanApiEnabled: true, scheduledScanningEnabled: true, notificationsEnabled: true, timelineScanEnabled: true,
       }))
       const [entry] = db.getScannerScheduleSnapshot()
       expect(entry.interval_minutes).toBe(60)

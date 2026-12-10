@@ -806,14 +806,14 @@ describe('onboarding config (master toggle + sending account)', () => {
 
   it('GET /config surfaces a warning set by the send loop', async () => {
     const { cookie, instanceId } = await env.seedSession()
-    env.db.setOnboardingLastSendWarning(instanceId, 'token lacks write:statuses scope')
+    await env.db.setOnboardingLastSendWarning(instanceId, 'token lacks write:statuses scope')
     const res = await request(env.app).get('/api/onboarding/config').set('Cookie', cookie)
     expect(res.body.last_send_warning).toBe('token lacks write:statuses scope')
   })
 
   it('POST /config clears an existing warning when a (possibly different) token is picked', async () => {
     const { cookie, instanceId, tokenId } = await env.seedSession()
-    env.db.setOnboardingLastSendWarning(instanceId, 'token lacks write:statuses scope')
+    await env.db.setOnboardingLastSendWarning(instanceId, 'token lacks write:statuses scope')
 
     const res = await request(env.app)
       .post('/api/onboarding/config')

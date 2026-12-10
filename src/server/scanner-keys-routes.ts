@@ -9,8 +9,16 @@ import { Router, Request, Response } from 'express'
 import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getLatestTokenForInstance, tokenBelongsToInstance } from './db/index.js'
 import { broadcastState } from './scanner.js'
 import { reportSettingChanges } from './setting-change-hooks.js'
+import { getRemoteSignalsStatus } from './signals-remote-hook.js'
 
 const router = Router()
+
+// GET /api/scanner/shared-signals — whether a Fediponics shared signals key
+// is set (FEDIPONICS_API_KEY) and how the API last answered each call.
+// The key itself is never returned.
+router.get('/shared-signals', (_req: Request, res: Response) => {
+  res.json(getRemoteSignalsStatus())
+})
 
 // GET /api/scanner/token — returns current token user and all available tokens
 router.get('/token', (req: Request, res: Response) => {

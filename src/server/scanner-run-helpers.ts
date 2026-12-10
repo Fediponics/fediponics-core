@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isServerError } from './scanner-mastodon.js'
+import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError } from './scanner-mastodon.js'
 import { scoreAccount, type ScoringOptions } from './scanner-scoring.js'
 import type { DryRunEntry, DomainDnsResult, IpReputationResult, IpqsEmailResult } from './scanner-types.js'
 import type { ScannerConfig } from './db/scanner-config.js'
@@ -8,22 +8,27 @@ import type { ScannerAction, ScannerActionTrigger, ScoredSignal } from '../share
 import { DEFAULT_ACTION_MESSAGES, interpolateActionMessage } from '../shared/scanner-defaults.js'
 import { SCAN_CONCURRENCY } from './scanner-constants.js'
 import type { InviteRequestBatch } from './scanner-scoring-account.js'
-import type { AccountScoreContribution } from './scanner-hooks.js'
+import type { AccountScoreContribution, ScoreBatchResult } from './scanner-hooks.js'
 
 export type AdminAccount = Parameters<typeof scoreAccount>[0] & { suspended: boolean; domain: string | null }
-export type Action = Extract<ScannerAction, 'silenced' | 'frozen' | 'suspended'> | 'none'
+// The silence/freeze/suspend steps; reject is separate (pending accounts only).
+export type LadderAction = Extract<ScannerAction, 'silenced' | 'frozen' | 'suspended'>
+export type Action = LadderAction | 'rejected' | 'approved' | 'none'
+// Moderation actions against the account (everything but an approve).
+export const isNegativeAction = (a: Action): a is LadderAction | 'rejected' => a !== 'none' && a !== 'approved'
 export type AccountStatus = {
   suspended: boolean; silenced: boolean; disabled: boolean; approved: boolean; confirmed: boolean
 }
+type DecisionState = { suspended: boolean; silenced: boolean; disabled: boolean; approved: boolean }
 
-export const ACTION_TYPE: Record<Exclude<Action, 'none'>, string> = {
+export const ACTION_TYPE: Record<LadderAction, string> = {
   suspended: 'suspend',
   frozen: 'disable',
   silenced: 'silence',
 }
 
 export function buildActionMessage(
-  action: Exclude<Action, 'none'>,
+  action: LadderAction,
   config: ScannerConfig,
   account: { username: string },
 ): string {
@@ -35,7 +40,7 @@ export function buildActionMessage(
   return interpolateActionMessage(template, { username: account.username })
 }
 
-// Combines a base scorer's uncapped raw_score with an optional cross-instance
+// Combines a base scorer's unfloored net_score with an optional cross-instance
 // (or other hook-supplied) contribution, then applies the single 0-100 cap.
 // Shared by runScan's per-account loop (scanner.ts) and scoreAccountForPreview
 // below so the two scan paths can't drift apart on this formula again — they
@@ -48,24 +53,106 @@ export function combineScore(
   return { score: Math.min(100, raw_score), raw_score }
 }
 
+export function approveHoldsFor(
+  accountId: string, serviceErrors: string[] | undefined, contrib: ScoreBatchResult | null, restricted = false,
+): ApproveHolds {
+  const hookMissed = contrib?.unscored?.has(accountId) === true
+  return { lookupsFailed: (serviceErrors?.length ?? 0) > 0 || hookMissed, restricted }
+}
+
+// The status after an approve that landed (Mastodon's approve also re-enables).
+export function statusAfterAction(status: AccountStatus, action: Action, landed: boolean): AccountStatus {
+  return landed && action === 'approved' ? { ...status, approved: true, disabled: false } : status
+}
+
 // Whether an action would have fired on the account's own score, without
 // the scoring hook's contribution.
 export function actionedWithoutHook(
   baseRawScore: number,
   config: ScannerConfig,
-  account: { suspended: boolean; silenced: boolean; disabled: boolean }
+  account: DecisionState
 ): boolean {
-  return decideAction(combineScore(baseRawScore, null).score, config, account) !== 'none'
+  return isNegativeAction(decideAction(combineScore(baseRawScore, null).score, config, account))
 }
 
+export const APPROVE_SKIPPED_REASON = 'Not auto-approved — a lookup failed, so the score may be missing signals'
+export const APPROVE_RESTRICTED_REASON = 'Not auto-approved — the account is limited or frozen, and approving it would lift that'
+
+// Reasons to leave an approve to a moderator. lookupsFailed: a failed lookup
+// scores as clean. restricted: Mastodon's approve would undo a freeze.
+export type ApproveHolds = { lookupsFailed?: boolean; restricted?: boolean }
+
+// With reject or approve on, an account awaiting approval is rejected,
+// approved or left for a moderator; silence/freeze/suspend wait until it's
+// approved.
 export function decideAction(
   score: number,
   config: ScannerConfig,
-  account: { suspended: boolean; silenced: boolean; disabled: boolean }
+  account: DecisionState,
+  holds: ApproveHolds = {},
 ): Action {
+  if ((config.reject_enabled || config.approve_enabled) && !account.approved) {
+    // A reject would delete a suspended account and free its username and email.
+    if (account.suspended) return 'none'
+    if (config.reject_enabled && score >= config.reject_threshold) return 'rejected'
+    if (config.approve_enabled && score <= config.approve_threshold && !holds.lookupsFailed && !holds.restricted) return 'approved'
+    return 'none'
+  }
+  return decideLadderAction(score, config, account)
+}
+
+// Why an approve was held back, or null when it wasn't.
+export function approveHeldReason(score: number, config: ScannerConfig, account: DecisionState, holds: ApproveHolds): string | null {
+  if (decideAction(score, config, account) !== 'approved') return null
+  return holds.restricted ? APPROVE_RESTRICTED_REASON : holds.lookupsFailed ? APPROVE_SKIPPED_REASON : null
+}
+
+// What we've seen of an account before: its latest logged action, and its
+// status at the last scan that stored it.
+export type AccountHistory = { latestLogged?: ScannerAction; previousStatus?: { disabled: boolean } }
+
+// Whether a disabled account was frozen. Mastodon also disables pending
+// accounts when it postpones confirmation emails, but those can't be confirmed
+// yet; an unconfirmed one counts only once logged frozen or seen turning disabled.
+export function frozenByModerator(
+  account: { disabled: boolean; approved: boolean; confirmed: boolean },
+  history: AccountHistory = {},
+): boolean {
+  return account.disabled && (account.approved || account.confirmed
+    || history.latestLogged === 'frozen' || history.previousStatus?.disabled === false)
+}
+
+// A limited or frozen pending account is left to a moderator: approving would lift it.
+export function restrictedWhilePending(
+  account: { silenced: boolean; disabled: boolean; approved: boolean; confirmed: boolean },
+  history: AccountHistory = {},
+): boolean {
+  return account.silenced || frozenByModerator(account, history)
+}
+
+function decideLadderAction(
+  score: number,
+  config: ScannerConfig,
+  account: { suspended: boolean; silenced: boolean; disabled: boolean }
+): LadderAction | 'none' {
   if (config.suspend_enabled && !account.suspended && score >= config.suspend_threshold) return 'suspended'
   if (config.freeze_enabled && !account.disabled && score >= config.freeze_threshold) return 'frozen'
   if (config.silence_enabled && !account.silenced && !account.disabled && score >= config.silence_threshold) return 'silenced'
+  return 'none'
+}
+
+const EVERYONE_ROLE_ID = '-99'
+
+// Roles are assigned by hand (and Mastodon refuses actions on ones that
+// outrank the token's), so never auto-action an account holding one.
+export function skipForAssignedRole(
+  action: Action,
+  account: { role?: { id: string; name: string } | null },
+  reasons: string[],
+): Action {
+  const role = account.role
+  if (action === 'none' || !role || role.id === EVERYONE_ROLE_ID) return action
+  reasons.push(`Action skipped — account holds ${role.name ? `the "${role.name}"` : 'an assigned'} role on this instance`)
   return 'none'
 }
 
@@ -102,7 +189,7 @@ export async function mapWithConcurrency<T, R>(
 // recorded/superseded, and writing again would let this guard and the
 // state-detection guard alternate spurious rows on every scan.
 export function reversalActionToRecord(
-  prevAction: Exclude<Action, 'none'>,
+  prevAction: LadderAction,
   latestLoggedAction: ScannerAction | undefined,
 ): 'unsuspended' | 'unsilenced' | 'unfrozen' | null {
   const reversalAction =
@@ -171,7 +258,9 @@ export async function scoreAccountForPreview(params: {
   seenIps: Map<string, number>
   seenDisplayNames: Map<string, number>
   inviteBatch: InviteRequestBatch
-  crossInstanceContrib: Map<string, AccountScoreContribution> | null
+  batchUsernames?: readonly string[]
+  crossInstanceContrib: ScoreBatchResult | null
+  history?: AccountHistory
 }): Promise<{
   previewEntry: DryRunEntry
   ipqs_api_calls: number
@@ -191,21 +280,31 @@ export async function scoreAccountForPreview(params: {
   ipCountryCode: string | null
   dns: DomainDnsResult | null
 }> {
-  const { account, instanceLanguage, instanceUrl, accessToken, config, scoringOptions, seenIps, seenDisplayNames, inviteBatch, crossInstanceContrib } = params
+  const {
+    account, instanceLanguage, instanceUrl, accessToken, config, scoringOptions,
+    seenIps, seenDisplayNames, inviteBatch, batchUsernames, crossInstanceContrib,
+  } = params
 
   const {
-    raw_score: baseRawScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
+    raw_score: baseRawScore, net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
     service_errors, ip_country_code, dns, ip_reputation, email_reputation,
-  } = await scoreAccount(account, instanceLanguage, instanceUrl, accessToken, config.timezone, seenIps, seenDisplayNames, scoringOptions, inviteBatch)
+  } = await scoreAccount(
+    account, instanceLanguage, instanceUrl, accessToken, config.timezone,
+    seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames,
+  )
 
   const contrib = crossInstanceContrib?.get(account.id)
-  const { score, raw_score } = combineScore(baseRawScore, contrib)
+  const { score, raw_score } = combineScore(baseNetScore, contrib)
   if (contrib) { reasons.push(...contrib.reasons); signals.push(...contrib.signals) }
 
   // Pass suspended:false so an already-suspended account still gets a
   // 'suspended' prediction in this preview-only path (it's an admin-tool
   // query, not a scan).
-  const action = decideAction(score, config, { suspended: false, silenced: account.silenced, disabled: account.disabled })
+  const decisionState = { suspended: false, silenced: account.silenced, disabled: account.disabled, approved: account.approved }
+  const holds = approveHoldsFor(account.id, service_errors, crossInstanceContrib, restrictedWhilePending(account, params.history))
+  const held = approveHeldReason(score, config, decisionState, holds)
+  if (held) reasons.push(held)
+  const action = skipForAssignedRole(decideAction(score, config, decisionState, holds), account, reasons)
 
   const accountStatus: AccountStatus = {
     suspended: account.suspended,
@@ -235,11 +334,12 @@ const ACTION_STATUS_FIELD = {
   suspended: 'suspended',
   frozen: 'disabled',
   silenced: 'silenced',
-} as const satisfies Record<Exclude<Action, 'none'>, keyof AccountStatus>
+  approved: 'approved',
+} as const satisfies Record<LadderAction | 'approved', keyof AccountStatus>
 
 // Whether the account is now in the state `action` sets, having not been
-// before. A lookup failure other than a rate limit counts as "no" so the
-// original error is reported.
+// before; for a reject, whether the account is gone. A lookup failure other
+// than a rate limit counts as "no" so the original error is reported.
 async function actionLanded(
   instance_url: string,
   access_token: string,
@@ -247,14 +347,14 @@ async function actionLanded(
   action: Exclude<Action, 'none'>,
   before: AccountStatus,
 ): Promise<boolean> {
-  const field = ACTION_STATUS_FIELD[action]
-  if (before[field]) return false
+  const field = action === 'rejected' ? null : ACTION_STATUS_FIELD[action]
+  if (field && before[field]) return false
   try {
     const { data } = await mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${accountId}`)
-    return (data as Partial<AccountStatus>)[field] === true
+    return field != null && (data as Partial<AccountStatus>)[field] === true
   } catch (err) {
     if (err instanceof RateLimitError) throw err
-    return false
+    return field == null && isRecordNotFoundError(err)
   }
 }
 
@@ -289,12 +389,18 @@ export async function applyAccountAction(
   ipReputation: IpReputationResult | null = null,
   emailReputation: IpqsEmailResult | null = null,
 ): Promise<{ didAction: boolean; scopeError: boolean }> {
-  const type = ACTION_TYPE[action]
-  const text = buildActionMessage(action, config, account)
+  const rejecting = action === 'rejected'
+  const approving = action === 'approved'
+  const type = rejecting ? 'reject' : approving ? 'approve' : ACTION_TYPE[action]
+  const request = rejecting || approving
+    ? () => mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/${type}`, 'POST', {})
+    : () => mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text: buildActionMessage(action, config, account) })
+  const done = (didAction: boolean, scopeError = false) => ({ didAction, scopeError })
   const recordApplied = async () => {
     // An account we just actioned must never be onboarded — drop it from
-    // the queue here, saving the onboarding tick a per-account fetch.
-    deleteSignupQueueEntriesForAccount(instanceId, account.id)
+    // the queue here, saving the onboarding tick a per-account fetch. An
+    // approved one is exactly who onboarding is for.
+    if (!approving) deleteSignupQueueEntriesForAccount(instanceId, account.id)
     await recordScannerAction({
       instanceId,
       accountId: account.id,
@@ -308,48 +414,64 @@ export async function applyAccountAction(
       rawScore: raw_score,
       ipCountry,
       beforeState: accountStatus,
-      thresholds: { silence: config.silence_threshold, freeze: config.freeze_threshold, suspend: config.suspend_threshold },
+      thresholds: {
+        silence: config.silence_threshold, freeze: config.freeze_threshold, suspend: config.suspend_threshold,
+        ...(rejecting ? { reject: config.reject_threshold } : {}),
+        ...(approving ? { approve: config.approve_threshold } : {}),
+      },
       dns,
       ipReputation,
       emailReputation,
     })
   }
   try {
-    await runActionSerially(instanceId, () => mastodonRequest(instance_url, access_token, `/api/v1/admin/accounts/${account.id}/action`, 'POST', { type, text }))
+    await runActionSerially(instanceId, request)
     await recordApplied()
-    return { didAction: true, scopeError: false }
+    return done(true)
   } catch (err) {
     if (err instanceof RateLimitError) throw err
     if (err instanceof Error && err.name === 'TimeoutError') {
       console.warn(`[scanner:${instanceId}] Mastodon action POST timed out for ${account.username}`)
-      return { didAction: false, scopeError: false }
+      return done(false)
     }
     // A 403 "outside authorized scopes" means the token lacks admin:write
     // — token-wide, not per-account, so don't spam Sentry; the caller
     // surfaces one warning.
     if (isOutsideScopesError(err)) {
       console.warn(`[scanner:${instanceId}] Account action skipped — token lacks admin:write scope`)
-      return { didAction: false, scopeError: true }
+      return done(false, true)
     }
     // A pre-existing duplicate email on the instance, not a bug on our end
     // or anything a retry fixes — skip it without Sentry noise.
     if (isDuplicateEmailError(err)) {
       console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — instance reports a duplicate email on this account`)
-      return { didAction: false, scopeError: false }
+      return done(false)
     }
     // The account is already gone by the time we act on it — actioned or
     // deleted directly on the instance in the window since our lookup.
     // Not a bug on our end or anything a retry fixes.
     if (isRecordNotFoundError(err)) {
       console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — account no longer exists on the instance`)
-      return { didAction: false, scopeError: false }
+      return done(false)
+    }
+    if (isNotPermittedError(err)) {
+      // Mastodon refuses to approve or reject an approved account: a moderator
+      // got there first, and the account.approved rescan (or the next scan) takes over.
+      if (approving || rejecting) {
+        console.warn(`[scanner:${instanceId}] ${type} skipped for ${account.username} — no longer awaiting approval on the instance`)
+        return done(false)
+      }
+      // The target's role outranks the token owner's (a role assigned since
+      // our listing fetch). Not a bug on our end or anything a retry fixes.
+      console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — the instance refused it (account's role outranks the token's)`)
+      return done(false)
     }
     // Mastodon commits the action before its follow-up jobs, so a 5xx can
     // still mean it landed — check, or the next scan credits it to a moderator.
     if (isServerError(err) && await actionLanded(instance_url, access_token, account.id, action, accountStatus)) {
       console.warn(`[scanner:${instanceId}] Mastodon returned an error actioning ${account.username}, but the ${type} was applied — recording it`)
       await recordApplied()
-      return { didAction: true, scopeError: false }
+      return done(true)
     }
     console.error(`[scanner:${instanceId}] Failed to action account ${account.username}:`, err)
     Sentry.withScope(scope => {
@@ -358,7 +480,7 @@ export async function applyAccountAction(
       scope.setTag('action', type)
       Sentry.captureException(err)
     })
-    return { didAction: false, scopeError: false }
+    return done(false)
   }
 }
 

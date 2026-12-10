@@ -7,7 +7,6 @@ import { IntervalSelect } from './IntervalSelect.tsx'
 import { OptionDropdown } from './OptionDropdown.tsx'
 
 export function TriggerModeSection({
-  instanceUrl,
   intervalEnabled, setIntervalEnabled,
   intervalMin, setIntervalMin,
   intervalOptions = [5, 10, 15, 20, 30, 60, 90, 120],
@@ -19,7 +18,6 @@ export function TriggerModeSection({
   setEphemeralTokenMode,
   automaticScanningEnabled,
 }: {
-  instanceUrl: string
   intervalEnabled: boolean; setIntervalEnabled: (v: boolean) => void
   intervalMin: number; setIntervalMin: (v: number) => void
   // Every choice to offer, including ones a lower tier doesn't get (IntervalSelect locks those, not this list).
@@ -86,7 +84,7 @@ export function TriggerModeSection({
           ephemeral info content — those triggers can't run without a stored
           token, so showing them disabled is just noise. */}
       {ephemeralTokenMode ? (
-        <EphemeralModeInfo instanceUrl={instanceUrl} />
+        <EphemeralModeInfo />
       ) : (
         <div className="border border-gray-100 rounded-lg divide-y divide-gray-100">
         {/* Interval polling */}

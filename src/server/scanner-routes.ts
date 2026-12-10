@@ -12,7 +12,7 @@ import { changedChecks, type EmailSignalsConfig } from '../shared/scanner-signal
 import { SCANNER_CONFIG_DEFAULTS as D, MAX_ACCOUNT_AGE_DAYS_LIMIT } from './db/scanner-config-defaults.js'
 import { tokenHasScope } from '../shared/scope.js'
 import {
-  stored, applyBool, applyIntInRange, isValidTimezone, mergeFlatSignalGroups, keepStoredStopForumSpamOptions,
+  stored, applyBool, applyIntInRange, isValidTimezone, validatePendingThresholds, mergeFlatSignalGroups, keepStoredStopForumSpamOptions,
   CUSTOM_LIST_FIELDS, applyStringArray, NESTED_SIGNAL_GROUPS, resolveNestedSignalGroup,
   validateAndNormalizeThresholds, isValidCommercialKeywordLists, isValidCustomKeywordGroups,
   applyBuiltInCommercialKeywordListChanges, buildPreviewConfig,
@@ -133,6 +133,14 @@ router.post('/config', (req: Request, res: Response) => {
   applyBool(wpPatch, body.freeze_enabled, 'freeze_enabled', D.freeze_enabled)
   if (suspend !== prevConfig.suspend_threshold) patch.suspend_threshold = stored(suspend, D.suspend_threshold)
   applyBool(wpPatch, body.suspend_enabled, 'suspend_enabled', D.suspend_enabled)
+  // Reject applies only to pending accounts, so it sits outside the strict order above.
+  applyIntInRange(wpPatch, body.reject_threshold, 'reject_threshold', 1, 100, D.reject_threshold)
+  // Saved even when it's the default, so enableRejectIfUnsaved respects a chosen "off".
+  if (typeof body.reject_enabled === 'boolean') patch.reject_enabled = body.reject_enabled
+  applyIntInRange(wpPatch, body.approve_threshold, 'approve_threshold', 0, 99, D.approve_threshold)
+  applyBool(wpPatch, body.approve_enabled, 'approve_enabled', D.approve_enabled)
+  const pendingError = validatePendingThresholds(body, prevConfig)
+  if (pendingError) { res.status(400).json({ error: pendingError }); return }
 
   applyIntInRange(wpPatch, body.max_account_age_days, 'max_account_age_days', 1, MAX_ACCOUNT_AGE_DAYS_LIMIT, D.max_account_age_days)
   if ('timezone' in body) {
@@ -214,7 +222,10 @@ router.post('/config', (req: Request, res: Response) => {
   const effectiveSilenceEnabled = typeof body.silence_enabled === 'boolean' ? body.silence_enabled : prevConfig.silence_enabled
   const effectiveFreezeEnabled = typeof body.freeze_enabled === 'boolean' ? body.freeze_enabled : prevConfig.freeze_enabled
   const effectiveSuspendEnabled = typeof body.suspend_enabled === 'boolean' ? body.suspend_enabled : prevConfig.suspend_enabled
-  const enablingAutoAction = effectiveSilenceEnabled === true || effectiveFreezeEnabled === true || effectiveSuspendEnabled === true
+  const effectiveRejectEnabled = typeof body.reject_enabled === 'boolean' ? body.reject_enabled : prevConfig.reject_enabled
+  const effectiveApproveEnabled = typeof body.approve_enabled === 'boolean' ? body.approve_enabled : prevConfig.approve_enabled
+  const enablingAutoAction = effectiveSilenceEnabled === true || effectiveFreezeEnabled === true
+    || effectiveSuspendEnabled === true || effectiveRejectEnabled === true || effectiveApproveEnabled === true
   if (enablingAutoAction && !willBeEphemeral && willBeEnabled) {
     const scannerToken = getLatestTokenForInstance(instanceId)
     const needsAdminWrite = !tokenHasScope(scannerToken?.scope, 'admin:write')

@@ -55,8 +55,10 @@ export function KeywordListRow({
             <div className="flex items-center gap-2 shrink-0">
               {list.enabled && (
                 <>
-                  <label className="text-xs text-gray-500">Score/match</label>
-                  <ScoreInput value={list.score} onChange={(v) => onChange({ ...list, score: v })} />
+                  <span className="text-xs text-gray-500 whitespace-nowrap">Points per match</span>
+                  <span title="Raise the account's spam score by this much for each match (1–100)." className="flex">
+                    <ScoreInput value={list.score} aria-label="Points added per match" onChange={(v) => onChange({ ...list, score: v })} />
+                  </span>
                 </>
               )}
               {!isBuiltIn && (

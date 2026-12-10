@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express'
-import db, { isFirstAppUser, hashSessionId, signOutToken } from '../db/index.js'
+import db, { isFirstAppUser, hashSessionId, signOutToken, logSessionsEnded } from '../db/index.js'
 import { newId } from '../db/ids.js'
 import { getAppRole, requireAppAdminOrOwner } from '../auth-roles.js'
 import { getSessionIdFromRequest } from '../session-cookie.js'
@@ -123,7 +123,8 @@ router.delete('/app/sessions/:tokenId', (req: Request, res: Response) => {
   const token = db.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)
   if (!token) { res.status(404).json({ error: 'Token not found' }); return }
   if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId)])) return
-  db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+  const { changes } = db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
+  logSessionsEnded('sessions revoked by an app admin', changes, `token ${tokenId}`)
   res.json({ ok: true })
 })
 
@@ -141,7 +142,7 @@ router.delete('/app/tokens/:tokenId', (req: Request, res: Response) => {
   if (!db.prepare('SELECT 1 FROM tokens WHERE id = ?').get(tokenId)) { res.status(404).json({ error: 'Token not found' }); return }
   // Signed out, not deleted: the row keeps them the same app user on re-auth,
   // but they act for no one until they sign in again.
-  signOutToken(tokenId, { forfeitStaffEvidence: true })
+  signOutToken(tokenId, { forfeitStaffEvidence: true, reason: 'signed out by an app admin' })
   res.json({ ok: true })
 })
 
@@ -180,13 +181,14 @@ router.post('/app/blocked', (req: Request, res: Response) => {
     WHERE t.username = ? AND i.instance_url = ?
   `).all(username, instanceUrl) as { app_user_id: string | null }[]
   if (!mayActOnAppUsers(req, res, targets.map(t => t.app_user_id))) return
-  db.prepare(`
+  const { changes } = db.prepare(`
     DELETE FROM sessions WHERE token_id IN (
       SELECT t.id FROM tokens t
       JOIN instances i ON t.instance_id = i.id
       WHERE t.username = ? AND i.instance_url = ?
     )
   `).run(username, instanceUrl)
+  logSessionsEnded('blocked by an app admin', changes, `token ${target.id}`)
   // created_at is bound explicitly rather than left to the column's
   // DEFAULT (unixepoch()) — an omitted column left for ON CONFLICT's
   // excluded.<col> to reference still resolves through that DB-side "now"

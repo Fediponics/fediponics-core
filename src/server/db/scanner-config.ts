@@ -22,6 +22,10 @@ export interface ScannerConfig {
   freeze_enabled: boolean
   suspend_threshold: number
   suspend_enabled: boolean
+  reject_threshold: number
+  reject_enabled: boolean
+  approve_threshold: number
+  approve_enabled: boolean
   max_account_age_days: number
   last_run_at: number | null
   timezone: string | null
@@ -98,6 +102,9 @@ export function recordScanRun(instanceId: string, stats: {
   silenced: number
   frozen: number
   suspended: number
+  rejected: number
+  // Not counted in `actioned`, which is negative actions only.
+  approved: number
   ipqs_api_calls: number
   ipqs_cache_hits: number
 }, timezone: string | null): void {
@@ -106,8 +113,9 @@ export function recordScanRun(instanceId: string, stats: {
     : new Date().toISOString().slice(0, 10)
   db.prepare(`
     INSERT INTO scanner_daily_stats
-      (instance_id, date, runs, accounts_checked, accounts_actioned, accounts_silenced, accounts_frozen, accounts_suspended, ipqs_api_calls, ipqs_cache_hits)
-    VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+      (instance_id, date, runs, accounts_checked, accounts_actioned, accounts_silenced, accounts_frozen, accounts_suspended,
+       accounts_rejected, accounts_approved, ipqs_api_calls, ipqs_cache_hits)
+    VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (instance_id, date) DO UPDATE SET
       runs               = runs               + 1,
       accounts_checked   = accounts_checked   + excluded.accounts_checked,
@@ -115,9 +123,24 @@ export function recordScanRun(instanceId: string, stats: {
       accounts_silenced  = accounts_silenced  + excluded.accounts_silenced,
       accounts_frozen    = accounts_frozen    + excluded.accounts_frozen,
       accounts_suspended = accounts_suspended + excluded.accounts_suspended,
+      accounts_rejected  = accounts_rejected  + excluded.accounts_rejected,
+      accounts_approved  = accounts_approved  + excluded.accounts_approved,
       ipqs_api_calls     = ipqs_api_calls     + excluded.ipqs_api_calls,
       ipqs_cache_hits    = ipqs_cache_hits    + excluded.ipqs_cache_hits
-  `).run(instanceId, date, stats.checked, stats.actioned, stats.silenced, stats.frozen, stats.suspended, stats.ipqs_api_calls, stats.ipqs_cache_hits)
+  `).run(
+    instanceId, date, stats.checked, stats.actioned, stats.silenced, stats.frozen, stats.suspended,
+    stats.rejected, stats.approved, stats.ipqs_api_calls, stats.ipqs_cache_hits,
+  )
+}
+
+// At an instance's first activation: an approval-mode instance starts with
+// reject on, unless the setting has already been saved.
+export function enableRejectIfUnsaved(instanceId: string): boolean {
+  ensureScannerConfigRow(instanceId)
+  const changed = db.prepare('UPDATE bot_scanner_config SET reject_enabled = 1 WHERE instance_id = ? AND reject_enabled IS NULL')
+    .run(instanceId).changes === 1
+  if (changed) recomputeScannerWriteIntent(instanceId)
+  return changed
 }
 
 // NULL is normal ("use the default"). Any other non-integer value
@@ -316,6 +339,10 @@ function loadScannerConfig(instanceId: string): { config: ScannerConfig; baselin
     freeze_enabled: rawFreezeOn,
     suspend_threshold: repaired.suspend,
     suspend_enabled: rawSuspendOn,
+    reject_threshold: Math.min(100, Math.max(1, safeInt(row.reject_threshold, 'reject_threshold') ?? D.reject_threshold)),
+    reject_enabled: Boolean(row.reject_enabled ?? D.reject_enabled),
+    approve_threshold: Math.min(99, Math.max(0, safeInt(row.approve_threshold, 'approve_threshold') ?? D.approve_threshold)),
+    approve_enabled: Boolean(row.approve_enabled ?? D.approve_enabled),
     max_account_age_days: Math.min(safeInt(row.max_account_age_days, 'max_account_age_days') ?? D.max_account_age_days, MAX_ACCOUNT_AGE_DAYS_LIMIT),
     last_run_at: row.last_run_at as number | null,
     timezone: row.timezone as string | null,
@@ -439,7 +466,7 @@ function hasEnabledOnboardingPosts(instanceId: string): boolean {
 // post's `enabled` change (invisible to the patch-based trigger).
 export function recomputeScannerWriteIntent(instanceId: string): void {
   const c = getOrCreateScannerConfig(instanceId)
-  const needsAdminWrite = Boolean(c.silence_enabled || c.freeze_enabled || c.suspend_enabled)
+  const needsAdminWrite = Boolean(c.silence_enabled || c.freeze_enabled || c.suspend_enabled || c.reject_enabled || c.approve_enabled)
   const needsWriteStatuses = hasEnabledOnboardingPosts(instanceId)
   db.prepare('UPDATE bot_scanner_config SET scanner_needs_admin_write = ?, scanner_needs_write_statuses = ? WHERE instance_id = ?')
     .run(needsAdminWrite ? 1 : 0, needsWriteStatuses ? 1 : 0, instanceId)
@@ -447,7 +474,7 @@ export function recomputeScannerWriteIntent(instanceId: string): void {
 
 // Columns whose change requires recomputing write-intent flags.
 const WRITE_INTENT_COLUMNS = new Set([
-  'silence_enabled', 'freeze_enabled', 'suspend_enabled',
+  'silence_enabled', 'freeze_enabled', 'suspend_enabled', 'reject_enabled', 'approve_enabled',
 ])
 export function patchAffectsWriteIntent(patch: Record<string, unknown>): boolean {
   for (const k of Object.keys(patch)) {

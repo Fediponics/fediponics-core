@@ -19,6 +19,8 @@ export interface AdminAccount {
   locale?: string | null
   invite_request: string | null
   invited_by_account: { id: string; username: string; domain: string | null; acct: string } | null
+  // Users without an assigned role get Mastodon's built-in "everyone" role (id "-99").
+  role?: { id: string; name: string } | null
   account: {
     display_name: string
     note: string
@@ -48,6 +50,9 @@ export interface MastodonStatus {
 export interface ScoreResult {
   score: number
   raw_score: number
+  // Unfloored sum (can be negative), so combineScore applies the 0 floor only
+  // after hook contributions; otherwise a negative signal is lost before them.
+  net_score: number
   reasons: string[]
   // Machine-readable form of the fired signals, parallel to `reasons`. Persisted
   // to the action log as scan_signals so stats can group by signal key.
@@ -86,7 +91,7 @@ export interface DryRunEntry {
   score: number
   raw_score: number
   reasons: string[]
-  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended'
+  predicted_action: 'none' | 'silenced' | 'frozen' | 'suspended' | 'rejected' | 'approved'
   account_status: { suspended: boolean; silenced: boolean; disabled: boolean; approved: boolean; confirmed: boolean }
   created_at: string
   domain: string | null

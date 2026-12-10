@@ -93,7 +93,9 @@ async function setup() {
   const instanceId = globalThis.crypto.randomUUID();
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://example.social', 'cid', 'csec')
 
-  rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(globalThis.crypto.randomUUID(), instanceId, encrypt('test-token'), 'Bearer', 'read write admin:read')
+  const { tokenContext } = await import('./db/encryption-contexts.js')
+  const tokenId = globalThis.crypto.randomUUID()
+  rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read')
 
   const { runScan } = await import('./scanner.js')
   return { db, instanceId, runScan }
@@ -297,6 +299,122 @@ describe('scan results commit', () => {
     expect(held.has(oneAccount.id)).toBe(true)
     expect(recordReversed).not.toHaveBeenCalled()
     setScannerScoringHook(null)
+  })
+
+  describe('auto-approve', () => {
+    const pending = { ...oneAccount, approved: false }
+    async function approveScan(
+      account: typeof pending, scoreBatch = async () => new Map(),
+      before?: (db: Awaited<ReturnType<typeof setup>>['db'], instanceId: string) => Promise<void>,
+    ) {
+      const { db, instanceId, runScan } = await setup()
+      db.updateScannerConfig(instanceId, { enabled: true, approve_enabled: true, approve_threshold: 99 })
+      await before?.(db, instanceId)
+      const recordActioned = vi.fn(async () => {})
+      const { setScannerScoringHook } = await import('./scanner-hooks.js')
+      setScannerScoringHook({ scoreBatch, recordActioned })
+      const fetchMock = mockFetch([
+        { match: 'admin/accounts?limit=1', status: 200, body: [] },
+        { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+        { match: `/accounts/${account.id}`, status: 200, body: { ...account, approved: true } },
+        { match: '/api/v1/admin/accounts', status: 200, body: [account] },
+      ])
+      vi.stubGlobal('fetch', fetchMock)
+      const result = await runScan(instanceId)
+      setScannerScoringHook(null)
+      const approveCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/approve'))
+      const stored = db.default.prepare('SELECT acc_approved, predicted_action FROM account_scan_results WHERE instance_id = ?').get(instanceId)
+      return { result, recordActioned, approveCalls, stored }
+    }
+
+    it('approves a clean pending account without adding it to the known-bad pool, and stores it as approved', async () => {
+      const { approveCalls, recordActioned, stored } = await approveScan(pending)
+      expect(approveCalls).toHaveLength(1)
+      expect(recordActioned).not.toHaveBeenCalled()
+      expect(stored).toEqual({ acc_approved: 1, predicted_action: 'approved' })
+    })
+
+    it('holds back when the shared-signals lookup failed', async () => {
+      const { failedScoreBatch } = await import('./scanner-hooks.js')
+      const { approveCalls } = await approveScan(pending, async () => failedScoreBatch([pending]))
+      expect(approveCalls).toHaveLength(0)
+    })
+
+    it('holds back for an account a moderator limited while it was pending', async () => {
+      const { approveCalls } = await approveScan({ ...pending, silenced: true })
+      expect(approveCalls).toHaveLength(0)
+    })
+
+    it('holds back for a frozen confirmed pending account, even on its first scan, since approving unfreezes it', async () => {
+      const { approveCalls } = await approveScan({ ...pending, disabled: true })
+      expect(approveCalls).toHaveLength(0)
+    })
+
+    it('approves an unconfirmed account Mastodon disabled at sign-up (postponed confirmation emails)', async () => {
+      const { approveCalls } = await approveScan({ ...pending, disabled: true, confirmed: false })
+      expect(approveCalls).toHaveLength(1)
+    })
+
+    it('still approves an account whose earlier freeze a moderator reversed', async () => {
+      const { approveCalls } = await approveScan(pending, undefined, async (db, instanceId) => {
+        await db.recordScannerAction({ instanceId, accountId: pending.id, action: 'frozen', source: 'scanner', username: pending.username, score: 80, notify: false })
+      })
+      expect(approveCalls).toHaveLength(1)
+    })
+  })
+
+  describe('pending accounts', () => {
+    const pending = { ...oneAccount, approved: false }
+    const logged = (db: Awaited<ReturnType<typeof setup>>['db'], instanceId: string) =>
+      db.default.prepare('SELECT action, source FROM scanner_actions WHERE instance_id = ? ORDER BY id').all(instanceId)
+    const stored = (db: Awaited<ReturnType<typeof setup>>['db'], instanceId: string) =>
+      db.default.prepare('SELECT predicted_action, did_action, acc_approved FROM account_scan_results WHERE instance_id = ?').get(instanceId)
+
+    it("doesn't log a pending account Mastodon disabled at sign-up as a moderator freeze", async () => {
+      const { db, instanceId, runScan } = await setup()
+      db.updateScannerConfig(instanceId, { enabled: true })
+      vi.stubGlobal('fetch', mockFetch([
+        { match: 'admin/accounts?limit=1', status: 200, body: [] },
+        { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+        { match: '/api/v1/admin/accounts', status: 200, body: [{ ...pending, disabled: true, confirmed: false }] },
+      ]))
+      await runScan(instanceId)
+      expect(logged(db, instanceId)).toEqual([])
+      expect(stored(db, instanceId)).toMatchObject({ predicted_action: 'none' })
+    })
+
+    it('does log one that turned disabled since the last scan', async () => {
+      const { db, instanceId, runScan } = await setup()
+      db.updateScannerConfig(instanceId, { enabled: true })
+      const scanWith = async (account: typeof pending) => {
+        vi.stubGlobal('fetch', mockFetch([
+          { match: 'admin/accounts?limit=1', status: 200, body: [] },
+          { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+          { match: '/api/v1/admin/accounts', status: 200, body: [account] },
+        ]))
+        await runScan(instanceId)
+      }
+      // Unconfirmed, so only seeing it turn disabled marks it a freeze.
+      await scanWith({ ...pending, confirmed: false })
+      await scanWith({ ...pending, disabled: true, confirmed: false })
+      expect(logged(db, instanceId)).toEqual([{ action: 'frozen', source: 'admin' }])
+    })
+
+    it('counts and logs nothing when Mastodon refuses a reject', async () => {
+      const { db, instanceId, runScan } = await setup()
+      db.updateScannerConfig(instanceId, { enabled: true, reject_enabled: true, reject_threshold: 1 })
+      const fetchMock = mockFetch([
+        { match: 'admin/accounts?limit=1', status: 200, body: [] },
+        { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+        { match: '/reject', status: 403, body: { error: 'This action is not allowed' }, text: '{"error":"This action is not allowed"}' },
+        { match: '/api/v1/admin/accounts', status: 200, body: [pending] },
+      ])
+      vi.stubGlobal('fetch', fetchMock)
+      expect((await runScan(instanceId)).actioned).toBe(0)
+      expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/reject'))).toBe(true)
+      expect(stored(db, instanceId)).toMatchObject({ did_action: 0 })
+      expect(logged(db, instanceId)).toEqual([])
+    })
   })
 
   it('does not read its own escalation of a held account as an admin reversal', async () => {

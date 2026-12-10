@@ -9,10 +9,13 @@ export interface ClientEntitlements {
   customLists: boolean
   scannerStats: boolean
   notifications: boolean
+  timelineScan: boolean
 }
 
 export interface AuthStatus {
   authenticated: boolean
+  // This browser had a session that has since ended.
+  signed_out?: boolean
   instance_url?: string
   username?: string
   scope?: string
@@ -24,4 +27,8 @@ export interface AuthStatus {
   subscription_active?: boolean
   // SaaS-only: unix seconds of the instance's first activation; null if not activated.
   instance_activated_at?: number | null
+  // Switched on with an account it can run as now: the tab's green dot.
+  timeline_scan_active?: boolean
+  // Switched on (even if blocked), or with matches awaiting review: the tab's badge.
+  timeline_scan_in_use?: boolean
 }

@@ -31,6 +31,12 @@ export function useScannerFormState() {
   const [suspendThreshold, setSuspendThreshold] = useState(90)
   const [suspendEnabled, setSuspendEnabled] = useState(false)
   const [showSuspendWarning, setShowSuspendWarning] = useState(false)
+  const [rejectThreshold, setRejectThreshold] = useState(90)
+  const [rejectEnabled, setRejectEnabled] = useState(false)
+  const [showRejectWarning, setShowRejectWarning] = useState(false)
+  const [approveThreshold, setApproveThreshold] = useState(10)
+  const [approveEnabled, setApproveEnabled] = useState(false)
+  const [showApproveWarning, setShowApproveWarning] = useState(false)
   const [maxAccountAgeDays, setMaxAccountAgeDays] = useState(7)
   const [timezone, setTimezone] = useState<string>('')
   const [suspiciousTldsEnabled, setSuspiciousTldsEnabled] = useState(true)
@@ -139,6 +145,10 @@ export function useScannerFormState() {
     setFreezeEnabled(data.freeze_enabled)
     setSuspendThreshold(data.suspend_threshold)
     setSuspendEnabled(data.suspend_enabled)
+    setRejectThreshold(data.reject_threshold)
+    setRejectEnabled(data.reject_enabled)
+    setApproveThreshold(data.approve_threshold)
+    setApproveEnabled(data.approve_enabled)
     setMaxAccountAgeDays(data.max_account_age_days)
     setTimezone(data.timezone ?? '')
     setSuspiciousTldsEnabled(data.misc_signals.suspiciousTlds.enabled)
@@ -262,6 +272,29 @@ export function useScannerFormState() {
     setShowSuspendWarning(false)
   }
 
+  const toggleReject = () => {
+    if (!rejectEnabled) setShowRejectWarning(true)
+    else setRejectEnabled(false)
+  }
+
+  // Approve must stay below reject; enabling either nudges its threshold clear of the other.
+  const confirmEnableReject = () => {
+    if (approveEnabled && rejectThreshold <= approveThreshold) setRejectThreshold(Math.min(100, approveThreshold + 1))
+    setRejectEnabled(true)
+    setShowRejectWarning(false)
+  }
+
+  const toggleApprove = () => {
+    if (!approveEnabled) setShowApproveWarning(true)
+    else setApproveEnabled(false)
+  }
+
+  const confirmEnableApprove = () => {
+    if (rejectEnabled && approveThreshold >= rejectThreshold) setApproveThreshold(Math.max(0, rejectThreshold - 1))
+    setApproveEnabled(true)
+    setShowApproveWarning(false)
+  }
+
   const computeIsDirty = (config: ScannerConfig | null): boolean => config !== null && (
     intervalEnabled !== config.interval_enabled ||
     intervalMin !== config.interval_minutes ||
@@ -271,6 +304,10 @@ export function useScannerFormState() {
     freezeEnabled !== config.freeze_enabled ||
     suspendThreshold !== config.suspend_threshold ||
     suspendEnabled !== config.suspend_enabled ||
+    rejectThreshold !== config.reject_threshold ||
+    rejectEnabled !== config.reject_enabled ||
+    approveThreshold !== config.approve_threshold ||
+    approveEnabled !== config.approve_enabled ||
     maxAccountAgeDays !== config.max_account_age_days ||
     timezone !== (config.timezone ?? '') ||
     suspiciousTldsEnabled !== config.misc_signals.suspiciousTlds.enabled ||
@@ -369,6 +406,8 @@ export function useScannerFormState() {
     silence_threshold: silenceThreshold, silence_enabled: silenceEnabled,
     freeze_threshold: freezeThreshold, freeze_enabled: freezeEnabled,
     suspend_threshold: suspendThreshold, suspend_enabled: suspendEnabled,
+    reject_threshold: rejectThreshold, reject_enabled: rejectEnabled,
+    approve_threshold: approveThreshold, approve_enabled: approveEnabled,
     max_account_age_days: maxAccountAgeDays,
     timezone: timezone || null,
     suspicious_tlds_custom: useCustomTlds
@@ -460,6 +499,12 @@ export function useScannerFormState() {
     suspendThreshold, setSuspendThreshold,
     suspendEnabled, setSuspendEnabled,
     showSuspendWarning, setShowSuspendWarning,
+    rejectThreshold, setRejectThreshold,
+    rejectEnabled, setRejectEnabled,
+    showRejectWarning, setShowRejectWarning,
+    approveThreshold, setApproveThreshold,
+    approveEnabled, setApproveEnabled,
+    showApproveWarning, setShowApproveWarning,
     maxAccountAgeDays, setMaxAccountAgeDays,
     timezone, setTimezone,
     // tld / domain / keyword settings
@@ -544,6 +589,10 @@ export function useScannerFormState() {
     toggleFreeze,
     toggleSuspend,
     confirmEnableSuspend,
+    toggleReject,
+    confirmEnableReject,
+    toggleApprove,
+    confirmEnableApprove,
     computeIsDirty,
     buildPayload,
   }

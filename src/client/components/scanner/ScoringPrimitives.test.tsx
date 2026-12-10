@@ -109,6 +109,43 @@ describe('ScoreInput', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('never commits or clamps a non-finite number', () => {
+    const onChange = vi.fn()
+    render(<ScoreInput value={42} onChange={onChange} />)
+    const input = screen.getByRole('spinbutton')
+    // jsdom sanitizes "1e400" on a number input, so feed the handler directly.
+    Object.defineProperty(input, 'value', { configurable: true, get: () => '1e400', set: () => {} })
+    fireEvent.change(input)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('defaults min/max to 1/100', () => {
+    render(<ScoreInput value={10} onChange={vi.fn()} />)
+    const input = screen.getByRole('spinbutton')
+    expect(input).toHaveAttribute('min', '1')
+    expect(input).toHaveAttribute('max', '100')
+  })
+
+  it('caps typed digits at max while still typing', async () => {
+    render(<ControlledScoreInput initial={5} />)
+    const input = screen.getByRole('spinbutton')
+    await userEvent.clear(input)
+    await userEvent.type(input, '250')
+    expect(input).toHaveValue(100)
+  })
+
+  it('caps a typed negative at a negative min, and allows typing one after clearing', async () => {
+    const onChange = vi.fn()
+    render(<ScoreInput value={42} onChange={onChange} min={-100} />)
+    const input = screen.getByRole('spinbutton')
+    await userEvent.clear(input)
+    await userEvent.type(input, '-30')
+    expect(onChange).toHaveBeenLastCalledWith(-30)
+    fireEvent.change(input, { target: { value: '-500' } })
+    expect(input).toHaveValue(-100)
+    expect(onChange).toHaveBeenLastCalledWith(-100)
+  })
+
   it('does not resync away from in-progress typing while focused, even if value changes underneath it', async () => {
     const onChange = vi.fn()
     const { rerender } = render(<ScoreInput value={5} onChange={onChange} />)

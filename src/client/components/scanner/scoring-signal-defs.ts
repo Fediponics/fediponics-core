@@ -70,6 +70,7 @@ export const USERNAME_SIGS: KeyedSigDef<keyof UsernameSignalsConfig>[] = [
   { key: 'length', label: 'Very long username', desc: '>24 characters (full score), >18 (×0.5)' },
   { key: 'consonantRun', label: 'Long consonant run', desc: '5+ consecutive consonants in a row' },
   { key: 'botPattern', label: 'Bot name pattern', desc: 'Matches FirstName_LastName or Name+NNxx templates' },
+  { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the minimum length and strictness below) — 1 other: ×0.5 score, 2+ others: full score' },
 ]
 
 export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
@@ -124,6 +125,7 @@ export const ACTIVITY_SIGS: KeyedSigDef<keyof ActivitySignalsConfig>[] = [
   { key: 'inviteRequestShort', label: 'Short invite request', desc: 'Invite request text is under 10 characters' },
   { key: 'inviteRequestTooShort', label: 'Low-effort invite request', desc: 'Invite request text is 10–24 characters (too short to be a real reason)' },
   { key: 'inviteRequestEmpty', label: 'Empty invite request', desc: 'No reason given even though the instance requires approval for signups' },
+  { key: 'inviteRequestNoField', label: 'Reason with no reason field', desc: 'Reason submitted while registrations are open or closed, where the signup form has no reason field, so it came via the API. Skips pending accounts. Off by default: approved accounts from before a switch away from approval mode also match.' },
   { key: 'inviteRequestPromoKeywords', label: 'Promo/link in invite request', desc: 'Invite request contains promotional keywords or a link' },
   { key: 'inviteRequestRepeats', label: 'Repeated chars in invite', desc: 'Invite request contains repeated character sequences' },
   { key: 'inviteRequestEqualsUsername', label: 'Invite request matches username', desc: "Invite request text is identical to the account's username (low-effort signup)" },
@@ -186,7 +188,7 @@ export const IPQS_SIGS: IpqsSigDef[] = [
   { key: 'ipqsProxy', group: 'individual', ipqsOnly: true, label: 'Known proxy', desc: 'IP is a known proxy (skipped for Tor)' },
   { key: 'ipqsVpn', group: 'individual', ipqsOnly: true, label: 'VPN', desc: 'IP is a known VPN (skipped for Tor); VPNs IPQS reports as currently inactive score less' },
   { key: 'ipqsIpRecentAbuse', group: 'individual', label: 'Recent abuse', desc: 'IP has recent abuse history; score scales with abuse velocity (high/medium/low)', abuseipdbDesc: 'IP has abuse reports on AbuseIPDB; score scales with report volume and how many distinct users reported it' },
-  { key: 'ipqsCountry', group: 'individual', label: 'Signup country', desc: 'Score accounts based on the country IPQS associates with the signup IP (negative scores lower risk)', abuseipdbDesc: 'Score accounts based on the country AbuseIPDB associates with the signup IP (negative scores lower risk)' },
+  { key: 'ipqsCountry', group: 'individual', label: 'Signup country', desc: 'Score accounts based on the country IPQS associates with the signup IP (use − to subtract points for lower-risk countries)', abuseipdbDesc: 'Score accounts based on the country AbuseIPDB associates with the signup IP (use − to subtract points for lower-risk countries)' },
 ]
 
 // The vendor checks shown for `vendor`, with that vendor's wording.

@@ -20,6 +20,7 @@ export function TierNumberInput({ value, min, max, ariaLabel, onChange, decimals
   const { text, handleChange, handleFocus, handleBlur } = useCommittedNumberInput(
     value,
     (v) => onChange(Math.min(max, Math.max(min, decimals ? v : Math.round(v)))),
+    { min, max },
   )
   return (
     <input

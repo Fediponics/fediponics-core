@@ -69,7 +69,11 @@ export function renderEvent(event: NotifyEvent): RenderedMessage {
   let thresholdLine: string | null = null
   if (event.thresholds) {
     const t = event.thresholds
-    thresholdLine = `Thresholds: silence ${t.silence} · freeze ${t.freeze} · suspend ${t.suspend}`
+    // A reject/approve is decided by the pending thresholds alone.
+    const pending = [t.approve != null ? `approve ${t.approve}` : null, t.reject != null ? `reject ${t.reject}` : null].filter(Boolean)
+    thresholdLine = pending.length
+      ? `Thresholds: ${pending.join(' · ')}`
+      : `Thresholds: silence ${t.silence} · freeze ${t.freeze} · suspend ${t.suspend}`
   }
 
   let beforeStateLine: string | null = null

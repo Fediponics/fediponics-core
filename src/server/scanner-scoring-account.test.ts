@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { scoreAccountSignals, buildInviteRequestBatch, cleanHtml } from './scanner-scoring-account.js'
+import { scoreAccountSignals, buildInviteRequestBatch, cleanHtml, type RegistrationMode } from './scanner-scoring-account.js'
 import { DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { AccountSignalsConfig, ActivitySignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { AdminAccount } from './scanner-types.js'
@@ -241,6 +241,15 @@ describe('scoreAccountSignals — signup reason coverage', () => {
     })
     expect(score).toBe(12)
     expect(reasons[0]).toMatch(/"Gambling" keywords/)
+  })
+
+  it('subtracts a negative custom keyword group score per match', () => {
+    const { score, reasons } = scoreWith({
+      invite_request: 'I want to join to promote my casino',
+      opts: { customKeywordGroups: [{ id: 'g', label: 'Trusted', enabled: true, score: -1000, words: ['casino'], targets: { displayName: false, bio: false, posts: false, inviteRequest: true } }] },
+    })
+    expect(score).toBe(-1000)
+    expect(reasons[0]).toMatch(/"Trusted" keywords x1: casino \(-1000\)$/)
   })
 
   it('does not scan the reason when the group does not target it', () => {
@@ -636,7 +645,7 @@ describe('scoreAccountSignals — invite request signals', () => {
     return a
   }
 
-  function run(account: AdminAccount, enable: Partial<ActivitySignalsConfig>, batchAccounts: AdminAccount[] = [account], approvalRequired = false) {
+  function run(account: AdminAccount, enable: Partial<ActivitySignalsConfig>, batchAccounts: AdminAccount[] = [account], registrationMode: RegistrationMode = 'unknown') {
     return scoreAccountSignals({
       // Default commercial keyword lists now scan the reason too; disable them here
       // so these tests isolate the invite-request activity signals.
@@ -646,7 +655,7 @@ describe('scoreAccountSignals — invite request signals', () => {
       postSignalConfig: allOffPost,
       firstFollowing: null,
       seenDisplayNames: new Map(),
-      inviteBatch: buildInviteRequestBatch(batchAccounts, approvalRequired),
+      inviteBatch: buildInviteRequestBatch(batchAccounts, registrationMode),
     })
   }
 
@@ -654,21 +663,71 @@ describe('scoreAccountSignals — invite request signals', () => {
     const enable = { inviteRequestEmpty: { enabled: true, score: 30 } }
 
     it('fires when the reason is empty and approval is required', () => {
-      const { score, reasons } = run(makeInviteAccount(null), enable, [makeInviteAccount(null)], true)
+      const { score, reasons } = run(makeInviteAccount(null), enable, [makeInviteAccount(null)], 'approval')
       expect(score).toBe(30)
       expect(reasons[0]).toMatch(/approval-required/)
     })
 
     it('treats whitespace-only as empty', () => {
-      expect(run(makeInviteAccount('   '), enable, [makeInviteAccount('   ')], true).score).toBe(30)
+      expect(run(makeInviteAccount('   '), enable, [makeInviteAccount('   ')], 'approval').score).toBe(30)
     })
 
-    it('does NOT fire on open-registration instances (approval not required)', () => {
-      expect(run(makeInviteAccount(null), enable, [makeInviteAccount(null)], false).score).toBe(0)
+    it.each(['open', 'closed', 'unknown'] as const)('does NOT fire when registration mode is %s', (mode) => {
+      expect(run(makeInviteAccount(null), enable, [makeInviteAccount(null)], mode).score).toBe(0)
     })
 
     it('does not fire when a reason is present', () => {
-      expect(run(makeInviteAccount('a genuine reason to join'), enable, undefined, true).score).toBe(0)
+      expect(run(makeInviteAccount('a genuine reason to join'), enable, undefined, 'approval').score).toBe(0)
+    })
+  })
+
+  describe('inviteRequestNoField', () => {
+    const enable = { inviteRequestNoField: { enabled: true, score: 30 } }
+    const reason = 'I would really love to be part of this community'
+
+    it.each(['open', 'closed'] as const)('fires when a reason was given on a %s-registration instance', (mode) => {
+      const { score, reasons, signals } = run(makeInviteAccount(reason), enable, undefined, mode)
+      expect(score).toBe(30)
+      expect(reasons[0]).toBe(`Reason given on a signup with no reason field (registrations: ${mode}) (+30)`)
+      expect(signals.map((s) => s.key)).toContain('inviteRequestNoField')
+    })
+
+    it('skips pending accounts (signed up before a switch away from approval)', () => {
+      const pending = makeInviteAccount(reason)
+      pending.approved = false
+      expect(run(pending, enable, undefined, 'open').score).toBe(0)
+    })
+
+    it('replaces the low-effort checks instead of stacking with them', () => {
+      const lowEffort = {
+        ...enable,
+        inviteRequestShort: { enabled: true, score: 10 },
+        inviteRequestRepeats: { enabled: true, score: 10 },
+        inviteRequestEqualsUsername: { enabled: true, score: 20 },
+      }
+      const bot = makeInviteAccount('alice')
+      expect(run(bot, lowEffort, undefined, 'open').score).toBe(30)
+      expect(run(makeInviteAccount('hiiii'), lowEffort, undefined, 'open').score).toBe(30)
+      // Without the signal firing, the low-effort checks still score.
+      expect(run(bot, lowEffort, undefined, 'approval').score).toBe(30) // short 10 + equals-username 20
+    })
+
+    it('still stacks with promo keywords', () => {
+      const withPromo = { ...enable, inviteRequestPromoKeywords: { enabled: true, score: 25 } }
+      expect(run(makeInviteAccount('join me at https://spam.example now please'), withPromo, undefined, 'open').score).toBe(55)
+    })
+
+    it.each(['approval', 'unknown'] as const)('does NOT fire when registration mode is %s', (mode) => {
+      expect(run(makeInviteAccount(reason), enable, undefined, mode).score).toBe(0)
+    })
+
+    it('does not fire for an empty or whitespace-only reason', () => {
+      expect(run(makeInviteAccount(null), enable, undefined, 'open').score).toBe(0)
+      expect(run(makeInviteAccount('   '), enable, undefined, 'closed').score).toBe(0)
+    })
+
+    it('is off by default', () => {
+      expect(DEFAULT_ACTIVITY_SIGNALS.inviteRequestNoField.enabled).toBe(false)
     })
   })
 

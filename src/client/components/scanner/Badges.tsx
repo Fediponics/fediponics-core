@@ -77,7 +77,7 @@ export function ActionBadge({ action, dry }: { action: ScannerAction | 'none'; d
     )
   if (action === 'rejected')
     return (
-      <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-700">
+      <span className="text-xs px-2 py-0.5 rounded-full bg-violet-100 text-violet-700">
         Reject
       </span>
     )

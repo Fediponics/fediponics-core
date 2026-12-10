@@ -233,14 +233,15 @@ describe('GET /api/notifications/channels/:id', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  it('returns the full webhook_url to the owner', async () => {
+  it('never returns the saved webhook_url', async () => {
     const { cookie, instanceId } = await env.seedSession()
     const ch = await env.db.addNotificationChannel(instanceId, 'slack', 'x', 'https://hooks.slack.com/services/T/B/SECRET')
     const res = await request(env.app)
       .get(`/api/notifications/channels/${ch.id}`)
       .set('Cookie', cookie)
     expect(res.status).toBe(200)
-    expect(res.body.channel.webhook_url).toBe('https://hooks.slack.com/services/T/B/SECRET')
+    expect(res.body.channel.label).toBe('x')
+    expect(JSON.stringify(res.body)).not.toContain('SECRET')
   })
 
   it('returns 404 for another instance\'s channel', async () => {
@@ -293,10 +294,9 @@ describe('matrix channels', () => {
     const list = await request(env.app).get('/api/notifications/channels').set('Cookie', cookie)
     expect(JSON.stringify(list.body)).not.toContain('syt_secret')
 
-    // The owner-only per-channel GET returns the token for the edit form.
-    const full = await request(env.app).get(`/api/notifications/channels/${res.body.channel.id}`).set('Cookie', cookie)
-    expect(full.body.channel.config.token).toBe('syt_secret')
-    expect(full.body.channel.config.room).toBe('!abc:example.org')
+    const one = await request(env.app).get(`/api/notifications/channels/${res.body.channel.id}`).set('Cookie', cookie)
+    expect(one.body.channel.matrix_room).toBe('!abc:example.org')
+    expect(JSON.stringify(one.body)).not.toContain('syt_secret')
 
     // Sanity: the stored token round-trips through the DB layer too.
     const stored = (await env.db.getNotificationChannel(res.body.channel.id, instanceId))!
@@ -313,6 +313,24 @@ describe('matrix channels', () => {
     expect(res.status).toBe(200)
     const stored = (await env.db.getNotificationChannel(ch.id, instanceId))!
     expect(stored.config).toEqual({ room: '!new:example.org', token: 'syt_keep' })
+  })
+
+  it('refuses a homeserver change without the token, so the saved one is never sent elsewhere', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const ch = await env.db.addNotificationChannel(instanceId, 'matrix', 'mods', hs, { room: '!abc:example.org', token: 'syt_keep' })
+    const refused = await request(env.app)
+      .patch(`/api/notifications/channels/${ch.id}`)
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ webhook_url: 'https://attacker.example' })
+    expect(refused.status).toBe(400)
+    expect((await env.db.getNotificationChannel(ch.id, instanceId))!.webhook_url).toBe(hs)
+
+    const ok = await request(env.app)
+      .patch(`/api/notifications/channels/${ch.id}`)
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ webhook_url: 'https://matrix.other.org', token: 'syt_new' })
+    expect(ok.status).toBe(200)
+    expect((await env.db.getNotificationChannel(ch.id, instanceId))!.config?.token).toBe('syt_new')
   })
 
   it('rejects room/token edits on a non-matrix channel', async () => {

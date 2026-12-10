@@ -1,15 +1,10 @@
 import { Link } from 'react-router-dom'
+import { BOT_SCANNER_API_DOCS_PATH } from '../BotScannerApiDocs.tsx'
 
 // Shown in place of the interval/webhook trigger toggles when ephemeral mode
 // is on. Tells the user what to do next (read the API docs, trigger via curl)
 // and warns about the explicit-logout caveat.
-export function EphemeralModeInfo({
-  instanceUrl,
-}: {
-  instanceUrl: string
-}) {
-  const hostname = (() => { try { return new URL(instanceUrl).hostname } catch { return '' } })()
-
+export function EphemeralModeInfo() {
   return (
     <div className="border border-indigo-100 bg-indigo-50/40 rounded-lg p-3 space-y-3">
       <div>
@@ -22,7 +17,7 @@ export function EphemeralModeInfo({
       </div>
 
       <Link
-        to={`/${hostname}/bot_scanner/api-access`}
+        to={BOT_SCANNER_API_DOCS_PATH}
         className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-700"
       >
         See API access docs (required Mastodon scopes, curl example, response shape)

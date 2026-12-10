@@ -2,6 +2,8 @@ import { type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Login from 'saas_else_core/pages/Login'
 import ScannerPublicProfile from './pages/ScannerPublicProfile.tsx'
+import BotScannerApiDocsPage from 'saas_else_core/pages/BotScannerApiDocs'
+import { BOT_SCANNER_API_DOCS_PATH } from './components/BotScannerApiDocs.tsx'
 import ScrollToTop from './components/ScrollToTop.tsx'
 import UpdateAvailableBanner from './components/UpdateAvailableBanner.tsx'
 import UpdateOnNavigate from './components/UpdateOnNavigate.tsx'
@@ -44,7 +46,7 @@ export default function App({ onAuthChange, extraRoutes, children, loggedOutHome
   }
 
   const homeRedirect = auth.instance_url ? `/${new URL(auth.instance_url).hostname}/bot_scanner` : '/'
-  const dashboardProps: DashboardRenderProps = { auth, onLogout: checkAuth, onRefresh: checkAuth }
+  const dashboardProps: DashboardRenderProps = { auth, onLogout: () => void checkAuth(), onRefresh: () => void checkAuth() }
 
   return (
     <BrowserRouter>
@@ -64,12 +66,15 @@ export default function App({ onAuthChange, extraRoutes, children, loggedOutHome
         />
         {extraRoutes}
         <Route path="/scanner/:hostname" element={<ScannerPublicProfile aboutPath={aboutPath} />} />
+        <Route path={BOT_SCANNER_API_DOCS_PATH} element={<BotScannerApiDocsPage auth={auth} />} />
+        {/* The docs' old in-dashboard URL, kept for bookmarks and shared links. */}
+        <Route path="/:host/bot_scanner/api-access" element={<Navigate to={BOT_SCANNER_API_DOCS_PATH} replace />} />
         <Route
           path="/*"
           element={
             auth.authenticated
               ? <Dashboard {...dashboardProps} />
-              : <Navigate to="/signin" replace />
+              : <Navigate to={auth.signed_out ? '/signin?error=signed_out' : '/signin'} replace />
           }
         />
       </Routes>

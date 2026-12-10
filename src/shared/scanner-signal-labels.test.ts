@@ -4,6 +4,7 @@ import { SIGNAL_LABELS, reasonToLegacySignal } from './scanner-signal-labels.js'
 describe('reasonToLegacySignal', () => {
   const cases: Array<[string, string, number]> = [
     // [reason, expected key, expected score]
+    ['Reason given on a signup with no reason field (registrations: open) (+30)', 'inviteRequestNoField', 30],
     ['Disposable email provider: vtx.pbhak.dev (+10)', 'disposableLocal', 10],
     ['Email domain has no DMARC policy: a.com (+5)', 'dmarcMissing', 5],
     ['Email domain has no MX records (cannot receive email): a.com (+30)', 'noMx', 30],

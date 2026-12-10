@@ -21,6 +21,7 @@ export const SSE_HEARTBEAT_MS = 25_000
 
 // Keepalive that also ends the stream once its session is gone; returns a stop function.
 export function startSseHeartbeat(res: Response, stillAllowed: () => Promise<boolean>, intervalMs = SSE_HEARTBEAT_MS): () => void {
+  // eslint-disable-next-line @typescript-eslint/no-misused-promises -- the body catches its own errors
   const timer = setInterval(async () => {
     try {
       if (!(await stillAllowed())) {

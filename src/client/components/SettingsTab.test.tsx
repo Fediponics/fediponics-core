@@ -5,16 +5,19 @@ import { render, screen } from '@testing-library/react'
 // the saas_else_core alias used by app code (which would pull in the SaaS override).
 // eslint-disable-next-line seam/use-alias-for-overridden
 import SettingsTab from './SettingsTab.tsx'
+// eslint-disable-next-line seam/use-alias-for-overridden
+import AccountTab from './AccountTab.tsx'
 import type { AuthStatus } from '../auth-types.ts'
 
-// WebhookSection fetches /api/webhook/status and /api/webhook/deliveries on
-// mount; stub both out so these tests don't make a real network call.
+// WebhookSection and SignedInDevices fetch on mount; stub them out.
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve({
     ok: true,
     json: async () => url === '/api/webhook/deliveries'
       ? { deliveries: [] }
-      : { webhook_active: false, webhook_url: null, webhook_base_url_configured: false },
+      : url === '/auth/browsers'
+        ? { browsers: [] }
+        : { webhook_active: false, webhook_url: null, webhook_base_url_configured: false },
   })))
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -23,12 +26,14 @@ function auth(overrides: Partial<AuthStatus> = {}): AuthStatus {
   return { authenticated: true, scope: 'read', ...overrides }
 }
 
-describe('SettingsTab', () => {
-  it('renders the permissions and privacy sections', () => {
+describe('SettingsTab (the instance)', () => {
+  it('shows the webhook and your access to the instance, not personal settings', () => {
     render(<SettingsTab auth={auth()} onLogout={vi.fn()} onRefresh={vi.fn()} />)
     expect(screen.getByText('Settings')).toBeInTheDocument()
+    expect(screen.getByText('Webhook (account.created)')).toBeInTheDocument()
+    expect(screen.getByText('Your access')).toBeInTheDocument()
     expect(screen.getByText('Mastodon permissions')).toBeInTheDocument()
-    expect(screen.getByText('Privacy')).toBeInTheDocument()
+    expect(screen.queryByText('Privacy')).not.toBeInTheDocument()
   })
 
   it('shows read-only access when the scope has no write grant', () => {
@@ -40,17 +45,14 @@ describe('SettingsTab', () => {
     render(<SettingsTab auth={auth({ scope: 'read write' })} onLogout={vi.fn()} onRefresh={vi.fn()} />)
     expect(screen.getByText('Read + write')).toBeInTheDocument()
   })
+})
 
-  it('groups Mastodon permissions and the webhook section under the connected instance\'s host label', () => {
-    render(<SettingsTab auth={auth({ instance_url: 'https://mastodon.example.com' })} onLogout={vi.fn()} onRefresh={vi.fn()} />)
-    expect(screen.getByText('mastodon.example.com')).toBeInTheDocument()
-    expect(screen.getByText('Mastodon permissions')).toBeInTheDocument()
-    expect(screen.getByText('Webhook (account.created)')).toBeInTheDocument()
-  })
-
-  it('does not show an instance host label when there is no connected instance', () => {
-    render(<SettingsTab auth={auth({ instance_url: undefined })} onLogout={vi.fn()} onRefresh={vi.fn()} />)
-    expect(screen.queryByText('mastodon.example.com')).not.toBeInTheDocument()
-    expect(screen.getByText('Mastodon permissions')).toBeInTheDocument()
+describe('AccountTab', () => {
+  it('shows where you are signed in and privacy, not instance settings', async () => {
+    render(<AccountTab auth={auth()} onLogout={vi.fn()} onRefresh={vi.fn()} />)
+    expect(screen.getByText('Account')).toBeInTheDocument()
+    expect(await screen.findByText("Where you're signed in")).toBeInTheDocument()
+    expect(screen.getByText('Privacy')).toBeInTheDocument()
+    expect(screen.queryByText('Mastodon permissions')).not.toBeInTheDocument()
   })
 })

@@ -89,7 +89,9 @@ async function setup() {
   const instanceId = globalThis.crypto.randomUUID();
     rawDb.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://example.social', 'cid', 'csec')
 
-  rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(globalThis.crypto.randomUUID(), instanceId, encrypt('test-token'), 'Bearer', 'read write admin:read admin:write')
+  const { tokenContext } = await import('./db/encryption-contexts.js')
+  const tokenId = globalThis.crypto.randomUUID()
+  rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read admin:write')
 
   const { runScanByHandles } = await import('./scanner.js')
   const { getState } = await import('./scanner-state.js')
@@ -165,6 +167,24 @@ describe('runScanByHandles', () => {
       const stats = db.getScannerStats(instanceId).total
       expect(stats.actioned).toBe(1)
       expect(stats.silenced).toBe(1)
+    })
+
+    it('counts and logs nothing when Mastodon refuses a reject', async () => {
+      const { db, instanceId, runScanByHandles } = await setup()
+      db.updateScannerConfig(instanceId, { reject_enabled: true, reject_threshold: 1 })
+      const account = makeAccount({ approved: false })
+      const fetchMock = mockFetch([
+        ...routesFor(account),
+        { match: `/api/v1/admin/accounts/${account.id}/reject`, status: 403, text: '{"error":"This action is not allowed"}' },
+      ])
+      vi.stubGlobal('fetch', fetchMock)
+
+      const result = await runScanByHandles(instanceId, [account.username], false)
+
+      expect(result.actioned).toBe(0)
+      expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/reject'))).toBe(true)
+      expect(await db.getAccountScanResult(instanceId, account.id)).toMatchObject({ did_action: false })
+      expect(await db.getScannerActionsForAccount(instanceId, account.id)).toHaveLength(0)
     })
 
     it('does not re-action an account an admin reinstated, as runScan does', async () => {

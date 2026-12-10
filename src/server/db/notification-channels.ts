@@ -1,5 +1,10 @@
 import db, { dbClient } from './client.js'
 import { encrypt, decrypt } from '../encryption.js'
+import { notificationChannelContext } from './encryption-contexts.js'
+
+const sealUrl = (url: string, instanceId: string) => encrypt(url, notificationChannelContext(instanceId, 'webhook_url'))
+const openUrl = (row: { webhook_url: string; instance_id: string }) => decrypt(row.webhook_url, notificationChannelContext(row.instance_id, 'webhook_url'))
+const sealConfig = (config: MatrixConfig, instanceId: string) => encrypt(JSON.stringify(config), notificationChannelContext(instanceId, 'config'))
 import { NOTIFY_EVENT_KINDS, type NotifyEventKind } from '../notifications/types.js'
 import { nowUnix } from './time.js'
 
@@ -34,7 +39,7 @@ export interface NotificationChannel {
 export interface NotificationChannelWithSecret extends NotificationChannel {
   webhook_url: string
   // Full Matrix config including the access token; null for other kinds. Only
-  // returned by toFull (dispatch, test, per-channel GET for the edit form).
+  // returned by toFull (dispatch, test); never sent to the client.
   config: MatrixConfig | null
 }
 
@@ -80,9 +85,9 @@ function preview(url: string): string {
 }
 
 // Throws on failure so toFull surfaces the error; toSafe swallows it.
-function decryptConfig(raw: string | null): MatrixConfig | null {
+function decryptConfig(raw: string | null, instanceId: string): MatrixConfig | null {
   if (!raw) return null
-  const r = JSON.parse(decrypt(raw))
+  const r = JSON.parse(decrypt(raw, notificationChannelContext(instanceId, 'config')))
   if (typeof r?.room !== 'string' || typeof r?.token !== 'string') {
     throw new Error('Matrix config has unexpected shape')
   }
@@ -93,9 +98,9 @@ function decryptConfig(raw: string | null): MatrixConfig | null {
 // crashing the entire row map.
 function toSafe(row: RawRow): NotificationChannel {
   let urlPreview = '(decryption error)'
-  try { urlPreview = preview(decrypt(row.webhook_url)) } catch { /* corrupt ciphertext */ }
+  try { urlPreview = preview(openUrl(row)) } catch { /* corrupt ciphertext */ }
   let matrixRoom: string | null = null
-  try { matrixRoom = decryptConfig(row.config)?.room ?? null } catch { /* corrupt ciphertext */ }
+  try { matrixRoom = decryptConfig(row.config, row.instance_id)?.room ?? null } catch { /* corrupt ciphertext */ }
   return {
     id: row.id,
     instance_id: row.instance_id,
@@ -114,8 +119,8 @@ function toSafe(row: RawRow): NotificationChannel {
 // Full decrypt — intentionally throws on failure so callers (dispatch, test,
 // per-channel GET) surface the error rather than silently using a bad URL.
 function toFull(row: RawRow): NotificationChannelWithSecret {
-  const url = decrypt(row.webhook_url)
-  const config = decryptConfig(row.config)
+  const url = openUrl(row)
+  const config = decryptConfig(row.config, row.instance_id)
   return {
     id: row.id,
     instance_id: row.instance_id,
@@ -192,6 +197,14 @@ export async function getNotificationChannel(
   return row ? toFull(row) : null
 }
 
+// For the edit form: no webhook URL or token leaves the server once saved.
+export async function getNotificationChannelSafe(id: number, instanceId: string): Promise<NotificationChannel | null> {
+  const row = await dbClient.get<RawRow>(
+    'SELECT * FROM notification_channels WHERE id = ? AND instance_id = ?', [id, instanceId]
+  )
+  return row ? toSafe(row) : null
+}
+
 // Identity only, no decryption: safe to read even when a channel's stored
 // secret is unreadable.
 export async function getNotificationChannelSummary(
@@ -219,7 +232,7 @@ export async function addNotificationChannel(
     if (n >= MAX_CHANNELS_PER_INSTANCE) throw new ChannelLimitError()
     const result = tx.run(
       'INSERT INTO notification_channels (instance_id, kind, label, webhook_url, config, events) VALUES (?, ?, ?, ?, ?, ?)',
-      [instanceId, kind, label, encrypt(webhookUrl), config ? encrypt(JSON.stringify(config)) : null, serializeEvents(events)]
+      [instanceId, kind, label, sealUrl(webhookUrl, instanceId), config ? sealConfig(config, instanceId) : null, serializeEvents(events)]
     )
     return tx.get<RawRow>('SELECT * FROM notification_channels WHERE id = ?', [result.lastInsertRowid])!
   })
@@ -243,8 +256,8 @@ export async function updateNotificationChannel(
     const sets: string[] = []
     const values: (string | number)[] = []
     if (patch.label !== undefined) { sets.push('label = ?'); values.push(patch.label) }
-    if (patch.webhook_url !== undefined) { sets.push('webhook_url = ?'); values.push(encrypt(patch.webhook_url)) }
-    if (patch.config !== undefined) { sets.push('config = ?'); values.push(encrypt(JSON.stringify(patch.config))) }
+    if (patch.webhook_url !== undefined) { sets.push('webhook_url = ?'); values.push(sealUrl(patch.webhook_url, instanceId)) }
+    if (patch.config !== undefined) { sets.push('config = ?'); values.push(sealConfig(patch.config, instanceId)) }
     if (patch.enabled !== undefined) { sets.push('enabled = ?'); values.push(patch.enabled ? 1 : 0) }
     if (patch.events !== undefined) { sets.push('events = ?'); values.push(serializeEvents(patch.events)) }
     if (sets.length === 0) {
@@ -309,7 +322,7 @@ export async function mergeMatrixChannelConfig(
     if (existing.kind !== 'matrix') {
       throw new MatrixConfigPatchError('NOT_MATRIX', 'room/token can only be set on a Matrix channel')
     }
-    const config = decryptConfig(existing.config)
+    const config = decryptConfig(existing.config, instanceId)
     if (!config) {
       throw new MatrixConfigPatchError('NO_CONFIG', 'Matrix channel config is missing; please delete and re-add this channel')
     }
@@ -318,9 +331,9 @@ export async function mergeMatrixChannelConfig(
       token: partial.token ?? config.token,
     }
     const sets: string[] = ['config = ?']
-    const values: (string | number)[] = [encrypt(JSON.stringify(merged))]
+    const values: (string | number)[] = [sealConfig(merged, instanceId)]
     if (otherPatch.label !== undefined) { sets.push('label = ?'); values.push(otherPatch.label) }
-    if (otherPatch.webhook_url !== undefined) { sets.push('webhook_url = ?'); values.push(encrypt(otherPatch.webhook_url)) }
+    if (otherPatch.webhook_url !== undefined) { sets.push('webhook_url = ?'); values.push(sealUrl(otherPatch.webhook_url, instanceId)) }
     if (otherPatch.enabled !== undefined) { sets.push('enabled = ?'); values.push(otherPatch.enabled ? 1 : 0) }
     if (otherPatch.events !== undefined) { sets.push('events = ?'); values.push(serializeEvents(otherPatch.events)) }
     tx.run(
