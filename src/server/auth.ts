@@ -801,7 +801,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
   })
   
   // GET /auth/browsers — where this person is signed in. Under /auth so no
-  // billing gate blocks signing out a lost device.
+  // /api gate a deployment adds blocks signing out a lost device.
   router.get('/browsers', async (req: Request, res: Response) => {
     const session = await requireSession(req, res)
     if (!session) return

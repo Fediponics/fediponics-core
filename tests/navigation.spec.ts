@@ -15,17 +15,18 @@ test.describe('Tab navigation', () => {
   test('all instance tabs render their section heading', async ({ page }) => {
     await loginAndWaitForScanner(page)
 
-    // [sidebar button label, expected heading text]
+    // [sidebar button label, expected heading text]. Blocks opens on Domains;
+    // its other sections are sidebar buttons only while it's open.
     const tabs: Array<[string, string]> = [
-      ['Review Log',   'Review Log'],
-      ['Action Log',   'Action Log'],
-      ['Stats',        'Scanner Statistics'],
-      ['Accounts',     'Accounts'],
-      ['Federation',   'Domain Blocks'],
-      ['Email Blocks', 'Email Domain Blocks'],
-      ['IP Blocks',    'IP Blocks'],
-      ['Reports',      'Reports'],
-      ['Settings',     'Settings'],
+      ['Review Log',    'Review Log'],
+      ['Action Log',    'Action Log'],
+      ['Stats',         'Scanner Statistics'],
+      ['Accounts',      'Accounts'],
+      ['Blocks',        'Domain Blocks'],
+      ['Email domains', 'Email Domain Blocks'],
+      ['IP addresses',  'IP Blocks'],
+      ['Reports',       'Reports'],
+      ['Settings',      'Settings'],
     ]
 
     for (const [label, heading] of tabs) {

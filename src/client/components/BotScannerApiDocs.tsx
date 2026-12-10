@@ -115,7 +115,7 @@ export default function BotScannerApiDocs({ instanceUrl }: { instanceUrl?: strin
         <ul className="text-sm text-gray-600 list-disc list-inside space-y-1 pl-1">
           <li><code className="font-mono bg-gray-50 px-1 rounded">400</code> — missing or malformed headers</li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">401</code> — token rejected by Mastodon</li>
-          <li><code className="font-mono bg-gray-50 px-1 rounded">402</code> — API access isn't enabled for this instance, for example because it has no active subscription</li>
+          <li><code className="font-mono bg-gray-50 px-1 rounded">402</code> — API access isn't enabled for this instance</li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">403</code> — token holder is not an admin or moderator, OR the token's OAuth grant lacks <code className="font-mono bg-gray-50 px-1 rounded">admin:read</code></li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">404</code> — instance is not registered in this app (sign in via the UI first)</li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">409</code> — a scan is already in progress for this instance</li>

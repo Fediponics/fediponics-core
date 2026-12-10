@@ -82,4 +82,17 @@ export default tseslint.config(
       "seam/use-alias-for-overridden": "error",
     },
   },
+
+  // Type-aware promise checks. Async JSX handlers and fire-and-forget client
+  // fetches are idiomatic, so floating promises are only enforced server-side.
+  {
+    files: ["src/{client,server}/**/*.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-misused-promises": ["error", { checksVoidReturn: { attributes: false } }],
+    },
+  },
+  {
+    files: ["src/server/**/*.ts"],
+    rules: { "@typescript-eslint/no-floating-promises": "error" },
+  },
 );
