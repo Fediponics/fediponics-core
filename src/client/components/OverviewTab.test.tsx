@@ -126,23 +126,35 @@ describe('OverviewTab', () => {
 })
 
 describe('OverviewTab — this week and welcomes', () => {
-  it('adds a row per feature in use to this week', async () => {
-    respond(summary())
+  const weekRows = async () => within(await screen.findByRole('list', { name: 'This week' })).getAllByRole('listitem')
+
+  it('gives each feature in use one line in this week', async () => {
+    const base = summary()
+    respond(summary({ scanner: { ...base.scanner, week: { checked: 1234, actioned: 12, silenced: 5, frozen: 4, suspended: 3 } } }))
     renderTab()
-    expect(await screen.findByText('Posts checked')).toBeInTheDocument()
-    expect(screen.getByText('Welcome posts sent')).toBeInTheDocument()
-    expect(screen.getByText('right now')).toBeInTheDocument()
+    const rows = await weekRows()
+    expect(rows.map((r) => r.textContent)).toEqual([
+      'Bot Scanner1,234 checked12 actioned5 silenced4 frozen3 suspendedOpen →',
+      'Timeline Scan1,200 posts checked5 matched a rule3 reported1 dismissedOpen →',
+      'Onboarding9 welcome posts sent3 sign-ups waiting nowOpen →',
+    ])
   })
 
-  it('leaves out the rows of features that are off and quiet', async () => {
+  it("says the scanner is watching before it has numbers for the week", async () => {
+    respond(summary())
+    renderTab()
+    expect((await weekRows())[0]).toHaveTextContent('Armed and watching. Numbers appear here after the first scan.')
+  })
+
+  it('leaves out the lines of features that are off and quiet', async () => {
     respond(summary({
       timeline_scan: { ...summary().timeline_scan!, enabled: false, week: { posts_seen: 0, posts_matched: 0, reported: 0, dismissed: 0 } },
       onboarding: { enabled: false, quiet_now: false, enabled_posts: 0, waiting: 0, sent_week: 0 },
     }))
     renderTab()
-    await screen.findByText('All quiet.')
-    expect(screen.queryByText('Posts checked')).toBeNull()
-    expect(screen.queryByText('Welcome posts sent')).toBeNull()
+    const rows = await weekRows()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent('Bot Scanner')
   })
 
   it('shows whether each recent sign-up was welcomed', async () => {
@@ -183,7 +195,7 @@ describe('OverviewTab — reports', () => {
     apiFetchMock.mockImplementation(async (url: string) =>
       url === '/api/overview/reports' ? slowReports : new Response(JSON.stringify(summary())))
     renderTab()
-    expect(await screen.findByText('Bot Scanner')).toBeInTheDocument()
+    expect(await screen.findAllByText('Bot Scanner')).not.toHaveLength(0)
     expect(screen.queryByText('All quiet.')).toBeNull()
     finish(new Response(JSON.stringify(reportsSummary())))
     expect(await screen.findByText('All quiet.')).toBeInTheDocument()
@@ -216,7 +228,7 @@ describe('OverviewTab — reports', () => {
     apiFetchMock.mockImplementation(async (url: string) =>
       url === '/api/overview/reports' ? new Promise(() => {}) : new Response(JSON.stringify(summary())))
     renderAs(instanceUrl, 'moderator')
-    expect(await screen.findByText('Bot Scanner')).toBeInTheDocument()
+    expect(await screen.findAllByText('Bot Scanner')).not.toHaveLength(0)
     expect(screen.queryByText('7 open')).toBeNull()
   })
 
@@ -237,7 +249,7 @@ describe('OverviewTab — reports', () => {
     respond(summary(), 502)
     renderTab()
     expect(await screen.findByText("Couldn't load")).toBeInTheDocument()
-    expect(screen.getByText('Bot Scanner')).toBeInTheDocument()
+    expect(screen.getAllByText('Bot Scanner')).not.toHaveLength(0)
   })
 
   it("doesn't ask for reports when the plan leaves them out", async () => {
@@ -247,5 +259,19 @@ describe('OverviewTab — reports', () => {
     expect(await screen.findByText('All quiet.')).toBeInTheDocument()
     expect(apiFetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/overview'])
     expect(screen.getAllByText(/Not included in your plan/)).toHaveLength(1)
+  })
+})
+
+describe('OverviewTab — dev preview', () => {
+  it('shows example data from ?preview= without calling the API', async () => {
+    render(<MemoryRouter initialEntries={['/overview?preview=busy']}><OverviewTab instanceUrl="https://preview.example" /></MemoryRouter>)
+    expect(await screen.findByText('23 open')).toBeInTheDocument()
+    expect(screen.getByText(/1,284/)).toBeInTheDocument()
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('shows the plan-locked cards for ?preview=basic', async () => {
+    render(<MemoryRouter initialEntries={['/overview?preview=basic']}><OverviewTab instanceUrl="https://preview.example" /></MemoryRouter>)
+    expect(await screen.findAllByText(/Not included in your plan/)).toHaveLength(3)
   })
 })

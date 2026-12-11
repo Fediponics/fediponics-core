@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { apiFetch } from '../lib/api.ts'
 import { timeAgo } from '../lib/timeAgo.ts'
 import { ActionBadge, ScoreBadge } from './scanner/Badges.tsx'
@@ -35,29 +35,25 @@ const lastReports = new Map<string, OverviewReports>()
 // or the viewer's Mastodon role doesn't cover them, so the card is left out.
 type ReportsState = OverviewReports | 'loading' | 'unavailable' | 'error'
 
-interface StatTileProps { label: string; value: number; sub?: boolean; caption?: string }
-function StatTile({ label, value, sub, caption = 'this week' }: StatTileProps) {
+// A number and what it counts, inline: "1,234 checked". `minor` for a breakdown of the stat before it.
+function Stat({ value, label, minor }: { value: number; label: string; minor?: boolean }) {
+  const number = value === 0 ? 'text-gray-300' : minor ? 'text-gray-600' : 'text-gray-900'
   return (
-    <div className={`rounded-xl border p-4 ${sub ? 'border-gray-100 bg-gray-50' : 'border-gray-200 bg-white'}`}>
-      <p className={`text-xs font-medium mb-1 ${sub ? 'text-gray-400' : 'text-gray-500'}`}>{label}</p>
-      <p className={`text-2xl font-bold tabular-nums ${value === 0 ? 'text-gray-300' : sub ? 'text-gray-500' : 'text-gray-900'}`}>
-        {count(value)}
-      </p>
-      <p className="text-xs text-gray-400 mt-0.5">{caption}</p>
-    </div>
+    <span className="whitespace-nowrap">
+      <span className={`tabular-nums font-semibold ${minor ? 'text-xs' : 'text-sm'} ${number}`}>{count(value)}</span>{' '}
+      <span className={`text-xs ${minor ? 'text-gray-400' : 'text-gray-500'}`}>{label}</span>
+    </span>
   )
 }
 
-// One feature's row in "This week".
+// One feature's line in "This week": its name, its numbers, and a link.
 function WeekRow({ title, to, children }: { title: string; to: string; children: ReactNode }) {
   return (
-    <div>
-      <div className="flex items-baseline justify-between mb-1.5">
-        <p className="text-xs font-medium text-gray-500">{title}</p>
-        <Link to={to} className="text-xs text-indigo-600 hover:underline">Open →</Link>
-      </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">{children}</div>
-    </div>
+    <li className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-baseline gap-x-4 gap-y-1">
+      <p className="text-xs font-medium text-gray-500 sm:w-28 shrink-0">{title}</p>
+      <div className="flex-1 min-w-0 flex flex-wrap items-baseline gap-x-4 gap-y-1">{children}</div>
+      <Link to={to} className="text-xs text-indigo-600 hover:underline shrink-0 hidden sm:inline">Open →</Link>
+    </li>
   )
 }
 
@@ -230,11 +226,30 @@ export default function OverviewTab({ instanceUrl, viewer = '', reportsLocked = 
 }) {
   const hostname = new URL(instanceUrl).hostname
   const cacheKey = `${instanceUrl} ${viewer}`
-  const [summary, setSummary] = useState<OverviewSummary | null>(() => lastSummary.get(cacheKey) ?? null)
+  // `pnpm dev` only: ?preview=busy|quiet|new|basic shows example data instead (see overview-preview.ts).
+  const { search } = useLocation()
+  const preview = import.meta.env.DEV ? new URLSearchParams(search).get('preview') : null
+  const [summary, setSummary] = useState<OverviewSummary | null>(() => preview ? null : lastSummary.get(cacheKey) ?? null)
   const [failed, setFailed] = useState(false)
-  const [reports, setReports] = useState<ReportsState>(() => reportsLocked ? 'unavailable' : lastReports.get(cacheKey) ?? 'loading')
+  const [reports, setReports] = useState<ReportsState>(() => reportsLocked ? 'unavailable' : preview ? 'loading' : lastReports.get(cacheKey) ?? 'loading')
+  const [previewLocked, setPreviewLocked] = useState(false)
+  const locked = reportsLocked || previewLocked
 
   useEffect(() => {
+    if (!preview) return
+    let cancelled = false
+    import('./overview-preview.ts').then(({ OVERVIEW_PREVIEWS }) => {
+      if (cancelled) return
+      const example = OVERVIEW_PREVIEWS[preview] ?? OVERVIEW_PREVIEWS.busy
+      setSummary(example.summary)
+      setPreviewLocked(example.reports === 'locked')
+      setReports(example.reports === 'locked' || 'unavailable' in example.reports ? 'unavailable' : example.reports)
+    })
+    return () => { cancelled = true }
+  }, [preview])
+
+  useEffect(() => {
+    if (preview) return
     let cancelled = false
     setSummary(lastSummary.get(cacheKey) ?? null)
     setFailed(false)
@@ -248,9 +263,10 @@ export default function OverviewTab({ instanceUrl, viewer = '', reportsLocked = 
       })
       .catch(() => { if (!cancelled) setFailed(true) })
     return () => { cancelled = true }
-  }, [cacheKey])
+  }, [cacheKey, preview])
 
   useEffect(() => {
+    if (preview) return
     if (reportsLocked) { setReports('unavailable'); return }
     let cancelled = false
     setReports(lastReports.get(cacheKey) ?? 'loading')
@@ -268,7 +284,7 @@ export default function OverviewTab({ instanceUrl, viewer = '', reportsLocked = 
       })
       .catch(() => { if (!cancelled) fail() })
     return () => { cancelled = true }
-  }, [cacheKey, reportsLocked])
+  }, [cacheKey, reportsLocked, preview])
 
   const tab = (id: string) => `/${hostname}/${id}`
 
@@ -294,7 +310,7 @@ export default function OverviewTab({ instanceUrl, viewer = '', reportsLocked = 
   const { scanner, timeline_scan: timeline, onboarding } = summary
   const attention = byUrgency([...summary.attention, ...(typeof reports === 'object' ? reports.attention : [])])
   const needsAttention = (t: AttentionItem['tab']) => attention.some((a) => a.tab === t && a.severity !== 'info')
-  const showReports = reports !== 'unavailable' || reportsLocked
+  const showReports = reports !== 'unavailable' || locked
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -310,49 +326,47 @@ export default function OverviewTab({ instanceUrl, viewer = '', reportsLocked = 
         {onboarding
           ? <OnboardingCard onboarding={onboarding} needsAttention={needsAttention('onboarding')} to={tab('onboarding')} />
           : <NotOnPlan title="Onboarding" to={tab('onboarding')} />}
-        {reportsLocked ? <NotOnPlan title="Reports" to={tab('reports')} /> : <ReportsCard reports={reports} to={tab('reports')} />}
+        {locked ? <NotOnPlan title="Reports" to={tab('reports')} /> : <ReportsCard reports={reports} to={tab('reports')} />}
       </div>
 
       {/* This week, one row per feature in use */}
-      <div className="space-y-4">
-        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">This week</p>
-        {scanner.week.checked === 0 ? (
-          <div className={`rounded-xl border p-4 flex items-center gap-3 ${scanner.enabled ? 'border-green-100 bg-green-50/60' : 'border-gray-200 bg-gray-50'}`}>
-            <span className={`text-xl ${scanner.enabled ? '' : 'grayscale opacity-60'}`} aria-hidden>🛡️</span>
-            <div>
-              <p className={`text-sm font-semibold ${scanner.enabled ? 'text-green-800' : 'text-gray-700'}`}>
-                {scanner.enabled ? 'Scanner armed and watching' : 'Scanner is off'}
-              </p>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {scanner.enabled
-                  ? 'Monitoring new signups and reported posts. Weekly stats appear here after the first scan.'
-                  : 'Enable the scanner to start protecting your instance.'}
-              </p>
-            </div>
-          </div>
-        ) : (
+      <div>
+        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">This week</p>
+        <ul className="bg-white border border-gray-200 rounded-xl divide-y divide-gray-100" aria-label="This week">
           <WeekRow title="Bot Scanner" to={tab('scanner_stats')}>
-            <StatTile label="Checked" value={scanner.week.checked} />
-            <StatTile label="Actioned" value={scanner.week.actioned} />
-            <StatTile label="↳ Silenced" value={scanner.week.silenced} sub />
-            <StatTile label="↳ Frozen" value={scanner.week.frozen} sub />
-            <StatTile label="↳ Suspended" value={scanner.week.suspended} sub />
+            {scanner.week.checked === 0 ? (
+              <span className="text-xs text-gray-500">
+                {scanner.enabled
+                  ? 'Armed and watching. Numbers appear here after the first scan.'
+                  : 'Off. Turn the scanner on to start checking new accounts.'}
+              </span>
+            ) : (
+              <>
+                <Stat value={scanner.week.checked} label="checked" />
+                <Stat value={scanner.week.actioned} label="actioned" />
+                <span className="flex flex-wrap gap-x-3 gap-y-1">
+                  <Stat value={scanner.week.silenced} label="silenced" minor />
+                  <Stat value={scanner.week.frozen} label="frozen" minor />
+                  <Stat value={scanner.week.suspended} label="suspended" minor />
+                </span>
+              </>
+            )}
           </WeekRow>
-        )}
-        {timeline && (timeline.enabled || timeline.week.posts_seen > 0) && (
-          <WeekRow title="Timeline Scan" to={tab('timeline_scan')}>
-            <StatTile label="Posts checked" value={timeline.week.posts_seen} />
-            <StatTile label="Matched a rule" value={timeline.week.posts_matched} />
-            <StatTile label="Reported" value={timeline.week.reported} />
-            <StatTile label="Dismissed" value={timeline.week.dismissed} sub />
-          </WeekRow>
-        )}
-        {onboarding && (onboarding.enabled || onboarding.sent_week > 0 || onboarding.waiting > 0) && (
-          <WeekRow title="Onboarding" to={tab('onboarding')}>
-            <StatTile label="Welcome posts sent" value={onboarding.sent_week} />
-            <StatTile label="Sign-ups waiting" value={onboarding.waiting} caption="right now" />
-          </WeekRow>
-        )}
+          {timeline && (timeline.enabled || timeline.week.posts_seen > 0) && (
+            <WeekRow title="Timeline Scan" to={tab('timeline_scan')}>
+              <Stat value={timeline.week.posts_seen} label="posts checked" />
+              <Stat value={timeline.week.posts_matched} label="matched a rule" />
+              <Stat value={timeline.week.reported} label="reported" />
+              <Stat value={timeline.week.dismissed} label="dismissed" minor />
+            </WeekRow>
+          )}
+          {onboarding && (onboarding.enabled || onboarding.sent_week > 0 || onboarding.waiting > 0) && (
+            <WeekRow title="Onboarding" to={tab('onboarding')}>
+              <Stat value={onboarding.sent_week} label="welcome posts sent" />
+              <Stat value={onboarding.waiting} label="sign-ups waiting now" />
+            </WeekRow>
+          )}
+        </ul>
       </div>
 
       {/* Two-column: recent signups + recent actions */}
