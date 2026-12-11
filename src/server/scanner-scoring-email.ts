@@ -2,9 +2,62 @@ import { COMMON_TLDS, SUSPICIOUS_TLDS, TOP_EMAIL_DOMAINS, isDisposableDomain, is
 import { DEFAULT_EMAIL_FRAUD_BANDS } from '../shared/scanner-defaults.js'
 import type { IpqsEmailResult } from './scanner-dns.js'
 import type { DomainDnsResult, ScoringOptions } from './scanner-types.js'
-import type { EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
+import { effectiveMatchTiers, matchTierScore, type EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import type { SignalKey } from '../shared/scanner-signal-labels.js'
+
+const GMAIL_DOMAINS = new Set(['gmail.com', 'googlemail.com'])
+
+// Splits at the first '@', like normalizeEmail, so batch and scoring keys agree.
+function splitEmail(email: string): { local: string; domain: string } | null {
+  const at = email.indexOf('@')
+  if (at <= 0 || at === email.length - 1) return null
+  const domain = email.slice(at + 1).toLowerCase()
+  return { local: email.slice(0, at).toLowerCase(), domain: GMAIL_DOMAINS.has(domain) ? 'gmail.com' : domain }
+}
+
+// One key per inbox: case, +tags and Gmail dots don't change where mail lands.
+export function mailboxKey(email: string): string | null {
+  const parts = splitEmail(email)
+  if (!parts) return null
+  let local = parts.local.split('+')[0]
+  if (parts.domain === 'gmail.com') local = local.replace(/\./g, '')
+  return local ? `${local}@${parts.domain}` : null
+}
+
+export function emailDomainKey(email: string): string | null {
+  return splitEmail(email)?.domain ?? null
+}
+
+// Across the scan batch: accounts per mailbox, and distinct mailboxes per email domain.
+export interface EmailBatch {
+  mailboxes: Map<string, number>
+  domains: Map<string, Set<string>>
+}
+
+export function emptyEmailBatch(): EmailBatch {
+  return { mailboxes: new Map(), domains: new Map() }
+}
+
+export function addToEmailBatch(batch: EmailBatch, email: string | null | undefined): void {
+  if (!email) return
+  const mailbox = mailboxKey(email)
+  const domain = emailDomainKey(email)
+  if (!mailbox || !domain) return
+  batch.mailboxes.set(mailbox, (batch.mailboxes.get(mailbox) ?? 0) + 1)
+  const inboxes = batch.domains.get(domain) ?? new Set()
+  batch.domains.set(domain, inboxes.add(mailbox))
+}
+
+export function copyEmailBatch(batch: EmailBatch): EmailBatch {
+  return { mailboxes: new Map(batch.mailboxes), domains: new Map([...batch.domains].map(([d, s]) => [d, new Set(s)])) }
+}
+
+const otherAccounts = (n: number) => n === 1 ? 'another account' : `${n} other accounts`
+const otherInboxes = (n: number) => n === 1 ? 'another inbox' : `${n} other inboxes`
+
+// Domain checks without a list to look up (IPQS, disposable MX): a hit marks the domain as throwaway.
+const DISPOSABLE_SIGNALS = new Set<string>(['disposableLocal', 'disposableAlt', 'disposableCustom', 'ipqsDisposable', 'mxDisposable'])
 
 // Strip RFC 5321/5322 subaddress tags (e.g. user+tag@example.com → user@example.com)
 // before any email checks so tagged addresses don't skew local-part heuristics
@@ -24,11 +77,13 @@ export function scoreEmailSignals(params: {
   dnsResult: [boolean, DomainDnsResult, number, boolean] | null
   opts: Pick<ScoringOptions, 'suspiciousTlds' | 'commonTlds' | 'subdomain' | 'ipqsEmail' | 'notCommonProviderDomains' | 'disposableCustomDomains' | 'mxCustomProviders' | 'domainAge'>
   emailSignalConfig: EmailSignalsConfig
+  // Counts over the scan batch, this account included; absent for a single-account check.
+  batch?: EmailBatch
 }): { score: number; reasons: string[]; signals: ScoredSignal[] } {
   // Callers must pass a pre-normalized email (via normalizeEmail) so that
   // local-part heuristics, cache keys, and IPQS/SFS/Gravatar all operate on
   // the same canonical address.
-  const { email, ipqsEmail, dnsResult, opts, emailSignalConfig } = params
+  const { email, ipqsEmail, dnsResult, opts, emailSignalConfig, batch } = params
   let score = 0
   const reasons: string[] = []
   const signals: ScoredSignal[] = []
@@ -265,6 +320,35 @@ export function scoreEmailSignals(params: {
       const pts = emailSignalConfig.localVowelRatio.score; score += pts
       sig('localVowelRatio', pts)
       reasons.push(`Email local part has very few vowels (+${pts})`)
+    }
+  }
+
+  if (batch) {
+    const mailbox = mailboxKey(email)
+    const sameInbox = mailbox ? (batch.mailboxes.get(mailbox) ?? 1) - 1 : 0
+    const inboxPts = emailSignalConfig.sharedMailbox?.enabled && sameInbox > 0
+      ? matchTierScore(effectiveMatchTiers(emailSignalConfig.sharedMailbox, 'sharedMailbox'), sameInbox) : 0
+    if (inboxPts > 0) {
+      score += inboxPts
+      sig('sharedMailbox', inboxPts, String(sameInbox))
+      reasons.push(`Email reaches the same inbox as ${otherAccounts(sameInbox)} in this scan batch (+${inboxPts})`)
+    }
+    // The built-in list too: a custom provider list missing gmail.com mustn't make every Gmail user "shared".
+    const key = emailDomainKey(email)
+    // A throwaway domain is shared by unrelated people, whether or not its own checks are on.
+    const throwaway = isDisposableDomain(key ?? '') || isAltDisposableDomain(key ?? '')
+      || (customDisposable != null && isDomainInSet(key ?? '', customDisposable))
+      || signals.some((s) => DISPOSABLE_SIGNALS.has(s.key))
+    const sharable = key && !isAlias && !TOP_EMAIL_DOMAINS.has(key) && !commonProviderSet.has(key) && !throwaway
+    // Other inboxes, not accounts: +tag variants of one inbox are one person, and sharedMailbox's.
+    const inboxes = sharable ? batch.domains.get(key) : undefined
+    const sameDomain = inboxes ? inboxes.size - (mailbox && inboxes.has(mailbox) ? 1 : 0) : 0
+    const domainPts = emailSignalConfig.sharedEmailDomain?.enabled && sameDomain > 0
+      ? matchTierScore(effectiveMatchTiers(emailSignalConfig.sharedEmailDomain, 'sharedEmailDomain'), sameDomain) : 0
+    if (domainPts > 0) {
+      score += domainPts
+      sig('sharedEmailDomain', domainPts, String(sameDomain))
+      reasons.push(`Uncommon email domain ${key} used by ${otherInboxes(sameDomain)} in this scan batch (+${domainPts})`)
     }
   }
 

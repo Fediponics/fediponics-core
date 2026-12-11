@@ -7,9 +7,9 @@ import type { AdminAccount, MastodonStatus, ScoreResult, DomainDnsResult, Scorin
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
 import { scoreUsernameSignals, scoreSimilarUsernames, scoreUsernameTemplates } from './scanner-scoring-username.js'
-import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
+import { scoreEmailSignals, normalizeEmail, type EmailBatch } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
-import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry } from './scanner-scoring-ip.js'
+import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry, type SubnetBatch } from './scanner-scoring-ip.js'
 import { MAX_COUNTRY_LOOKUPS_PER_RUN } from '../shared/scanner-defaults.js'
 
 // Hashed and plain lookups can answer differently, so they're cached apart.
@@ -30,6 +30,8 @@ export async function scoreAccount(
   options?: ScoringOptions,
   inviteBatch?: InviteRequestBatch,
   batchUsernames: readonly string[] = [],
+  emailBatch?: EmailBatch,
+  seenSubnets?: SubnetBatch,
 ): Promise<ScoreResult> {
   const usernameSignalConfig = options?.usernameSignals ?? DEFAULT_USERNAME_SIGNALS
   const emailSignalConfig = options?.emailSignals ?? DEFAULT_EMAIL_SIGNALS
@@ -245,9 +247,10 @@ export async function scoreAccount(
   score += usResult.score; reasons.push(...usResult.reasons); signals.push(...usResult.signals)
   // A missing check (caller-built options) reads as off; invalid options fall back to defaults.
   const simResult = scoreSimilarUsernames(account.username, batchUsernames, usernameSignalConfig.similarUsername)
-  score += simResult.score; reasons.push(...simResult.reasons); signals.push(...simResult.signals)
   const tplResult = scoreUsernameTemplates(account.username, batchUsernames, usernameSignalConfig.usernameTemplate)
-  score += tplResult.score; reasons.push(...tplResult.reasons); signals.push(...tplResult.signals)
+  // Name+digits batches (victor12345678 / victor87654321) match both, so only the higher counts.
+  const batchNameResult = tplResult.score > simResult.score ? tplResult : simResult
+  score += batchNameResult.score; reasons.push(...batchNameResult.reasons); signals.push(...batchNameResult.signals)
 
   if (emailNorm) {
     const emResult = scoreEmailSignals({
@@ -256,6 +259,7 @@ export async function scoreAccount(
       dnsResult,
       opts: options ?? {},
       emailSignalConfig: emailSignalConfig,
+      batch: emailBatch,
     })
     score += emResult.score; reasons.push(...emResult.reasons); signals.push(...emResult.signals)
   }
@@ -269,7 +273,7 @@ export async function scoreAccount(
 
   const ipResult = scoreIpSignals({
     ip: account.ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts: options ?? {}, ipSignalConfig, ipVendor: options?.ipVendor,
-    ipHistory: account.ips, ipCountries,
+    ipHistory: account.ips, ipCountries, seenSubnets, accountId: account.id,
   })
   score += ipResult.score; reasons.push(...ipResult.reasons); signals.push(...ipResult.signals)
 

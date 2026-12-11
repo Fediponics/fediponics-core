@@ -766,9 +766,11 @@ export function scoreAccountSignals(params: {
       } else if (nearPts > 0) {
         score += nearPts
         sig('inviteRequestNearDuplicate', nearPts, String(nearCount))
+        // The near-duplicate tiers can outscore exact ones, so say when some matches are identical.
+        const identical = exactCount >= 2 ? `, ${exactCount - 1} of them identical` : ''
         reasons.push(nearCount >= 3
-          ? `Near-identical invite request to ${nearCount - 1} other accounts in this scan batch (+${nearPts})`
-          : `Near-identical invite request to another account in this scan batch (+${nearPts})`)
+          ? `Near-identical invite request to ${nearCount - 1} other accounts in this scan batch${identical} (+${nearPts})`
+          : `Near-identical invite request to another account in this scan batch${identical ? ' (identical)' : ''} (+${nearPts})`)
       }
       if (activitySignalConfig.inviteRequestBurst.enabled && cluster && exactCount >= 3
           && cluster.maxTime - cluster.minTime <= INVITE_BURST_WINDOW_MS) {

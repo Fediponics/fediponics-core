@@ -3,7 +3,7 @@ import { countryFlag } from '../shared/countryFlag.js'
 import { matchKnownVpsHost, isHostingUsageType } from './scanner-constants.js'
 import type { IpqsIpResult } from './scanner-dns.js'
 import type { ScoringOptions } from './scanner-types.js'
-import type { IpSignalsConfig } from '../shared/scanner-signal-configs.js'
+import { effectiveMatchTiers, matchTierScore, type IpSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import type { SignalKey } from '../shared/scanner-signal-labels.js'
 
@@ -11,9 +11,14 @@ import type { SignalKey } from '../shared/scanner-signal-labels.js'
 // the lower 64 bits rotate per session). IPv4 and malformed input fall
 // back to exact match.
 export function ipBucket(ip: string): string {
-  if (!ip.includes(':')) return ip
-  if (ip.includes('.')) return ip // IPv4-mapped IPv6, leave exact
+  const prefix = ipv6Prefix(ip, 4)
+  return prefix ? `${prefix}::/64` : ip
+}
 
+// The first `count` groups of an IPv6 address in short hex, or null for IPv4,
+// IPv4-mapped IPv6 and anything malformed.
+function ipv6Prefix(ip: string, count: number): string | null {
+  if (!ip.includes(':') || ip.includes('.')) return null
   const halves = ip.split('::')
   let groups: string[]
   if (halves.length === 2) {
@@ -24,17 +29,68 @@ export function ipBucket(ip: string): string {
   } else if (halves.length === 1) {
     groups = ip.split(':')
   } else {
-    return ip
+    return null
   }
-
-  if (groups.length < 4) return ip
+  if (groups.length < count) return null
   const prefix: string[] = []
-  for (const g of groups.slice(0, 4)) {
+  for (const g of groups.slice(0, count)) {
     const n = parseInt(g, 16)
-    if (Number.isNaN(n)) return ip
+    if (Number.isNaN(n)) return null
     prefix.push(n.toString(16))
   }
-  return `${prefix.join(':')}::/64`
+  return prefix.join(':')
+}
+
+// The network around an address: IPv4 /24 or IPv6 /48. Null when it can't be parsed.
+export function ipSubnet(ip: string): string | null {
+  if (!ip.includes(':')) {
+    const octets = ip.split('.')
+    const valid = octets.length === 4 && octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255)
+    return valid ? `${octets.slice(0, 3).map(Number).join('.')}.0/24` : null
+  }
+  const prefix = ipv6Prefix(ip, 3)
+  return prefix ? `${prefix}::/48` : null
+}
+
+// Per subnet: each account in the scan batch that used it, with the IP buckets it used there.
+export type SubnetBatch = Map<string, Map<string, Set<string>>>
+
+export function addToSubnetBatch(batch: SubnetBatch, accountId: string, ips: string[]): void {
+  for (const ip of ips) {
+    const subnet = ipSubnet(ip)
+    if (!subnet) continue
+    const accounts = batch.get(subnet) ?? new Map<string, Set<string>>()
+    const buckets = accounts.get(accountId) ?? new Set<string>()
+    accounts.set(accountId, buckets.add(ipBucket(ip)))
+    batch.set(subnet, accounts)
+  }
+}
+
+export function copySubnetBatch(batch: SubnetBatch): SubnetBatch {
+  return new Map([...batch].map(([subnet, accounts]) => [subnet, new Map([...accounts].map(([id, b]) => [id, new Set(b)]))]))
+}
+
+// The subnet with the most other accounts on different IPs from this one's. An account
+// that shares any exact IP with it is sharedIp's, so it isn't counted here at all.
+function busiestSharedSubnet(batch: SubnetBatch, accountId: string, ips: string[]): { subnet: string; others: number } | null {
+  const ownBuckets = new Set(ips.map(ipBucket))
+  const subnets = new Set(ips.map(ipSubnet).filter((s): s is string => s !== null))
+  // A shared IP lies in one of this account's own subnets, so these cover every account sharing one.
+  const sameIp = new Set<string>()
+  for (const subnet of subnets) {
+    for (const [id, buckets] of batch.get(subnet) ?? []) {
+      if ([...buckets].some((b) => ownBuckets.has(b))) sameIp.add(id)
+    }
+  }
+  let best: { subnet: string; others: number } | null = null
+  for (const subnet of subnets) {
+    let others = 0
+    for (const id of (batch.get(subnet) ?? new Map()).keys()) {
+      if (id !== accountId && !sameIp.has(id)) others++
+    }
+    if (others > 0 && (!best || others > best.others)) best = { subnet, others }
+  }
+  return best
 }
 
 // IPs besides the primary to geolocate: most recently used first, one per
@@ -97,8 +153,13 @@ export function scoreIpSignals(params: {
   ipHistory?: { ip: string; used_at: string }[]
   // country of each of the account's geolocated IPs
   ipCountries?: IpCountry[]
+  // the scan batch's subnets and this account's id in it; absent for a single-account check
+  seenSubnets?: SubnetBatch
+  accountId?: string
 }): { score: number; reasons: string[]; signals: ScoredSignal[] } {
-  const { ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts, ipSignalConfig, ipVendor, ipHistory = [], ipCountries = [] } = params
+  const {
+    ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts, ipSignalConfig, ipVendor, ipHistory = [], ipCountries = [], seenSubnets, accountId,
+  } = params
   const vendorName = ipVendor === 'abuseipdb' ? 'AbuseIPDB' : 'IPQualityScore'
   let score = 0
   const reasons: string[] = []
@@ -237,6 +298,19 @@ export function scoreIpSignals(params: {
       } else {
         reasons.push(`IP shared with ${maxCount - 1} other accounts in this scan batch (${maxBucket}) (+${pts})`)
       }
+    }
+  }
+
+  const accountIps = uniqueIps.length > 0 ? uniqueIps : (ip ? [ip] : [])
+  const subnetHit = seenSubnets && accountId && ipSignalConfig.sharedSubnet?.enabled
+    ? busiestSharedSubnet(seenSubnets, accountId, accountIps) : null
+  if (subnetHit) {
+    const pts = matchTierScore(effectiveMatchTiers(ipSignalConfig.sharedSubnet, 'sharedSubnet'), subnetHit.others)
+    if (pts > 0) {
+      score += pts
+      sig('sharedSubnet', pts, subnetHit.subnet)
+      const who = subnetHit.others === 1 ? 'another account' : `${subnetHit.others} other accounts`
+      reasons.push(`IP subnet ${subnetHit.subnet} used by ${who} on a different IP in this scan batch (+${pts})`)
     }
   }
 

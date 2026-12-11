@@ -41,6 +41,8 @@ export const SIGNAL_LABELS: Record<string, string> = {
   subdomain: 'Email domain has subdomains',
   localDigits: 'Email local part has consecutive digits',
   localVowelRatio: 'Email local part has very few vowels',
+  sharedMailbox: 'Same email inbox as others in batch',
+  sharedEmailDomain: 'Uncommon email domain shared across batch',
   // account
   noAvatar: 'No profile picture',
   earlyAvatar: 'Avatar set within 1 min of creation',
@@ -107,6 +109,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   ipqsIpRecentAbuse: 'IP has recent abuse history',
   ipqsCountry: 'Signup IP country',
   sharedIp: 'IP shared across batch',
+  sharedSubnet: 'IP subnet shared across batch',
   knownVpsHost: 'Signup IP belongs to a known VPS/hosting provider',
   mobileNetwork: 'Signup IP is a mobile network (good signal)',
   multipleIps: 'Account has used multiple IPs',

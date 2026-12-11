@@ -860,8 +860,17 @@ describe('scoreAccountSignals — invite request signals', () => {
         inviteRequestNearDuplicate: { enabled: true, score: 30 },
       }, batch)
       expect(score).toBe(15)
-      expect(reasons).toHaveLength(1)
-      expect(reasons[0]).toMatch(/Near-identical/)
+      expect(reasons).toEqual(['Near-identical invite request to another account in this scan batch (identical) (+15)'])
+    })
+
+    it('says how many near-duplicate matches are identical', () => {
+      const REASON = 'I would really like to join this great community 111'
+      const batch = [
+        makeInviteAccount(REASON), makeInviteAccount(REASON),
+        makeInviteAccount('I would really like to join this great community 222'),
+      ]
+      const { reasons } = run(batch[0], { inviteRequestNearDuplicate: { enabled: true, score: 30 } }, batch)
+      expect(reasons).toEqual(['Near-identical invite request to 2 other accounts in this scan batch, 1 of them identical (+30)'])
     })
 
     it('counts only the exact signal when it scores at least as much', () => {

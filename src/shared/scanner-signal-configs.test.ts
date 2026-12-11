@@ -64,7 +64,8 @@ describe('match tiers', () => {
 
   it('lists only signal keys that exist in the defaults', () => {
     const allKeys = new Set([
-      ...Object.keys(DEFAULT_USERNAME_SIGNALS), ...Object.keys(DEFAULT_ACCOUNT_SIGNALS), ...Object.keys(DEFAULT_ACTIVITY_SIGNALS),
+      ...Object.keys(DEFAULT_USERNAME_SIGNALS), ...Object.keys(DEFAULT_EMAIL_SIGNALS),
+      ...Object.keys(DEFAULT_ACCOUNT_SIGNALS), ...Object.keys(DEFAULT_ACTIVITY_SIGNALS), ...Object.keys(DEFAULT_IP_SIGNALS),
     ])
     for (const key of Object.keys(MATCH_TIER_DEFAULT_COUNTS)) expect(allKeys.has(key), key).toBe(true)
   })

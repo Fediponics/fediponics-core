@@ -418,7 +418,18 @@ describe('ScoringTestsSection — Email domain signals', () => {
     await expandSection('Email domain signals')
     const useCustomToggle = screen.getByText(/Default list \(\d+ providers\)/).closest('div')!.querySelector('button')!
     await userEvent.click(useCustomToggle)
-    expect(screen.getByPlaceholderText(/gmail\.com yahoo\.com proton\.me/)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/gmail\.com yahoo\.com posteo\.de/)).toBeInTheDocument()
+  })
+
+  it('shows the common-provider list while either check that uses it is on', async () => {
+    renderSection()
+    await expandSection('Email domain signals')
+    const list = () => screen.queryByText(/Default list \(\d+ providers\)/)
+    expect(screen.getByText('Common email providers')).toBeInTheDocument()
+    await userEvent.click(toggleFor('Not a common provider'))
+    expect(list()).toBeInTheDocument()
+    await userEvent.click(toggleFor('Uncommon email domain shared with other new accounts'))
+    expect(list()).not.toBeInTheDocument()
   })
 })
 
@@ -427,6 +438,7 @@ describe('ScoringTestsSection — IP signals', () => {
     renderSection()
     await expandSection('IP signals')
     expect(screen.getByText('Tor exit node')).toBeInTheDocument()
-    expect(screen.getByText(/IP shared with other new accounts/)).toBeInTheDocument()
+    expect(screen.getByText('IP shared with other new accounts')).toBeInTheDocument()
+    expect(screen.getByText('IP subnet shared with other new accounts')).toBeInTheDocument()
   })
 })

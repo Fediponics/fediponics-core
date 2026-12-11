@@ -95,6 +95,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       spfMissing: 'Missing SPF record', spfPermissive: 'Permissive SPF policy', dmarcMissing: 'Missing DMARC',
       dmarcPolicyNone: 'DMARC monitoring only', domainUnreachable: 'Unreachable domain',
       domainNumbers: 'Numbers in domain', localDigits: 'Digits in email local part', localVowelRatio: 'Low vowels in email local part',
+      sharedMailbox: 'Shared inbox in batch', sharedEmailDomain: 'Shared email domain in batch',
     },
   },
   {
@@ -131,7 +132,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
   },
   {
     configKey: 'ip_signals', section: 'IP signals',
-    labels: { torExit: 'Tor exit node', sharedIp: 'Shared IP address', knownVpsHost: 'Known VPS/hosting provider' },
+    labels: { torExit: 'Tor exit node', sharedIp: 'Shared IP address', sharedSubnet: 'Shared IP subnet', knownVpsHost: 'Known VPS/hosting provider' },
   },
 ]
 

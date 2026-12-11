@@ -460,7 +460,7 @@ export const DEFAULT_SUSPICIOUS_TLDS = [
 ]
 
 export const DEFAULT_COMMON_PROVIDERS = [
-  'aol.com', 'fastmail.com', 'freenet.de', 'gmail.com', 'gmx.com', 'gmx.de', 'gmx.net',
+  'aol.com', 'fastmail.com', 'freenet.de', 'gmail.com', 'gmx.com', 'gmx.de', 'gmx.net', 'googlemail.com',
   'hotmail.co.uk', 'hotmail.com', 'icloud.com', 'laposte.net', 'libero.it', 'live.co.uk',
   'live.com', 'mac.com', 'mail.com', 'mail.ru', 'me.com', 'msn.com', 'orange.fr',
   'outlook.com', 'pm.me', 'proton.me', 'protonmail.com', 't-online.de', 'tuta.com',

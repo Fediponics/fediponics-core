@@ -47,11 +47,22 @@ export const MATCH_TIER_DEFAULT_COUNTS = {
   sharedDisplayName: [1, 2],
   inviteRequestDuplicate: [1, 2],
   inviteRequestNearDuplicate: [1, 2],
+  sharedMailbox: [1, 2],
+  sharedEmailDomain: [3, 5],
+  sharedSubnet: [3, 5],
 } as const satisfies Record<string, readonly [number, number]>
 export type MatchTierSignalKey = keyof typeof MATCH_TIER_DEFAULT_COUNTS
 
 export function isMatchTierSignal(key: string): key is MatchTierSignalKey {
   return Object.prototype.hasOwnProperty.call(MATCH_TIER_DEFAULT_COUNTS, key)
+}
+
+// The score a match-tier signal ships with, which its default tiers derive from.
+export function defaultMatchTierScore(key: MatchTierSignalKey): number {
+  const groups: Record<string, { score: number }>[] = [
+    DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_IP_SIGNALS,
+  ] as unknown as Record<string, { score: number }>[]
+  return groups.find((g) => key in g)![key].score
 }
 
 // Saved tiers when valid, else the signal's default half-then-full tiers.
@@ -181,6 +192,8 @@ export interface EmailSignalsConfig {
   domainNumbers: SignalCheck        // domain base has 2+ consecutive digits
   localDigits: SignalCheck          // local part: 6+ (score), 4+ (×0.67), 2+ (×0.33)
   localVowelRatio: SignalCheck      // local part has <10% vowels
+  sharedMailbox: TieredSignalCheck  // same inbox (ignoring case, +tags, Gmail dots) as others in batch, scored by matchTiers
+  sharedEmailDomain: TieredSignalCheck // uncommon email domain shared with others in batch, scored by matchTiers
 }
 
 export interface AccountSignalsConfig {
@@ -238,6 +251,8 @@ export interface IpSignalsConfig {
   torExit: SignalCheck      // signup IP is a known Tor exit node
   // IP shared with N accounts in batch: power law (a=4.32, k=1.5) over account count, capped at ×3.33 of score (reached at 9 accounts)
   sharedIp: SignalCheck
+  // other accounts in the batch on a different IP in the same IPv4 /24 or IPv6 /48, scored by matchTiers
+  sharedSubnet: TieredSignalCheck
   knownVpsHost: SignalCheck // ISP/domain matches a well-known VPS/hosting provider, or AbuseIPDB usage type is Data Center/Web Hosting
   // signup IP is a mobile carrier network per IPQS/AbuseIPDB: bot infra runs on cheap VPS/proxy, not real mobile
   // connections, so this is weak real-person evidence (negative/good signal, subtracted). Off by default.
@@ -324,6 +339,8 @@ export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {
   domainNumbers: { enabled: true, score: 10 },
   localDigits: { enabled: true, score: 15 },
   localVowelRatio: { enabled: true, score: 12 },
+  sharedMailbox: { enabled: true, score: 40 },
+  sharedEmailDomain: { enabled: true, score: 20 },
 }
 
 export const DEFAULT_ACCOUNT_SIGNALS: AccountSignalsConfig = {
@@ -381,6 +398,7 @@ export const DEFAULT_IP_SIGNALS: IpSignalsConfig = {
   // Off until an admin turns it on: the lookup sends the signup IP to the Tor Project's DNS list.
   torExit: { enabled: false, score: 35 },
   sharedIp: { enabled: true, score: 30 },
+  sharedSubnet: { enabled: true, score: 20 },
   knownVpsHost: { enabled: false, score: 25 },
   mobileNetwork: { enabled: false, score: 15 },
 }

@@ -8,6 +8,8 @@ import type { ScannerAction, ScannerActionTrigger, ScoredSignal } from '../share
 import { DEFAULT_ACTION_MESSAGES, interpolateActionMessage } from '../shared/scanner-defaults.js'
 import { SCAN_CONCURRENCY } from './scanner-constants.js'
 import type { InviteRequestBatch } from './scanner-scoring-account.js'
+import type { EmailBatch } from './scanner-scoring-email.js'
+import type { SubnetBatch } from './scanner-scoring-ip.js'
 import type { AccountScoreContribution, ScoreBatchResult } from './scanner-hooks.js'
 
 export type AdminAccount = Parameters<typeof scoreAccount>[0] & { suspended: boolean; domain: string | null }
@@ -259,6 +261,8 @@ export async function scoreAccountForPreview(params: {
   seenDisplayNames: Map<string, number>
   inviteBatch: InviteRequestBatch
   batchUsernames?: readonly string[]
+  emailBatch?: EmailBatch
+  seenSubnets?: SubnetBatch
   crossInstanceContrib: ScoreBatchResult | null
   history?: AccountHistory
 }): Promise<{
@@ -282,7 +286,7 @@ export async function scoreAccountForPreview(params: {
 }> {
   const {
     account, instanceLanguage, instanceUrl, accessToken, config, scoringOptions,
-    seenIps, seenDisplayNames, inviteBatch, batchUsernames, crossInstanceContrib,
+    seenIps, seenDisplayNames, inviteBatch, batchUsernames, emailBatch, seenSubnets, crossInstanceContrib,
   } = params
 
   const {
@@ -290,7 +294,7 @@ export async function scoreAccountForPreview(params: {
     service_errors, ip_country_code, dns, ip_reputation, email_reputation,
   } = await scoreAccount(
     account, instanceLanguage, instanceUrl, accessToken, config.timezone,
-    seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames,
+    seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames, emailBatch, seenSubnets,
   )
 
   const contrib = crossInstanceContrib?.get(account.id)
@@ -363,7 +367,8 @@ async function actionLanded(
 async function accountUserGone(instance_url: string, access_token: string, accountId: string): Promise<boolean> {
   try {
     const { data } = await mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${accountId}`)
-    return (data as { email?: string | null }).email == null
+    // An explicit null only: a body missing the key isn't proof of a deletion.
+    return typeof data === 'object' && data !== null && 'email' in data && data.email === null
   } catch (err) {
     if (err instanceof RateLimitError) throw err
     return isRecordNotFoundError(err)

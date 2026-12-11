@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { MatchTierRow } from './MatchTierRow.tsx'
-import type { MatchTier, MatchTierSignalKey } from '../../../shared/scanner-signal-configs.ts'
+import { DEFAULT_ACCOUNT_SIGNALS, type MatchTier, type MatchTierSignalKey } from '../../../shared/scanner-signal-configs.ts'
 
 function renderRow(check: { enabled: boolean; score: number; matchTiers?: MatchTier[] }, onChange = vi.fn(), signalKey: MatchTierSignalKey = 'usernameTemplate') {
   render(<MatchTierRow signalKey={signalKey} label="l" desc="d" filterText="" check={check} onChange={onChange} />)
@@ -32,10 +32,11 @@ describe('MatchTierRow', () => {
     expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 20, matchTiers: [{ count: 2, score: 20 }, { count: 3, score: 30 }] })
   })
 
-  it('resets saved tiers, keeping the score the default tiers derive from', () => {
-    const onChange = renderRow({ enabled: true, score: 60, matchTiers: [{ count: 1, score: 80 }] }, vi.fn(), 'sharedDisplayName')
+  it('resets saved tiers and the score they derive from, even one an older save overwrote', () => {
+    // Older saves stored the top tier's score as `score`.
+    const onChange = renderRow({ enabled: true, score: 80, matchTiers: [{ count: 1, score: 80 }] }, vi.fn(), 'sharedDisplayName')
     fireEvent.click(screen.getByRole('button', { name: 'Reset to default tiers' }))
-    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 60, matchTiers: null })
+    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: DEFAULT_ACCOUNT_SIGNALS.sharedDisplayName.score, matchTiers: null })
   })
 
   it('offers no reset when no tiers are saved', () => {

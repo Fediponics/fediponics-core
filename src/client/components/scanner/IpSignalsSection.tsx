@@ -4,6 +4,7 @@ import { SignalRow, signalAccessor } from './ScoringPrimitives.tsx'
 import { IP_SIGS, MULTIPLE_IPS_SIG, MULTIPLE_COUNTRIES_SIG } from './scoring-signal-defs.ts'
 import { IpCountRow } from './IpCountBands.tsx'
 import { CustomListOverride } from './CustomListOverride.tsx'
+import { MatchTierRow } from './MatchTierRow.tsx'
 
 interface Props {
   ipSignals: IpSignalsConfig; setIpSignals: (v: IpSignalsConfig) => void
@@ -28,6 +29,13 @@ export function IpSignalsSection(p: Props) {
   return (
     <>
       {IP_SIGS.map(def => {
+        if (def.key === 'sharedSubnet') return (
+          <MatchTierRow
+            key={def.key} signalKey="sharedSubnet" label={def.label} desc={def.desc} filterText={p.filterText}
+            check={p.ipSignals.sharedSubnet}
+            onChange={(sharedSubnet) => p.setIpSignals({ ...p.ipSignals, sharedSubnet })}
+          />
+        )
         if (def.key === 'knownVpsHost') return (
           <div key={def.key}>
             <SignalRow label={def.label} desc={def.desc} link={def.link} subtract={def.subtract} {...ipSig(def.key)} filterText={p.filterText} />
