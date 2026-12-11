@@ -156,6 +156,18 @@ describe('runScan — accounts a moderator has already handled', () => {
     expect(await db.getAccountScanResults(instanceId)).toEqual([])
   })
 
+  it('falls back to last_run_at when no real run has stored last_listed_at yet', async () => {
+    const { db, rawDb, instanceId, runScan } = await setup()
+    db.getOrCreateScannerConfig(instanceId)
+    rawDb.prepare('UPDATE bot_scanner_config SET last_run_at = ?, last_listed_at = NULL WHERE instance_id = ?').run(Math.floor(Date.now() / 1000) - 3 * 24 * 3600, instanceId)
+    stubMastodon([{ ...account, suspended: true }])
+
+    await runScan(instanceId)
+
+    const logged = rawDb.prepare('SELECT action, source FROM scanner_actions WHERE instance_id = ? AND account_id = ?').all(instanceId, account.id)
+    expect(logged).toEqual([{ action: 'suspended', source: 'admin' }])
+  })
+
   it('does not log a suspension already in place before tracking began', async () => {
     const { db, rawDb, instanceId, runScan } = await setup()
     stubMastodon([{ ...account, suspended: true }])

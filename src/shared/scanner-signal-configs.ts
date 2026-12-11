@@ -103,8 +103,8 @@ export function withValidSimilarUsernameOptions(
 // score-derived tiers, and is what an explicit `null` (reset to default) gives.
 export function validMatchTiers(tiers: unknown, fallback: MatchTier[] | null | undefined): { matchTiers?: MatchTier[] } {
   if (tiers === null) return {}
-  const valid = isMatchTierArray(tiers) ? tiers : fallback
-  return valid ? { matchTiers: valid } : {}
+  const valid = isMatchTierArray(tiers) ? tiers : isMatchTierArray(fallback) ? fallback : null
+  return valid ? { matchTiers: valid.map(({ count, score }) => ({ count, score })) } : {}
 }
 
 // length: prefixes of the same length group together · exact: only identical prefixes.

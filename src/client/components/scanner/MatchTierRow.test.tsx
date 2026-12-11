@@ -20,22 +20,22 @@ describe('MatchTierRow', () => {
     expect(screen.getAllByRole('spinbutton').map((el) => (el as HTMLInputElement).value)).toEqual(['2', '13', '4', '25'])
   })
 
-  it('saves edited tiers and keeps score at the top tier', () => {
+  it('saves edited tiers without changing the score', () => {
     const onChange = renderRow({ enabled: true, score: 25 })
     fireEvent.change(screen.getAllByRole('spinbutton')[3], { target: { value: '60' } })
-    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 60, matchTiers: [{ count: 2, score: 13 }, { count: 4, score: 60 }] })
+    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 25, matchTiers: [{ count: 2, score: 13 }, { count: 4, score: 60 }] })
   })
 
   it('adds a tier above the highest one', () => {
     const onChange = renderRow({ enabled: true, score: 20, matchTiers: [{ count: 2, score: 20 }] })
     fireEvent.click(screen.getByRole('button', { name: '+ Add tier' }))
-    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 30, matchTiers: [{ count: 2, score: 20 }, { count: 3, score: 30 }] })
+    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 20, matchTiers: [{ count: 2, score: 20 }, { count: 3, score: 30 }] })
   })
 
-  it('resets saved tiers to the default', () => {
-    const onChange = renderRow({ enabled: true, score: 20, matchTiers: [{ count: 2, score: 20 }] })
+  it('resets saved tiers, keeping the score the default tiers derive from', () => {
+    const onChange = renderRow({ enabled: true, score: 60, matchTiers: [{ count: 1, score: 80 }] }, vi.fn(), 'sharedDisplayName')
     fireEvent.click(screen.getByRole('button', { name: 'Reset to default tiers' }))
-    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 20, matchTiers: null })
+    expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 60, matchTiers: null })
   })
 
   it('offers no reset when no tiers are saved', () => {
@@ -48,12 +48,16 @@ describe('MatchTierRow', () => {
     expect(screen.getAllByText(/another tier has the same count/)).toHaveLength(2)
   })
 
-  it('removes a tier and caps the add at the maximum count', () => {
+  it('removes a tier', () => {
     const onChange = renderRow({ enabled: true, score: 30, matchTiers: [{ count: 2, score: 20 }, { count: 50, score: 30 }] })
     fireEvent.click(screen.getAllByRole('button', { name: '✕' })[0])
     expect(onChange).toHaveBeenLastCalledWith({ enabled: true, score: 30, matchTiers: [{ count: 50, score: 30 }] })
-    fireEvent.click(screen.getByRole('button', { name: '+ Add tier' }))
-    expect(onChange.mock.lastCall?.[0].matchTiers[2]).toEqual({ count: 50, score: 40 })
+  })
+
+  it('offers no add once a tier is at the maximum count', () => {
+    renderRow({ enabled: true, score: 30, matchTiers: [{ count: 50, score: 30 }] })
+    expect(screen.queryByRole('button', { name: '+ Add tier' })).toBeNull()
+    expect(screen.getByText(/already covers the most accounts/)).toBeTruthy()
   })
 
   it('hides the tiers while the signal is off', () => {

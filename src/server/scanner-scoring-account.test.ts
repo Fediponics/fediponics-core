@@ -852,14 +852,25 @@ describe('scoreAccountSignals — invite request signals', () => {
       expect(reasons.some((r) => /Identical/.test(r))).toBe(true)
     })
 
-    it('leaves identical text to the exact-duplicate tiers even when they score 0', () => {
+    it('scores identical text as near-duplicate when the exact tiers give less', () => {
       const REASON = 'the exact same reason text here'
       const batch = [makeInviteAccount(REASON), makeInviteAccount(REASON)]
-      const { score } = run(batch[0], {
+      const { score, reasons } = run(batch[0], {
         inviteRequestDuplicate: { enabled: true, score: 50, matchTiers: [{ count: 5, score: 50 }] },
         inviteRequestNearDuplicate: { enabled: true, score: 30 },
       }, batch)
-      expect(score).toBe(0)
+      expect(score).toBe(15)
+      expect(reasons).toHaveLength(1)
+      expect(reasons[0]).toMatch(/Near-identical/)
+    })
+
+    it('counts only the exact signal when it scores at least as much', () => {
+      const REASON = 'the exact same reason text here'
+      const batch = [makeInviteAccount(REASON), makeInviteAccount(REASON)]
+      expect(run(batch[0], {
+        inviteRequestDuplicate: { enabled: true, score: 50 },
+        inviteRequestNearDuplicate: { enabled: true, score: 30 },
+      }, batch).score).toBe(25)
     })
 
     it('scores by match tiers', () => {

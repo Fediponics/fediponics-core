@@ -17,6 +17,7 @@ vi.mock('./scanner-mastodon.js', () => ({
   isDuplicateEmailError: vi.fn().mockReturnValue(false),
   isRecordNotFoundError: vi.fn().mockReturnValue(false),
   isNotPermittedError: vi.fn().mockReturnValue(false),
+  isAccountWithoutUserError: vi.fn().mockReturnValue(false),
   isServerError: vi.fn().mockReturnValue(false),
 }))
 
@@ -30,7 +31,7 @@ import {
 import { failedScoreBatch } from './scanner-hooks.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError } from './scanner-mastodon.js'
+import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isAccountWithoutUserError, isServerError } from './scanner-mastodon.js'
 
 describe('mapWithConcurrency', () => {
   it('returns results in input order', async () => {
@@ -841,6 +842,33 @@ describe('applyAccountAction', () => {
       expect(await reject()).toEqual({ didAction: false, scopeError: false })
       expect(mastodonRequest).toHaveBeenCalledTimes(1)
       expect(recordScannerAction).not.toHaveBeenCalled()
+    })
+
+    it('skips quietly when a bare 403 comes from an account losing its user', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { ...pendingStatus, email: null }, next: null })
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await reject()).toEqual({ didAction: false, scopeError: false })
+        expect(spy).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+      expect(recordScannerAction).not.toHaveBeenCalled()
+    })
+
+    it('reports a bare 403 when the account still has its user', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { ...pendingStatus, email: 'a@b.c' }, next: null })
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await reject()).toEqual({ didAction: false, scopeError: false })
+        expect(spy).toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
     })
 
     it('records the reject when a 5xx left the account gone', async () => {

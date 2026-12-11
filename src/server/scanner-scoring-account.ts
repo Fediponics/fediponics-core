@@ -751,27 +751,24 @@ export function scoreAccountSignals(params: {
       const cluster = inviteBatch.exact.get(keys.exact)
       const exactCount = cluster?.count ?? 0
       // Counts include this account; tiers count the others.
-      const dupChecked = activitySignalConfig.inviteRequestDuplicate.enabled && exactCount >= 2
-      const pts = dupChecked ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestDuplicate, 'inviteRequestDuplicate'), exactCount - 1) : 0
-      if (pts > 0) {
-        score += pts
-        sig('inviteRequestDuplicate', pts, String(exactCount))
+      const exactPts = activitySignalConfig.inviteRequestDuplicate.enabled && exactCount >= 2
+        ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestDuplicate, 'inviteRequestDuplicate'), exactCount - 1) : 0
+      const nearCount = keys.skeleton ? inviteBatch.skeleton.get(keys.skeleton) ?? 0 : 0
+      const nearPts = activitySignalConfig.inviteRequestNearDuplicate.enabled && nearCount >= 2
+        ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestNearDuplicate, 'inviteRequestNearDuplicate'), nearCount - 1) : 0
+      // Identical text shares a skeleton too, so only the higher of the two counts.
+      if (exactPts > 0 && exactPts >= nearPts) {
+        score += exactPts
+        sig('inviteRequestDuplicate', exactPts, String(exactCount))
         reasons.push(exactCount >= 3
-          ? `Identical invite request reused by ${exactCount} accounts in this scan batch (+${pts})`
-          : `Identical invite request shared with another account in this scan batch (+${pts})`)
-      }
-      // Identical text is left to the exact-duplicate signal's tiers: it shares
-      // a skeleton, so near-duplicate would otherwise double-count it.
-      if (!dupChecked && activitySignalConfig.inviteRequestNearDuplicate.enabled && keys.skeleton) {
-        const nearCount = inviteBatch.skeleton.get(keys.skeleton) ?? 0
-        const pts = matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestNearDuplicate, 'inviteRequestNearDuplicate'), nearCount - 1)
-        if (pts > 0) {
-          score += pts
-          sig('inviteRequestNearDuplicate', pts, String(nearCount))
-          reasons.push(nearCount >= 3
-            ? `Near-identical invite request to ${nearCount - 1} other accounts in this scan batch (+${pts})`
-            : `Near-identical invite request to another account in this scan batch (+${pts})`)
-        }
+          ? `Identical invite request reused by ${exactCount} accounts in this scan batch (+${exactPts})`
+          : `Identical invite request shared with another account in this scan batch (+${exactPts})`)
+      } else if (nearPts > 0) {
+        score += nearPts
+        sig('inviteRequestNearDuplicate', nearPts, String(nearCount))
+        reasons.push(nearCount >= 3
+          ? `Near-identical invite request to ${nearCount - 1} other accounts in this scan batch (+${nearPts})`
+          : `Near-identical invite request to another account in this scan batch (+${nearPts})`)
       }
       if (activitySignalConfig.inviteRequestBurst.enabled && cluster && exactCount >= 3
           && cluster.maxTime - cluster.minTime <= INVITE_BURST_WINDOW_MS) {

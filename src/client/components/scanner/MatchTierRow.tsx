@@ -5,19 +5,19 @@ import { ScoreInput, RemoveRowButton } from './ScoringPrimitives.tsx'
 import { TierListRow, TierNumberInput, DuplicateTier, clampTierScore, patchTier } from './TierList.tsx'
 
 // Toggle + "N or more other accounts → score" tiers for a batch-match signal.
-// `score` is kept at the top tier's score so score-only views stay sensible.
+// `score` is left alone, so a reset derives the default tiers from it again.
 export function MatchTierRow<C extends TieredSignalCheck>({ signalKey, label, desc, filterText, check, onChange }: {
   signalKey: MatchTierSignalKey
   label: string; desc: string; filterText: string
   check: C; onChange: (check: C) => void
 }) {
   const tiers = effectiveMatchTiers(check, signalKey)
-  const setTiers = (matchTiers: MatchTier[]) =>
-    onChange({ ...check, matchTiers, score: Math.max(1, ...matchTiers.map((t) => t.score)) })
+  const setTiers = (matchTiers: MatchTier[]) => onChange({ ...check, matchTiers })
   const counts = tiers.map((t) => t.count)
+  const topCount = Math.max(0, ...counts)
   // One more account than the highest tier, scoring 10 above it.
   const addTier = () => setTiers([...tiers, {
-    count: Math.min(MATCH_TIER_COUNT_MAX, Math.max(0, ...counts) + 1),
+    count: topCount + 1,
     score: clampTierScore(Math.max(0, ...tiers.map((t) => t.score)) + 10),
   }])
 
@@ -27,6 +27,7 @@ export function MatchTierRow<C extends TieredSignalCheck>({ signalKey, label, de
       enabled={check.enabled} onToggle={() => onChange({ ...check, enabled: !check.enabled })}
       hint={<>The highest-scoring tier the account reaches wins; tiers do not stack.</>}
       tierCount={tiers.length} maxTiers={MAX_MATCH_TIERS} onAdd={addTier}
+      addBlocked={topCount >= MATCH_TIER_COUNT_MAX ? `A tier already covers the most accounts (${MATCH_TIER_COUNT_MAX})` : undefined}
       footer={check.matchTiers && (
         <button type="button" onClick={() => onChange({ ...check, matchTiers: null })} className="text-xs text-gray-500 hover:text-gray-700">
           Reset to default tiers

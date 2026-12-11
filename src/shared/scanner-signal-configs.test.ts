@@ -17,6 +17,7 @@ import {
   isMatchTierArray,
   effectiveMatchTiers,
   matchTierScore,
+  validMatchTiers,
   MATCH_TIER_DEFAULT_COUNTS,
   MAX_MATCH_TIERS,
   MATCH_TIER_COUNT_MAX,
@@ -50,6 +51,15 @@ describe('match tiers', () => {
     expect(matchTierScore(tiers, 1)).toBe(5)
     expect(matchTierScore(tiers, 4)).toBe(60)
     expect(matchTierScore(tiers, 9)).toBe(60)
+  })
+
+  it('keeps only count and score from saved tiers', () => {
+    expect(validMatchTiers([{ count: 2, score: 20, blob: 'x' }], null)).toEqual({ matchTiers: [{ count: 2, score: 20 }] })
+  })
+
+  it('drops an invalid stored fallback instead of throwing', () => {
+    expect(validMatchTiers(undefined, 'tiers' as never)).toEqual({})
+    expect(validMatchTiers(undefined, { count: 2 } as never)).toEqual({})
   })
 
   it('lists only signal keys that exist in the defaults', () => {

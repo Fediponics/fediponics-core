@@ -101,6 +101,12 @@ export function isRecordNotFoundError(err: unknown): boolean {
   return err instanceof MastodonHttpError && err.status === 404 && err.body.includes('Record not found')
 }
 
+// A bare 403 "Forbidden" on approve/reject: usually the local account has no
+// user row, i.e. it's mid-deletion (a reject drops the user first). Confirm by lookup.
+export function isAccountWithoutUserError(err: unknown): boolean {
+  return err instanceof MastodonHttpError && err.status === 403 && err.body.includes('"error":"Forbidden"')
+}
+
 // A 403 "This action is not allowed" is Mastodon's policy refusal — on an
 // account action, the target's role outranks the token owner's.
 export function isNotPermittedError(err: unknown): boolean {

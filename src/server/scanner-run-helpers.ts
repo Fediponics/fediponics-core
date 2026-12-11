@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError } from './scanner-mastodon.js'
+import { mastodonFetch, mastodonRequest, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isAccountWithoutUserError, isServerError } from './scanner-mastodon.js'
 import { scoreAccount, type ScoringOptions } from './scanner-scoring.js'
 import type { DryRunEntry, DomainDnsResult, IpReputationResult, IpqsEmailResult } from './scanner-types.js'
 import type { ScannerConfig } from './db/scanner-config.js'
@@ -358,6 +358,18 @@ async function actionLanded(
   }
 }
 
+// Whether the account is gone or has lost its user row (email reads null),
+// confirming a bare 403 came from a deletion in progress.
+async function accountUserGone(instance_url: string, access_token: string, accountId: string): Promise<boolean> {
+  try {
+    const { data } = await mastodonFetch(instance_url, access_token, `/api/v1/admin/accounts/${accountId}`)
+    return (data as { email?: string | null }).email == null
+  } catch (err) {
+    if (err instanceof RateLimitError) throw err
+    return isRecordNotFoundError(err)
+  }
+}
+
 // Mastodon rolls back concurrent suspends of accounts sharing an email, so
 // action requests go one at a time per instance.
 const actionQueues = new Map<string, Promise<void>>()
@@ -452,6 +464,10 @@ export async function applyAccountAction(
     // Not a bug on our end or anything a retry fixes.
     if (isRecordNotFoundError(err)) {
       console.warn(`[scanner:${instanceId}] Account action skipped for ${account.username} — account no longer exists on the instance`)
+      return done(false)
+    }
+    if ((approving || rejecting) && isAccountWithoutUserError(err) && await accountUserGone(instance_url, access_token, account.id)) {
+      console.warn(`[scanner:${instanceId}] ${type} skipped for ${account.username} — account is already being deleted on the instance`)
       return done(false)
     }
     if (isNotPermittedError(err)) {

@@ -445,7 +445,9 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Before scoring, so the log rows this run writes don't read as newer than the listing.
     const { upserts: pendingUpserts, unsuspended } = dryRun ? { upserts: [], unsuspended: [] } : await moderatorSuspensions(
-      instanceId, accounts.filter((a) => !a.domain && createdMs(a) >= cutoff), scanRunId, listedAfterId, config.last_listed_at,
+      instanceId, accounts.filter((a) => !a.domain && createdMs(a) >= cutoff), scanRunId, listedAfterId,
+      // last_run_at covers instances with no real run since last_listed_at was added.
+      config.last_listed_at ?? config.last_run_at,
     )
     // So recordReinstatement doesn't log the same unsuspension again.
     for (const id of unsuspended) allLatestActionsByAccount.set(id, { action: 'unsuspended', source: 'admin' })
