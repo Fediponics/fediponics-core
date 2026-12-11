@@ -80,7 +80,11 @@ export default function DashboardContent({
             <button onClick={() => onSetActiveTab('overview')} className="text-sm text-indigo-600 hover:underline">Go home</button>
           </div>
         )}
-        {isCurrentAuthedHost && activeTab === 'overview' && <OverviewTab instanceUrl={auth.instance_url ?? ''} />}
+        {isCurrentAuthedHost && activeTab === 'overview' && (
+          <OverviewTab
+            instanceUrl={auth.instance_url ?? ''} viewer={auth.username ?? ''} reportsLocked={auth.entitlements?.reports === false}
+          />
+        )}
         {isCurrentAuthedHost && activeTab === 'accounts' && (accountDetailId ? <AccountDetailTab key={accountDetailId} accountId={accountDetailId} instanceUrl={auth.instance_url ?? ''} /> : <AccountsTab instanceUrl={auth.instance_url ?? ''} />)}
         {isCurrentAuthedHost && activeTab === 'reports' && (
           <GatedTab locked={auth.entitlements?.reports === false} feature="reports">

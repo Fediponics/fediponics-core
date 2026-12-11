@@ -67,7 +67,7 @@ class MastodonRateLimitError extends Error {
 // generic 502 in handle() below. That 502 then got rewritten into a Cloudflare
 // edge error page (raw HTML) rather than our JSON body, so instead of a clean
 // "you don't have permission" message the UI showed a dumped error page.
-class MastodonApiError extends Error {
+export class MastodonApiError extends Error {
   status: number
   constructor(status: number, message: string) {
     super(message)
@@ -103,7 +103,8 @@ async function mastodonRequest(
   session: ActiveSession,
   method: HttpMethod,
   path: string,
-  opts: { query?: Record<string, string>; body?: unknown } = {},
+  // quietStatuses: statuses the caller handles as normal, so they aren't logged as errors.
+  opts: { query?: Record<string, string>; body?: unknown; quietStatuses?: number[] } = {},
 ): Promise<FetchResponse> {
   if (method !== 'GET') {
     assertAllowedMastodonMutation(method, path, opts.body)
@@ -147,7 +148,7 @@ async function mastodonRequest(
   }
   if (!res.ok) {
     const text = await res.text()
-    console.error(`Mastodon API error ${res.status} at ${method} ${path}: ${text}`)
+    if (!opts.quietStatuses?.includes(res.status)) console.error(`Mastodon API error ${res.status} at ${method} ${path}: ${text}`)
     const detail = extractMastodonErrorDetail(text)
     throw new MastodonApiError(res.status, detail ? `Mastodon API error ${res.status}: ${detail}` : `Mastodon API error ${res.status}`)
   }
@@ -160,8 +161,10 @@ async function mastodonGet(session: ActiveSession, path: string, query: Record<s
   return res.json()
 }
 
-async function mastodonGetPaginated(session: ActiveSession, path: string, query: Record<string, string> = {}) {
-  const res = await mastodonRequest(session, 'GET', path, { query })
+export async function mastodonGetPaginated(
+  session: ActiveSession, path: string, query: Record<string, string> = {}, opts: { quietStatuses?: number[] } = {},
+) {
+  const res = await mastodonRequest(session, 'GET', path, { query, ...opts })
   const data = await res.json()
   const next = parseLinkNext(res.headers.get('link'))
   let nextMaxId: string | null = null
@@ -205,7 +208,7 @@ function forwardRateLimitHeaders(req: Request, res: Response): void {
   res.setHeader('X-RateLimit-Reset', rl.reset)
 }
 
-function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
+export function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
   return async (req: Request, res: Response) => {
     try {
       const data = await fn(req, res)

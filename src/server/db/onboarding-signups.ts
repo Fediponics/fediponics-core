@@ -184,3 +184,23 @@ export function deleteSignupQueueEntriesForAccount(instanceId: string, accountId
   ).run(instanceId, accountId)
   return result.changes
 }
+
+export type WelcomeStatus = { state: 'welcomed' } | { state: 'waiting'; reason: string | null }
+
+// Each account's welcome so far: welcomed once Mastodon confirmed any welcome
+// post to it, else waiting while it's still queued. Accounts in neither are left out.
+export function welcomeStatusForAccounts(instanceId: string, accountIds: string[]): Map<string, WelcomeStatus> {
+  const result = new Map<string, WelcomeStatus>()
+  if (accountIds.length === 0) return result
+  const ids = JSON.stringify(accountIds)
+  const queued = db.prepare(
+    'SELECT account_id, last_skip_reason FROM onboarding_signup_queue WHERE instance_id = ? AND account_id IN (SELECT value FROM json_each(?))'
+  ).all(instanceId, ids) as { account_id: string; last_skip_reason: string | null }[]
+  for (const q of queued) result.set(q.account_id, { state: 'waiting', reason: q.last_skip_reason })
+  const welcomed = db.prepare(
+    `SELECT DISTINCT account_id FROM onboarding_post_sends
+     WHERE instance_id = ? AND status_id IS NOT NULL AND account_id IN (SELECT value FROM json_each(?))`
+  ).all(instanceId, ids) as { account_id: string }[]
+  for (const w of welcomed) result.set(w.account_id, { state: 'welcomed' })
+  return result
+}

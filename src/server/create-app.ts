@@ -16,6 +16,7 @@ import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
 import { timelineScanRouter } from './timeline-scan-routes.js'
+import { overviewRouter } from './overview-routes.js'
 import { timelineScanInUse, timelineScanRunnable } from './timeline-scan/runnable.js'
 import { TimelineScanSupervisor } from './timeline-scan/supervisor.js'
 import {
@@ -492,6 +493,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
   app.use('/api', timelineScanRouter)
+  app.use('/api', overviewRouter)
   app.use('/api', mastodonProxyRouter)
   app.use('/api', appUsersRouter)
   app.use('/api', createAppAdminRouter(hooks.extraSignupModes))
