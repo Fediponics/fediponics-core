@@ -83,6 +83,28 @@ describe('getLatestTokenForInstance', () => {
     expect(token!.username).toBe('bob')
   })
 
+  // Onboarding's settings store whatever token id they're sent, so this fallback is what
+  // keeps another instance's credentials from ever being used here.
+  it("never resolves to another instance's token, whichever feature pinned it", async () => {
+    const raw = db.default
+    raw.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('own-tok', instanceId, 'own-access', 'Bearer', 'read', 'own')
+    const otherInstance = db.newId()
+    raw.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+      .run(otherInstance, 'https://victim.social', 'cid', 'csec')
+    raw.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('their-tok', otherInstance, 'their-access', 'Bearer', 'read write admin:write', 'victim-admin')
+
+    expect(db.resolvePreferredOrLatestToken(instanceId, 'their-tok')).toMatchObject({ id: 'own-tok', access_token: 'own-access' })
+    await db.setOnboardingPreferredToken(instanceId, 'their-tok')
+    expect(await db.getOnboardingToken(instanceId)).toMatchObject({ id: 'own-tok', instance_id: instanceId })
+    db.setScannerPreferredToken(instanceId, 'their-tok')
+    expect(db.getLatestTokenForInstance(instanceId)).toMatchObject({ id: 'own-tok', instance_id: instanceId })
+    // With no token of its own, it has none at all rather than borrowing one.
+    raw.prepare("DELETE FROM tokens WHERE id = 'own-tok'").run()
+    expect(db.resolvePreferredOrLatestToken(instanceId, 'their-tok')).toBeNull()
+  })
+
   it('passes over a token whose credential was erased, and returns none when every one was', () => {
     const raw = db.default
     const insert = raw.prepare(

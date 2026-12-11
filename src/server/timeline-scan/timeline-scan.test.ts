@@ -621,6 +621,24 @@ describe('TimelineScanSupervisor', () => {
       expect(openStream).toHaveBeenCalledTimes(1)
     })
 
+    it("gives up its turn without connecting when its token is replaced while it waits, and doesn't hold up the rest", async () => {
+      enableMany(30)
+      const openStream = idleStream()
+      const sup = new m.supervisor.TimelineScanSupervisor(deps(openStream))
+      sup.sync()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(m.store.getTimelineScanConfig('inst31').stream_status).toBe('connecting')
+      // Another account chosen while it waits, before anything tells the supervisor.
+      const replacement = m.signIn('r31b')
+      m.db.prepare("UPDATE tokens SET instance_id = 'inst31' WHERE id = ?").run(replacement)
+      m.store.setTimelineScanAccount('inst31', replacement)
+      await vi.advanceTimersByTimeAsync(3_000)
+      const urls = openStream.mock.calls.map((c) => c[0])
+      expect(urls).not.toContain('https://inst31.example')
+      expect(urls).toHaveLength(29)
+      await sup.stop()
+    })
+
     it('drops a connection that sends nothing for a minute', async () => {
       choose()
       m.store.setTimelineScanEnabled('inst1', true, 'u1')

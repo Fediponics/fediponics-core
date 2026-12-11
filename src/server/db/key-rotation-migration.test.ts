@@ -132,6 +132,26 @@ describe('key rotation', () => {
     expect(() => m.db.verifyEncryptionKeyAgainstExistingData()).toThrow(/Refusing to start/)
   })
 
+  // v1 tokens, which name no key, so the canary has to try decrypting them.
+  // The instance's own secret is sealed with the loaded key, so only the v1 check can refuse.
+  function seedLegacyOnly(...keys: string[]) {
+    const instance = m.db.insertInstance('https://legacy.social', 'cid', 'app-secret', 'read')
+    for (const [i, key] of keys.entries()) {
+      m.rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
+        .run(crypto.randomUUID(), instance.id, legacyV1(`legacy-${i}`, key), 'Bearer', 'read')
+    }
+  }
+
+  it('refuses to boot when no legacy (v1) value decrypts with the loaded keys', () => {
+    seedLegacyOnly(KEY_B, KEY_B)
+    expect(() => m.db.verifyEncryptionKeyAgainstExistingData()).toThrow(/None of the 2 legacy \(v1\) values decrypt.*Refusing to start/)
+  })
+
+  it('boots when at least one legacy value decrypts, leaving the rest for the sweep to mark', () => {
+    seedLegacyOnly(KEY_B, KEY_A)
+    expect(() => m.db.verifyEncryptionKeyAgainstExistingData()).not.toThrow()
+  })
+
   it('passes on a fresh install with nothing encrypted', () => {
     expect(() => m.db.verifyEncryptionKeyAgainstExistingData()).not.toThrow()
   })

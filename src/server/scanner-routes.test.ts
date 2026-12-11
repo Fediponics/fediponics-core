@@ -1473,6 +1473,28 @@ describe('GET /api/scanner/stats and /scan-results routes', () => {
     expect(res.body).toBeNull()
   })
 
+  it("keeps one instance's scan result from another with the same Mastodon account id", async () => {
+    const row = {
+      scanRunId: 1, username: 'spammer', score: 90, rawScore: 90, reasons: ['secret reason'], predictedAction: 'silenced' as const,
+      didAction: true, accountStatus: { suspended: false, silenced: true, disabled: false, approved: true, confirmed: true },
+      inviteRequest: null, dns: null,
+    }
+    const owner = await env.seedSession({ instanceUrl: 'https://owner.social' })
+    await env.db.upsertAccountScanResult({ instanceId: owner.instanceId, accountId: '12345', ...row })
+    // Account ids are per server, so the same id on another instance is a different account.
+    const other = await env.seedSession({ instanceUrl: 'https://other.social' })
+
+    const read = await request(env.app).get('/api/scanner/scan-results/12345').set('Cookie', other.cookie)
+    expect(read.status).toBe(200)
+    expect(read.body).toBeNull()
+    const list = await request(env.app).get('/api/scanner/scan-results').set('Cookie', other.cookie)
+    expect(list.body).toEqual([])
+
+    const del = await request(env.app).delete('/api/scanner/scan-results/12345').set('Cookie', other.cookie).set('x-requested-with', 'test')
+    expect(del.body).toEqual({ ok: true, removed: 0 })
+    expect(await env.db.getAccountScanResult(owner.instanceId, '12345')).toMatchObject({ score: 90 })
+  })
+
   it('GET /scan-results/pending-count returns a count, not the /:accountId lookup', async () => {
     const { cookie } = await env.seedSession()
     const res = await request(env.app).get('/api/scanner/scan-results/pending-count').set('Cookie', cookie)

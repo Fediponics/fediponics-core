@@ -69,6 +69,73 @@ describe('GET /api/overview', () => {
     ]))
   })
 
+  describe("why timeline scan isn't running", () => {
+    const now = () => Math.floor(Date.now() / 1000)
+    const setConfig = (sql: string, ...args: unknown[]) =>
+      env.core.default.prepare(`UPDATE timeline_scan_config SET ${sql} WHERE instance_id = ?`).run(...args, user.instanceId)
+    const timelineItem = async () => (await overview()).attention.find((a: { tab: string }) => a.tab === 'timeline_scan')
+
+    // Switched on and chosen to run as the signed-in moderator's token.
+    const runAsUser = () => {
+      env.core.default.prepare("UPDATE tokens SET username = 'alice', scope = 'read write' WHERE id = ?").run(user.tokenId)
+      env.timeline.setTimelineScanAccount(user.instanceId, user.tokenId)
+      env.timeline.setTimelineScanEnabled(user.instanceId, true, null)
+    }
+
+    it("says the account's sign-in is gone when its token was deleted", async () => {
+      runAsUser()
+      setConfig("preferred_token_id = 'deleted-token'")
+      expect(await timelineItem()).toEqual({
+        id: 'timeline-token-gone', severity: 'error', tab: 'timeline_scan',
+        message: "Timeline scan stopped: @alice's sign-in is gone, so choose the account it runs as again",
+      })
+    })
+
+    it('says it is waiting for a sign-in when its token storage is ephemeral', async () => {
+      runAsUser()
+      env.timeline.setTimelineScanEphemeral(user.instanceId, true)
+      setConfig("preferred_token_id = 'deleted-token', account_username = 'bob'")
+      expect(await timelineItem()).toMatchObject({
+        id: 'timeline-not-signed-in', severity: 'warning', message: 'Timeline scan is waiting for @bob to sign in to Fediponics',
+      })
+    })
+
+    it("passes on the stream's error", async () => {
+      runAsUser()
+      setConfig("stream_status = 'error', stream_error = 'Unauthorized', stream_heartbeat_at = ?", now())
+      const body = await overview()
+      expect(body.timeline_scan.health).toBe('error')
+      expect(body.attention).toContainEqual({
+        id: 'timeline-stream-error', severity: 'warning', tab: 'timeline_scan', message: "Timeline scan's stream has an error: Unauthorized",
+      })
+    })
+
+    it('says it is not connected when nothing has checked in for a while', async () => {
+      runAsUser()
+      setConfig('enabled_at = ?, stream_heartbeat_at = NULL', now() - 3600)
+      const body = await overview()
+      expect(body.timeline_scan.health).toBe('stale')
+      expect(body.attention).toContainEqual({
+        id: 'timeline-not-connected', severity: 'warning', tab: 'timeline_scan', message: "Timeline scan isn't connected to your server's stream",
+      })
+    })
+  })
+
+  it("flags onboarding that is on with no account to post from, or held back by the API budget", async () => {
+    // An instance nobody is signed in to, so it has no token to post with.
+    const instanceId = globalThis.crypto.randomUUID()
+    env.core.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+      .run(instanceId, 'https://tokenless.example', 'cid', 'csec')
+    await env.core.setOnboardingEnabled(instanceId, true)
+    await env.core.setOnboardingBudgetWarning(instanceId, 'only 20 API requests left this window')
+    const { buildOverview } = await import('./overview-routes.js')
+    const items = (await buildOverview(instanceId)).attention.filter((a) => a.tab === 'onboarding')
+    expect(items.map((a) => [a.id, a.severity])).toEqual([
+      ['onboarding-no-account', 'error'], ['onboarding-budget-warning', 'warning'], ['onboarding-no-posts', 'warning'],
+    ])
+    expect(items[1].message).toBe('Welcome posts are being held back: only 20 API requests left this window')
+  })
+
   it("adds up timeline scan's week", async () => {
     env.timeline.addDailyStats(user.instanceId, { posts_seen: 120, posts_matched: 4, reports_auto: 2, reports_manual: 1, dismissed: 1 })
     expect((await overview()).timeline_scan.week).toEqual({ posts_seen: 120, posts_matched: 4, reported: 3, dismissed: 1 })

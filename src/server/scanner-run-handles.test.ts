@@ -201,6 +201,22 @@ describe('runScanByHandles', () => {
       expect(stats.silenced).toBe(1)
     })
 
+    it('counts a reject in the run summary and the stats', async () => {
+      const { db, instanceId, runScanByHandles } = await setup()
+      db.updateScannerConfig(instanceId, { reject_enabled: true, reject_threshold: 1 })
+      const account = makeAccount({ approved: false })
+      vi.stubGlobal('fetch', mockFetch([
+        ...routesFor(account),
+        { match: `/api/v1/admin/accounts/${account.id}/reject`, status: 200, body: {} },
+      ]))
+
+      const result = await runScanByHandles(instanceId, [account.username], false)
+
+      expect(result.actioned).toBe(1)
+      expect(db.getScannerStats(instanceId).total).toMatchObject({ actioned: 1, rejected: 1, silenced: 0 })
+      expect((await db.getScannerActionsForAccount(instanceId, account.id))[0].action).toBe('rejected')
+    })
+
     it('counts and logs nothing when Mastodon refuses a reject', async () => {
       const { db, instanceId, runScanByHandles } = await setup()
       db.updateScannerConfig(instanceId, { reject_enabled: true, reject_threshold: 1 })

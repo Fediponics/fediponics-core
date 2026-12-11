@@ -887,6 +887,30 @@ describe('applyAccountAction', () => {
       }
     })
 
+    it('skips quietly when a bare 403 comes from an account already gone', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockRejectedValueOnce(new Error('Record not found'))
+      vi.mocked(isRecordNotFoundError).mockImplementation((e) => e instanceof Error && e.message === 'Record not found')
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await reject()).toEqual({ didAction: false, scopeError: false })
+        expect(spy).not.toHaveBeenCalled()
+        expect(recordScannerAction).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+        vi.mocked(isRecordNotFoundError).mockReturnValue(false)
+      }
+    })
+
+    it('lets a rate limit on the follow-up lookup stop the run', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockRejectedValueOnce(new RateLimitError('rate limited'))
+      await expect(reject()).rejects.toBeInstanceOf(RateLimitError)
+      expect(recordScannerAction).not.toHaveBeenCalled()
+    })
+
     it('records the reject when a 5xx left the account gone', async () => {
       vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('500'))
       vi.mocked(isServerError).mockReturnValueOnce(true)

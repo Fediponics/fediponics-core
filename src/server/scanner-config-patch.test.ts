@@ -313,6 +313,25 @@ describe('buildPreviewConfig', () => {
     expect(env.db.getOrCreateScannerConfig(instanceId).misc_signals.suspiciousTlds.score).toEqual(before.misc_signals.suspiciousTlds.score)
   })
 
+  it('previews unsaved reject and approve thresholds, ignoring out-of-range ones', () => {
+    const result = env.patch.buildPreviewConfig(
+      { reject_enabled: true, reject_threshold: 85, approve_enabled: true, approve_threshold: 15 }, base,
+    )
+    if ('error' in result) throw new Error(result.error)
+    expect(result).toMatchObject({ reject_enabled: true, reject_threshold: 85, approve_enabled: true, approve_threshold: 15 })
+
+    const kept = env.patch.buildPreviewConfig({ reject_threshold: 0, approve_threshold: 100 }, base)
+    if ('error' in kept) throw new Error(kept.error)
+    expect(kept).toMatchObject({ reject_threshold: base.reject_threshold, approve_threshold: base.approve_threshold })
+  })
+
+  it('refuses to preview an approve threshold at or above the reject threshold', () => {
+    const body = { reject_enabled: true, approve_enabled: true, reject_threshold: 40, approve_threshold: 40 }
+    expect(env.patch.buildPreviewConfig(body, base)).toEqual({ error: 'approve_threshold must be below reject_threshold' })
+    // With either rule off, the two never meet.
+    expect('error' in env.patch.buildPreviewConfig({ ...body, approve_enabled: false }, base)).toBe(false)
+  })
+
   it('merges a partial flat group over the saved one, like a save does', () => {
     const saved = { ...base, username_signals: { ...base.username_signals, hex: { enabled: false, score: 30 } } }
     const result = env.patch.buildPreviewConfig({ username_signals: { length: { enabled: false, score: 12 } } }, saved)
