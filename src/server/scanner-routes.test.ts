@@ -228,12 +228,31 @@ describe('token_will_be_deleted_on_logout on GET/POST /api/scanner/config', () =
     expect(res.body.token_will_be_deleted_on_logout).toBe(false)
   })
 
-  it('is false in Store OAuth token mode when the scanner is enabled and this token is the unpinned latest', async () => {
+  it('is true in Store OAuth token mode when the scanner is enabled with no account chosen', async () => {
     const { cookie, instanceId } = await env.seedSession()
     env.db.updateScannerConfig(instanceId, { enabled: true })
 
     const res = await request(env.app).get('/api/scanner/config').set('Cookie', cookie)
+    expect(res.body.token_will_be_deleted_on_logout).toBe(true)
+  })
+
+  it('switching the scanner on with no account chosen makes it run as the caller, and keeps their token', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+
+    const res = await request(env.app).post('/api/scanner/config').set('Cookie', cookie).set('x-requested-with', 'test').send({ enabled: true })
+    expect(res.status).toBe(200)
+    expect(env.db.getScannerPreferredTokenId(instanceId)).toBe(tokenId)
     expect(res.body.token_will_be_deleted_on_logout).toBe(false)
+  })
+
+  it('switching the scanner on keeps an account already chosen', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const otherTokenId = globalThis.crypto.randomUUID()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok-2', 'Bearer', 'read', 'bot')").run(otherTokenId, instanceId)
+    env.db.setScannerPreferredToken(instanceId, otherTokenId)
+
+    await request(env.app).post('/api/scanner/config').set('Cookie', cookie).set('x-requested-with', 'test').send({ enabled: true })
+    expect(env.db.getScannerPreferredTokenId(instanceId)).toBe(otherTokenId)
   })
 
   it('is reflected in the POST /config response too, after a save', async () => {
@@ -1281,13 +1300,13 @@ describe('Token management routes', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  it('GET /token returns current token id, null preferred_token_id, and available list', async () => {
-    const { cookie, tokenId } = await env.seedSession()
+  it('GET /token returns no current account until one is chosen, and the available list', async () => {
+    const { cookie } = await env.seedSession()
     const res = await request(env.app)
       .get('/api/scanner/token')
       .set('Cookie', cookie)
     expect(res.status).toBe(200)
-    expect(res.body.current_token_id).toBe(tokenId)
+    expect(res.body.current_token_id).toBeNull()
     expect(res.body.preferred_token_id).toBeNull()
     expect(Array.isArray(res.body.available)).toBe(true)
     expect(res.body.available.length).toBe(1)
@@ -1304,17 +1323,57 @@ describe('Token management routes', () => {
     expect(env.db.getScannerPreferredTokenId(instanceId)).toBe(tokenId)
   })
 
-  it('POST /token with token_id=null clears the preference', async () => {
+  it('POST /token with token_id=null leaves no account and switches the scanner off', async () => {
     const { cookie, instanceId, tokenId } = await env.seedSession()
     env.db.setScannerPreferredToken(instanceId, tokenId)
-    expect(env.db.getScannerPreferredTokenId(instanceId)).toBe(tokenId)
+    env.db.updateScannerConfig(instanceId, { enabled: true })
 
     const res = await request(env.app)
       .post('/api/scanner/token')
       .set('Cookie', cookie).set('x-requested-with', 'test')
       .send({ token_id: null })
     expect(res.status).toBe(200)
+    expect(res.body.current_token_id).toBeNull()
     expect(env.db.getScannerPreferredTokenId(instanceId)).toBeNull()
+    expect(env.db.getOrCreateScannerConfig(instanceId).enabled).toBe(false)
+    // The caller is still signed in with it, so it stays stored.
+    expect(env.db.isUsableToken(instanceId, tokenId)).toBe(true)
+  })
+
+  it('POST /token signs out the token it stops using when nobody needs it', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    const oldTokenId = env.db.newId()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'old', 'Bearer', 'read', 'old-bot')").run(oldTokenId, instanceId)
+    env.db.setScannerPreferredToken(instanceId, oldTokenId)
+
+    const res = await request(env.app)
+      .post('/api/scanner/token')
+      .set('Cookie', cookie).set('x-requested-with', 'test')
+      .send({ token_id: tokenId })
+    expect(res.status).toBe(200)
+    expect(env.db.isUsableToken(instanceId, oldTokenId)).toBe(false)
+  })
+
+  it('GET /token warns that switching away signs out an account nobody is signed in with', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const botId = env.db.newId()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'bot', 'Bearer', 'read', 'bot')").run(botId, instanceId)
+    env.db.setScannerPreferredToken(instanceId, botId)
+    expect((await request(env.app).get('/api/scanner/token').set('Cookie', cookie)).body.releases_on_switch).toBe(true)
+  })
+
+  it('GET /token does not warn when the chosen account is signed in', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    env.db.setScannerPreferredToken(instanceId, tokenId)
+    expect((await request(env.app).get('/api/scanner/token').set('Cookie', cookie)).body.releases_on_switch).toBe(false)
+  })
+
+  it('POST /token refuses a token that was signed out', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const goneId = env.db.newId()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, '', 'Bearer', 'read', 'gone')").run(goneId, instanceId)
+    const res = await request(env.app).post('/api/scanner/token').set('Cookie', cookie).set('x-requested-with', 'test').send({ token_id: goneId })
+    expect(res.status).toBe(400)
   })
 
   it('POST /token refuses a token belonging to another instance', async () => {

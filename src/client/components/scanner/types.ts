@@ -82,6 +82,8 @@ export interface ScannerConfig {
   // Server-computed: count of tokens for this instance whose sessions expired
   // without an explicit logout. Only non-zero when ephemeral mode is on.
   orphan_token_count: number
+  // The scanner's chosen token; a change means the account picker is stale.
+  scanner_token_id?: string | null
 }
 
 export interface WebhookInfo {

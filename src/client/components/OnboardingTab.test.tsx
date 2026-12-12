@@ -143,6 +143,21 @@ describe('OnboardingTab — account picker', () => {
     render(<MemoryRouter><OnboardingTab /></MemoryRouter>)
     expect(await screen.findByText('@alice')).toBeInTheDocument()
   })
+
+  it('reloads the sending account after a test send, which can choose it', async () => {
+    let chosen = false
+    vi.stubGlobal('fetch', defaultFetch({
+      'GET /api/onboarding/config': () => jsonResponse(chosen ? config() : config({ current_token_id: null, username: null })),
+      'POST /api/onboarding/test-send': () => { chosen = true; return jsonResponse({ ok: true }) },
+    }))
+    render(<MemoryRouter><OnboardingTab /></MemoryRouter>)
+    expect(await screen.findByText('none chosen')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '+ Add onboarding post' }))
+    await userEvent.type(screen.getByPlaceholderText(/Welcome to the server/), 'Hi')
+    await userEvent.click(screen.getByRole('button', { name: 'Send test to me' }))
+    expect(await screen.findByText('@alice')).toBeInTheDocument()
+  })
 })
 
 describe('OnboardingTab — add / edit / delete', () => {

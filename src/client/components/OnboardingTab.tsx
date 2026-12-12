@@ -285,6 +285,7 @@ export default function OnboardingTab() {
                 onToggleEnabled={toggleEnabled}
                 onRemove={remove}
                 onRemoveExistingImage={removeImage}
+                onTestSent={fetchTokenInfo}
               />
             ))}
           </div>
@@ -306,6 +307,7 @@ export default function OnboardingTab() {
               conditions={form.conditions} setConditions={form.setConditions}
               conditionMatch={form.conditionMatch} setConditionMatch={form.setConditionMatch}
               isDraft={form.isDraft} setIsDraft={form.setIsDraft}
+              onTestSent={fetchTokenInfo}
             />
             {form.error && <p className="text-xs text-red-600 mt-2">{form.error}</p>}
             <div className="flex gap-2 mt-3">

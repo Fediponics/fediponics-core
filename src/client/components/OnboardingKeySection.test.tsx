@@ -13,6 +13,7 @@ function tokenInfo(overrides: Partial<OnboardingTokenInfo> = {}): OnboardingToke
       { id: '1', username: 'alice', display_name: 'Alice Admin', created_at: 0, scope: 'admin:read write:statuses' },
       { id: '2', username: 'readonly-bob', display_name: null, created_at: 0, scope: 'admin:read' },
     ],
+    releases_on_switch: false,
     last_send_warning: null,
     last_budget_warning: null,
     quiet_hours_start: null,
@@ -48,19 +49,14 @@ describe('OnboardingKeySection — closed', () => {
     expect(screen.getByText('@alice')).toBeInTheDocument()
   })
 
-  it('shows "—" when there is no username', () => {
-    renderSection({ tokenInfo: tokenInfo({ username: null }) })
-    expect(screen.getByText('@—')).toBeInTheDocument()
+  it('says when no account is chosen', () => {
+    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, username: null }) })
+    expect(screen.getByText('none chosen')).toBeInTheDocument()
   })
 
-  it('shows a "(pinned)" indicator when a token is pinned', () => {
-    renderSection({ tokenInfo: tokenInfo({ preferred_token_id: '2' }) })
-    expect(screen.getByText('(pinned)')).toBeInTheDocument()
-  })
-
-  it('does not show "(pinned)" when using the auto-selected token', () => {
-    renderSection({ tokenInfo: tokenInfo({ preferred_token_id: null }) })
-    expect(screen.queryByText('(pinned)')).not.toBeInTheDocument()
+  it("says when the chosen account's token is gone", () => {
+    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, preferred_token_id: '3', username: null }) })
+    expect(screen.getByText('account signed out')).toBeInTheDocument()
   })
 
   it('calls onOpenChange(true) when clicked', async () => {
@@ -102,7 +98,7 @@ describe('OnboardingKeySection — open', () => {
     expect(onSetPreferred).not.toHaveBeenCalled()
   })
 
-  it('calls onSetPreferred(null) when "Latest (auto)" is selected', async () => {
+  it('calls onSetPreferred(null) when "None" is selected', async () => {
     const { onSetPreferred } = renderSection({ open: true, tokenInfo: tokenInfo({ preferred_token_id: '2' }) })
     await userEvent.selectOptions(screen.getByRole('combobox'), '')
     expect(onSetPreferred).toHaveBeenCalledWith(null)
@@ -117,6 +113,11 @@ describe('OnboardingKeySection — open', () => {
     const { onOpenChange } = renderSection({ open: true })
     await userEvent.click(screen.getByTitle('Close'))
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('warns when switching away would sign the current account out', () => {
+    renderSection({ open: true, tokenInfo: tokenInfo({ releases_on_switch: true }) })
+    expect(screen.getByTestId('releases-on-switch')).toHaveTextContent('Switching away signs @alice out')
   })
 
   it('always shows the read-only tokens warning', () => {

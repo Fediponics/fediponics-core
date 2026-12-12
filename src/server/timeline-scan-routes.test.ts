@@ -301,9 +301,23 @@ describe('timeline scan routes', () => {
     }
     const tokenStored = (id: string) => env.db.prepare(`SELECT 1 FROM tokens WHERE id = ? AND ${env.core.storedTokenSql()}`).get(id) !== undefined
 
-    it('needs a chosen account before it can be switched on, and never picks one itself', async () => {
+    it('runs as whoever switches it on when no account is chosen yet', async () => {
+      expect((await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })).body).toMatchObject({
+        config: { enabled: true }, account: { token_id: user.tokenId, is_you: true },
+      })
+    })
+
+    it('keeps the chosen account when switched on by someone else', async () => {
+      const bob = await otherToken('bob')
+      await send(user, 'put', '/api/timeline-scan/account', { token_id: bob })
+      expect((await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })).body.account).toMatchObject({ token_id: bob })
+    })
+
+    it("won't switch on while the chosen account's token is gone, rather than picking another", async () => {
+      const bob = await otherToken('bob')
+      await send(user, 'put', '/api/timeline-scan/account', { token_id: bob })
+      env.core.signOutToken(bob)
       expect((await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })).status).toBe(409)
-      expect((await send(user, 'get', '/api/timeline-scan')).body.account).toMatchObject({ token_id: null, username: null })
     })
 
     it('lists the signed-in accounts it can run as, and what each can do', async () => {

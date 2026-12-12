@@ -153,7 +153,7 @@ describe('timeline scan store', () => {
     m.store.setTimelineScanAccount('inst1', tok)
     m.db.prepare('UPDATE tokens SET scope = NULL WHERE id = ?').run(tok)
     expect(m.store.getConnection('inst1')).toBeNull()
-    expect(m.store.isUsableTimelineScanToken('inst1', tok)).toBe(false)
+    expect(m.tokens.isUsableToken('inst1', tok)).toBe(false)
   })
 
   it('signs out a released token nothing else needs, but not one someone is signed in with', () => {

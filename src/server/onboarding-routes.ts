@@ -12,7 +12,8 @@ import {
   setOnboardingPostMedia, updateOnboardingPostMediaAltText, clearOnboardingPostMedia, getOnboardingPostMedia,
   getOnboardingConfig, setOnboardingEnabled, setOnboardingPreferredToken, setOnboardingLastSendWarning, getOnboardingToken,
   setOnboardingSendControls,
-  getTokensForInstance, tokenBelongsToInstance, recomputeScannerWriteIntent, getOnboardingSendHistory, getSignupQueueForInstancePaginated,
+  getTokensForInstance, isUsableToken, releaseReplacedToken, releasedOnSwitch, recomputeScannerWriteIntent,
+  getOnboardingSendHistory, getSignupQueueForInstancePaginated,
   getEnabledOnboardingPosts, getConfirmedSendKeysForInstance, deleteSignupQueueEntry, getSignupQueueEntryById,
   type PostVisibility, type PostType,
 } from './db/index.js'
@@ -390,6 +391,7 @@ async function buildConfigResponse(instanceId: string) {
     preferred_token_id: config.preferred_token_id,
     username: current?.username ?? null,
     available,
+    releases_on_switch: releasedOnSwitch(instanceId, current?.id ?? null, 'onboarding_config'),
     last_send_warning: imagePostsHeldBackWarning(current, getEnabledOnboardingPosts(instanceId)) ?? config.last_send_warning,
     last_budget_warning: config.last_budget_warning,
     quiet_hours_start: config.quiet_hours_start,
@@ -404,26 +406,38 @@ router.get('/config', async (req: Request, res: Response) => {
   res.json(await buildConfigResponse(instanceId))
 })
 
+// With no sending account chosen yet, onboarding sends as whoever switches
+// it on or sends a test.
+async function adoptOnboardingAccount(req: Request): Promise<void> {
+  const { instance, token } = req.session!
+  if ((await getOnboardingConfig(instance.id)).preferred_token_id !== null || !isUsableToken(instance.id, token.id)) return
+  await setOnboardingPreferredToken(instance.id, token.id)
+  broadcastState(instance.id)
+}
+
 // POST /api/onboarding/config — toggle the master switch and/or pick a
-// sending account (token_id: null reverts to "latest token"). Neither
+// sending account (token_id: null, none, also switches it off). Neither
 // requires write:statuses up front; the tick simply can't post until a
 // write-capable token is selected.
 router.post('/config', async (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const { enabled, token_id } = req.body as { enabled?: unknown; token_id?: unknown }
 
-  if (enabled !== undefined) {
-    if (typeof enabled !== 'boolean') { res.status(400).json({ error: 'enabled must be a boolean' }); return }
-    await setOnboardingEnabled(instanceId, enabled)
+  if (enabled !== undefined && typeof enabled !== 'boolean') { res.status(400).json({ error: 'enabled must be a boolean' }); return }
+  if (token_id !== undefined && token_id !== null && (typeof token_id !== 'string' || !isUsableToken(instanceId, token_id))) {
+    res.status(400).json({ error: 'token_id must be one of this instance\'s signed-in accounts, or null' }); return
   }
   if (token_id !== undefined) {
-    if (token_id !== null && (typeof token_id !== 'string' || !tokenBelongsToInstance(token_id, instanceId))) {
-      res.status(400).json({ error: 'token_id must be one of this instance\'s tokens, or null' }); return
-    }
-    await setOnboardingPreferredToken(instanceId, token_id)
+    const previous = await setOnboardingPreferredToken(instanceId, token_id)
+    releaseReplacedToken(instanceId, previous, token_id)
     // Picking a different account invalidates any stale write-scope
     // warning; the next tick reports fresh evidence either way.
     await setOnboardingLastSendWarning(instanceId, null)
+  }
+  if (token_id === null) await setOnboardingEnabled(instanceId, false)
+  else if (enabled !== undefined) {
+    if (enabled) await adoptOnboardingAccount(req)
+    await setOnboardingEnabled(instanceId, enabled)
   }
   recomputeScannerWriteIntent(instanceId)
 
@@ -582,6 +596,7 @@ router.post('/queue/:id/onboard-now', async (req: Request, res: Response) => {
   if (!entry) { res.status(404).json({ error: 'Signup not found' }); return }
   const force = (req.body as { force?: unknown })?.force === true
 
+  await adoptOnboardingAccount(req)
   const result = await onboardAccountNow(instanceId, entry.account_id, { force })
   if (!result.ok) {
     res.status(statusForOnboardNowError(result.error)).json({ error: result.error, sent: result.sent }); return
@@ -596,6 +611,7 @@ router.post('/test-send', async (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const adminUsername = req.session!.token.username
   const instanceUrl = req.session!.instance.instance_url
+  await adoptOnboardingAccount(req)
   const token = await getOnboardingToken(instanceId)
   if (!token) { res.status(400).json({ error: 'No sending account is configured.' }); return }
   if (!adminUsername) { res.status(400).json({ error: 'Could not determine your account to send the test to.' }); return }

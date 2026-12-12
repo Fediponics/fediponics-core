@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node'
 import { mastodonFetch, RateLimitError } from './scanner-mastodon.js'
 import { broadcastState } from './scanner.js'
 import {
-  signOutTokenIfUnneeded, getOrCreateScannerConfig, getTokensForInstance, tokenKeepersForInstance,
+  signOutTokenIfUnneeded, getOrCreateScannerConfig, getTokensForInstance, tokenKeepersForInstance, isUsableToken,
 } from './db/index.js'
 import type { ActiveSession } from './db/sessions.js'
 import { tokenHasScope } from '../shared/scope.js'
@@ -14,7 +14,7 @@ import {
 } from '../shared/timeline-scan-rules.js'
 import {
   getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope, setTimelineScanEphemeral, setTimelineScanAccount,
-  getTimelineScanAccount, isUsableTimelineScanToken, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
+  getTimelineScanAccount, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
   listPosts, countPosts, atMatchLimit, getPost, setPostState, statusReported, accountReportedRecently, clearPosts, upsertPost, TEXT_SNAPSHOT_MAX,
   type RuleInput, type PostEntry, type PostFilter,
 } from './db/timeline-scan.js'
@@ -130,6 +130,10 @@ timelineScanRouter.put('/timeline-scan/enabled', (req: Request, res: Response) =
   const s = req.session!
   const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled
   if (typeof enabled !== 'boolean') { res.status(400).json({ error: 'enabled must be a boolean' }); return }
+  // With no account chosen yet, it runs as whoever switches it on.
+  if (enabled && getTimelineScanConfig(s.instance.id).account_username === null && isUsableToken(s.instance.id, s.token.id)) {
+    setTimelineScanAccount(s.instance.id, s.token.id)
+  }
   if (enabled && !getTimelineScanAccount(s.instance.id).token_id) { res.status(409).json({ error: NO_ACCOUNT }); return }
   setTimelineScanEnabled(s.instance.id, enabled, s.token.app_user_id)
   broadcastState(s.instance.id)
@@ -164,7 +168,7 @@ timelineScanRouter.put('/timeline-scan/scope', (req: Request, res: Response) => 
 timelineScanRouter.put('/timeline-scan/account', (req: Request, res: Response) => {
   const s = req.session!
   const tokenId = (req.body as { token_id?: unknown } | undefined)?.token_id
-  if (tokenId !== null && (typeof tokenId !== 'string' || !isUsableTimelineScanToken(s.instance.id, tokenId))) {
+  if (tokenId !== null && (typeof tokenId !== 'string' || !isUsableToken(s.instance.id, tokenId))) {
     res.status(400).json({ error: 'token_id must be one of this instance\'s signed-in accounts, or null' }); return
   }
   const before = getTimelineScanAccount(s.instance.id)

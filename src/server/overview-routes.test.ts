@@ -142,6 +142,7 @@ describe('GET /api/overview', () => {
   })
 
   it('flags onboarding that is on but has nothing to send, or keeps failing', async () => {
+    await env.core.setOnboardingPreferredToken(user.instanceId, user.tokenId)
     await env.core.setOnboardingEnabled(user.instanceId, true)
     await env.core.setOnboardingLastSendWarning(user.instanceId, 'the account lacks write:statuses')
 

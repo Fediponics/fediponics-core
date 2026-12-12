@@ -199,6 +199,10 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
         return
       }
       const prevConfig = configRef.current
+      // Switching the scanner on or running a scan can choose its account.
+      if (prevConfig && data.scanner_token_id !== undefined && data.scanner_token_id !== prevConfig.scanner_token_id) {
+        fetchTokenInfo()
+      }
       const next = prevConfig ? { ...prevConfig, ...data } : data
       configRef.current = next
       setConfig(next)
@@ -395,7 +399,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
   // Warn when the scanner's *selected* token can't perform the writes the
   // scanner needs. Distinct from the session's scope (sidebar badge): the
-  // scanner uses whichever token getLatestTokenForInstance returns, which
+  // scanner uses its chosen account (getScannerToken), which
   // may belong to a different user than the one currently logged in.
   const currentScannerToken = tokenInfo?.current_token_id != null
     ? tokenInfo.available.find(t => t.id === tokenInfo.current_token_id) ?? null

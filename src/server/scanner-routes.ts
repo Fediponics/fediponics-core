@@ -3,7 +3,7 @@
 // `requireAppAdminOrOwner` here — that's for cross-tenant app-admin
 // actions only.
 import { Router, Request, Response } from 'express'
-import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, getInstanceSetting, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getLatestTokenForInstance, getScannerPreferredTokenId, clearOrphanTokensForInstance } from './db/index.js'
+import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, getInstanceSetting, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getScannerToken, getScannerPreferredTokenId, setScannerPreferredToken, isUsableToken, clearOrphanTokensForInstance } from './db/index.js'
 import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState } from './scanner.js'
 import { registerSseClient, startSseHeartbeat } from './scanner-sse.js'
 import { getSessionIdFromRequest } from './auth.js'
@@ -49,6 +49,16 @@ function thirdPartySettings(config: ScannerConfig, instanceUrl: string): Record<
 
 router.use(statsRouter)
 router.use(keysRouter)
+
+// With no account chosen yet, the scanner runs as whoever switches it on or
+// runs a scan. True if that made the session's token the scanner's account.
+function adoptScannerAccount(req: Request): boolean {
+  const { instance, token } = req.session!
+  if (getScannerPreferredTokenId(instance.id) !== null || !isUsableToken(instance.id, token.id)) return false
+  setScannerPreferredToken(instance.id, token.id)
+  broadcastState(instance.id)
+  return true
+}
 
 // GET /api/scanner/status
 router.get('/status', (req: Request, res: Response) => {
@@ -226,15 +236,18 @@ router.post('/config', (req: Request, res: Response) => {
   const effectiveApproveEnabled = typeof body.approve_enabled === 'boolean' ? body.approve_enabled : prevConfig.approve_enabled
   const enablingAutoAction = effectiveSilenceEnabled === true || effectiveFreezeEnabled === true
     || effectiveSuspendEnabled === true || effectiveRejectEnabled === true || effectiveApproveEnabled === true
+  // Switching it on with no account chosen makes it run as the caller (below).
+  const adoptsCaller = willBeEnabled && !prevConfig.enabled && !willBeEphemeral && getScannerPreferredTokenId(instanceId) === null
   if (enablingAutoAction && !willBeEphemeral && willBeEnabled) {
-    const scannerToken = getLatestTokenForInstance(instanceId)
-    const needsAdminWrite = !tokenHasScope(scannerToken?.scope, 'admin:write')
-    if (needsAdminWrite) {
-      const preferredId = getScannerPreferredTokenId(instanceId)
-      const isPreferred = scannerToken != null && preferredId === scannerToken.id
-      const tokenLabel = isPreferred
-        ? `The bot scanner token (@${scannerToken.username ?? 'unknown'})`
-        : `Your token (@${scannerToken?.username ?? 'unknown'})`
+    const scannerToken = adoptsCaller ? req.session!.token : getScannerToken(instanceId)
+    if (!scannerToken) {
+      res.status(409).json({ error: 'The bot scanner has no account it can run as. Choose one before turning on auto-actions.' })
+      return
+    }
+    if (!tokenHasScope(scannerToken.scope, 'admin:write')) {
+      const tokenLabel = adoptsCaller
+        ? `Your token (@${scannerToken.username ?? 'unknown'})`
+        : `The bot scanner's account (@${scannerToken.username ?? 'unknown'})`
       res.status(403).json({
         error: 'elevation_required',
         needed: 'admin:write',
@@ -304,6 +317,7 @@ router.post('/config', (req: Request, res: Response) => {
   // updateScannerConfig recomputes write-intent flags automatically when
   // the patch touches an auto-action toggle.
   updateScannerConfig(instanceId, patch)
+  if (adoptsCaller) adoptScannerAccount(req)
   const config = getOrCreateScannerConfig(instanceId)
   reportSettingDiff(req.session!, prevThirdParty, thirdPartySettings(config, instanceUrl))
 
@@ -371,6 +385,7 @@ router.post('/run', async (req: Request, res: Response) => {
     res.status(429).json({ error: `Please wait at least ${Math.ceil(SCAN_RUN_DEBOUNCE_MS / 1000)} seconds between manual scans` })
     return
   }
+  adoptScannerAccount(req)
   const result = await runScan(instanceId, dryRun, { trigger: 'manual', scope, filter })
   // Only a dry run's results offer actions (a live run's already happened).
   res.json(dryRun ? { ...result, scores_ref: rememberDryRun(instanceId, result.preview) } : result)
@@ -426,6 +441,7 @@ router.post('/preview', async (req: Request, res: Response) => {
   // defense in depth alongside runScan's own strip before scoring.
   const restrictedPreviewConfig = getEntitledScoringConfig(instanceId, previewConfig)
 
+  adoptScannerAccount(req)
   try {
     const result = await runScan(instanceId, true, { configOverride: restrictedPreviewConfig, scope, filter })
     res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })
@@ -471,6 +487,7 @@ router.post('/run-handles', async (req: Request, res: Response) => {
     res.status(429).json({ error: `Please wait at least ${Math.ceil(PREVIEW_DEBOUNCE_MS / 1000)} seconds between previews` })
     return
   }
+  adoptScannerAccount(req)
   try {
     const result = await runScanByHandles(instanceId, handles, true, { configOverride })
     res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })
@@ -498,6 +515,7 @@ router.post('/run-account/:accountId', async (req: Request, res: Response) => {
     res.status(429).json({ error: `Please wait at least ${Math.ceil(PREVIEW_DEBOUNCE_MS / 1000)} seconds between previews` })
     return
   }
+  adoptScannerAccount(req)
   try {
     const result = await runScanForAccountId(instanceId, accountId)
     res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })

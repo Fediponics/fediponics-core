@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { elevationUrl } from '../../lib/api.ts'
+import { switchWarning } from '../TokenPinSection.tsx'
 
 export interface AccountOption {
   id: string
@@ -101,6 +102,9 @@ export default function AccountPanel({ account, chosen, ephemeral, busy, onChoos
           <button type="button" onClick={() => setOpen(false)} className="ml-auto text-gray-500 hover:text-gray-800">Hide</button>
         )}
       </div>
+      {account.token_id && !account.signed_in && account.also_kept_by.length === 0 && (
+        <p className="text-amber-700 sm:pl-[5.5rem]" data-testid="releases-on-switch">{switchWarning(who)}</p>
+      )}
       <p className="text-gray-500 sm:pl-[5.5rem]">
         Timeline scan uses one sign-in token, the one chosen here, never another automatically. The list shows everyone signed in to
         Fediponics for this instance. To use a dedicated account, sign in as it once and choose it here. Its blocks, mutes and language

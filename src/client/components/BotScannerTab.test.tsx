@@ -207,6 +207,20 @@ describe('BotScannerTab — enable toggle', () => {
       expect(JSON.parse((call![1] as RequestInit).body as string)).toEqual({ enabled: true })
     })
   })
+
+  it("reloads the account picker when the scanner's account changes", async () => {
+    await renderTab(defaultConfig({ scanner_token_id: null }))
+    const fetchMock = vi.mocked(fetch)
+    const tokenFetches = () => fetchMock.mock.calls.filter(([url]) => url === '/api/scanner/token').length
+    const before = tokenFetches()
+    const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+
+    act(() => { es.onmessage!({ data: JSON.stringify(defaultConfig({ enabled: true, scanner_token_id: 't1' })) } as MessageEvent<string>) })
+    expect(tokenFetches()).toBe(before + 1)
+    // Other state updates leave it alone.
+    act(() => { es.onmessage!({ data: JSON.stringify(defaultConfig({ enabled: true, scanner_token_id: 't1', is_scanning: true })) } as MessageEvent<string>) })
+    expect(tokenFetches()).toBe(before + 1)
+  })
 })
 
 describe('BotScannerTab — threshold toggles', () => {

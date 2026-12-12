@@ -75,6 +75,7 @@ async function setup({ withToken = true } = {}) {
     const tokenId = globalThis.crypto.randomUUID()
     rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
       .run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read admin:write')
+    db.setScannerPreferredToken(instanceId, tokenId)
   }
   const { runScan } = await import('./scanner.js')
   const { getState } = await import('./scanner-state.js')
@@ -382,7 +383,7 @@ describe('runScan — when not to scan', () => {
 
     const result = await runScan(instanceId)
 
-    expect(result.error).toBe('No authenticated token for this instance')
+    expect(result.error).toBe((await import('./scanner.js')).NO_SCANNER_ACCOUNT)
     expect(mastodon.urls).toEqual([])
   })
 })

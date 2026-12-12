@@ -7,7 +7,7 @@ async function getDb() {
   return import('./index.js')
 }
 
-describe('getLatestTokenForInstance', () => {
+describe('getScannerToken', () => {
   let db: Awaited<ReturnType<typeof getDb>>
   let instanceId: string
 
@@ -21,31 +21,16 @@ describe('getLatestTokenForInstance', () => {
   })
 
   it('returns null when no tokens exist for the instance', () => {
-    expect(db.getLatestTokenForInstance(instanceId)).toBeNull()
+    expect(db.getScannerToken(instanceId)).toBeNull()
   })
 
-  it('returns the only token when one exists and no preference is set', () => {
+  it('returns null with tokens stored but none chosen, rather than the newest', () => {
     const raw = db.default
     raw.prepare(
       'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(db.newId(), instanceId, 'tok1', 'Bearer', 'read', 'alice')
 
-    const token = db.getLatestTokenForInstance(instanceId)
-    expect(token).not.toBeNull()
-    expect(token!.username).toBe('alice')
-  })
-
-  it('returns the most recently created token when no preference is set', async () => {
-    const raw = db.default
-    raw.prepare(
-      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(db.newId(), instanceId, 'tok-old', 'Bearer', 'read', 'alice', 1000)
-    raw.prepare(
-      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(db.newId(), instanceId, 'tok-new', 'Bearer', 'read', 'bob', 2000)
-
-    const token = db.getLatestTokenForInstance(instanceId)
-    expect(token!.username).toBe('bob')
+    expect(db.getScannerToken(instanceId)).toBeNull()
   })
 
   it('returns the preferred token when one is pinned', async () => {
@@ -61,11 +46,11 @@ describe('getLatestTokenForInstance', () => {
     // Pin alice (the older token)
     db.setScannerPreferredToken(instanceId, id1)
 
-    const token = db.getLatestTokenForInstance(instanceId)
+    const token = db.getScannerToken(instanceId)
     expect(token!.username).toBe('alice')
   })
 
-  it('falls back to the most recent token when the preferred token has been deleted', async () => {
+  it('returns null once the chosen token is signed out, rather than another token', async () => {
     const raw = db.default
     const preferred = db.newId()
     raw.prepare(
@@ -79,12 +64,9 @@ describe('getLatestTokenForInstance', () => {
     // Simulate the preferred token being signed out
     db.signOutToken(preferred)
 
-    const token = db.getLatestTokenForInstance(instanceId)
-    expect(token!.username).toBe('bob')
+    expect(db.getScannerToken(instanceId)).toBeNull()
   })
 
-  // Onboarding's settings store whatever token id they're sent, so this fallback is what
-  // keeps another instance's credentials from ever being used here.
   it("never resolves to another instance's token, whichever feature pinned it", async () => {
     const raw = db.default
     raw.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)')
@@ -95,33 +77,29 @@ describe('getLatestTokenForInstance', () => {
     raw.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)')
       .run('their-tok', otherInstance, 'their-access', 'Bearer', 'read write admin:write', 'victim-admin')
 
-    expect(db.resolvePreferredOrLatestToken(instanceId, 'their-tok')).toMatchObject({ id: 'own-tok', access_token: 'own-access' })
+    expect(db.isUsableToken(instanceId, 'their-tok')).toBe(false)
+    expect(db.resolvePinnedToken(instanceId, 'their-tok')).toBeNull()
     await db.setOnboardingPreferredToken(instanceId, 'their-tok')
-    expect(await db.getOnboardingToken(instanceId)).toMatchObject({ id: 'own-tok', instance_id: instanceId })
+    expect(await db.getOnboardingToken(instanceId)).toBeNull()
     db.setScannerPreferredToken(instanceId, 'their-tok')
-    expect(db.getLatestTokenForInstance(instanceId)).toMatchObject({ id: 'own-tok', instance_id: instanceId })
-    // With no token of its own, it has none at all rather than borrowing one.
-    raw.prepare("DELETE FROM tokens WHERE id = 'own-tok'").run()
-    expect(db.resolvePreferredOrLatestToken(instanceId, 'their-tok')).toBeNull()
+    expect(db.getScannerToken(instanceId)).toBeNull()
   })
 
-  it('passes over a token whose credential was erased, and returns none when every one was', () => {
+  it('returns none while the chosen credential is erased, and the token again once it is refilled', () => {
     const raw = db.default
     const insert = raw.prepare(
       'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     )
     const erased = db.newId()
-    const usable = db.newId()
-    insert.run(usable, instanceId, 'tok-usable', 'Bearer', 'read', 'alice', 1000)
+    insert.run(db.newId(), instanceId, 'tok-usable', 'Bearer', 'read', 'alice', 1000)
     insert.run(erased, instanceId, 'tok-erased', 'Bearer', 'read', 'bob', 2000)
     db.setScannerPreferredToken(instanceId, erased)
-    // What clearStoredCredential leaves behind: the row, with an empty credential.
-    const erase = raw.prepare("UPDATE tokens SET access_token = '' WHERE id = ?")
-    erase.run(erased)
-    expect(db.getLatestTokenForInstance(instanceId)!.username).toBe('alice')
+    // What clearStoredCredential leaves behind: the row and pin, with an empty credential.
+    raw.prepare("UPDATE tokens SET access_token = '' WHERE id = ?").run(erased)
+    expect(db.getScannerToken(instanceId)).toBeNull()
 
-    erase.run(usable)
-    expect(db.getLatestTokenForInstance(instanceId)).toBeNull()
+    raw.prepare("UPDATE tokens SET access_token = 'tok-again' WHERE id = ?").run(erased)
+    expect(db.getScannerToken(instanceId)!.username).toBe('bob')
   })
 
   it('skips a token that cannot be decrypted instead of failing the whole instance', () => {
@@ -134,8 +112,10 @@ describe('getLatestTokenForInstance', () => {
     insert.run(good, instanceId, 'tok-good', 'Bearer', 'read', 'alice', 1000)
     // Newest, and carries the encryption prefix without being valid ciphertext.
     insert.run(broken, instanceId, 'enc:v1:garbage', 'Bearer', 'read', 'bob', 2000)
+    db.setScannerPreferredToken(instanceId, broken)
 
-    expect(db.getLatestTokenForInstance(instanceId)!.username).toBe('alice')
+    expect(db.getScannerToken(instanceId)).toBeNull()
+    expect(db.isUsableToken(instanceId, broken)).toBe(false)
     expect(db.getTokensForInstance(instanceId).map(t => t.username)).toEqual(['alice'])
   })
 
@@ -157,31 +137,67 @@ describe('getLatestTokenForInstance', () => {
     expect(raw.prepare('SELECT id FROM tokens WHERE instance_id = ?').all(instanceId)).toEqual([{ id: erased }])
   })
 
-  it('protects and offers the token actually in use, not an erased one', () => {
+  it('keeps only the chosen token at sign-out, and offers only usable ones', () => {
     const raw = db.default
     const insert = raw.prepare(
       'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     )
     const erasedNewest = db.newId()
-    const inUse = db.newId()
-    insert.run(inUse, instanceId, 'tok-b', 'Bearer', 'read', 'bob', 1000)
+    const newest = db.newId()
+    const chosen = db.newId()
+    insert.run(chosen, instanceId, 'tok-b', 'Bearer', 'read', 'bob', 1000)
+    insert.run(newest, instanceId, 'tok-c', 'Bearer', 'read', 'carol', 1500)
     insert.run(erasedNewest, instanceId, '', 'Bearer', 'read', 'alice', 2000)
     db.updateScannerConfig(instanceId, { enabled: true })
+    // Switched on with nothing chosen keeps nothing: no token is in use.
+    expect(db.getProtectedTokenIdsForInstance(instanceId).size).toBe(0)
 
-    // The scanner runs on bob's token, so that is the one sign-out must keep.
-    expect(db.getLatestTokenForInstance(instanceId)!.id).toBe(inUse)
-    expect(db.isTokenInUseByAnyFeature(instanceId, inUse)).toBe(true)
-    expect(db.isTokenInUseByAnyFeature(instanceId, erasedNewest)).toBe(false)
-    expect(db.getTokensForInstance(instanceId).map(t => t.username)).toEqual(['bob'])
+    db.setScannerPreferredToken(instanceId, chosen)
+    expect(db.isTokenInUseByAnyFeature(instanceId, chosen)).toBe(true)
+    expect(db.isTokenInUseByAnyFeature(instanceId, newest)).toBe(false)
+    expect(db.getTokensForInstance(instanceId).map(t => t.username)).toEqual(['carol', 'bob'])
+  })
+
+  it('releaseReplacedToken signs out the token a feature stopped using, unless it is still needed', async () => {
+    const insert = db.default.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)')
+    insert.run('old', instanceId, 'tok-old', 'Bearer', 'read', 'alice')
+    insert.run('new', instanceId, 'tok-new', 'Bearer', 'read', 'bob')
+    db.setScannerPreferredToken(instanceId, 'old')
+    const repin = (tokenId: string | null) => db.releaseReplacedToken(instanceId, db.setScannerPreferredToken(instanceId, tokenId), tokenId)
+
+    expect(repin('old')).toBe(false)
+    expect(repin('new')).toBe(true)
+    expect(db.isUsableToken(instanceId, 'old')).toBe(false)
+    // Onboarding still sends as bob, so dropping him from the scanner keeps his token.
+    await db.setOnboardingPreferredToken(instanceId, 'new')
+    expect(repin(null)).toBe(false)
+    expect(db.isUsableToken(instanceId, 'new')).toBe(true)
+  })
+
+  it('releasedOnSwitch says whether dropping the token would sign it out', async () => {
+    const insert = db.default.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)')
+    insert.run('bot', instanceId, 'tok-bot', 'Bearer', 'read', 'bot')
+    db.setScannerPreferredToken(instanceId, 'bot')
+    const released = () => db.releasedOnSwitch(instanceId, 'bot', 'bot_scanner_config')
+
+    expect(db.releasedOnSwitch(instanceId, null, 'bot_scanner_config')).toBe(false)
+    expect(released()).toBe(true)
+    await db.setOnboardingPreferredToken(instanceId, 'bot')
+    expect(released()).toBe(false)
+    await db.setOnboardingPreferredToken(instanceId, null)
+    db.default.prepare('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, unixepoch())').run('s1', 'bot')
+    expect(released()).toBe(false)
   })
 
   it('decrypts access_token (returns raw string for unencrypted test rows)', () => {
     const raw = db.default
+    const id = db.newId()
     raw.prepare(
       'INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)'
-    ).run(db.newId(), instanceId, 'plaintext-access-token', 'Bearer', 'read')
+    ).run(id, instanceId, 'plaintext-access-token', 'Bearer', 'read')
+    db.setScannerPreferredToken(instanceId, id)
 
-    const token = db.getLatestTokenForInstance(instanceId)
+    const token = db.getScannerToken(instanceId)
     expect(token!.access_token).toBe('plaintext-access-token')
   })
 })
@@ -272,9 +288,21 @@ describe('signOutToken / downgradeToken clear onboarding_config too', () => {
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
   })
 
-  it('downgradeToken clears the onboarding pin so sending falls back to another token', async () => {
+  it('downgradeToken clears the onboarding pin, so onboarding has no sending account', async () => {
     db.downgradeToken(tokenId)
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
+    expect(await db.getOnboardingToken(instanceId)).toBeNull()
+  })
+
+  it('neither offers nor resolves a downgraded (revoked) token', async () => {
+    const olderId = db.newId()
+    db.default.prepare(
+      'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(olderId, instanceId, 'tok-older', 'Bearer', 'read write:statuses', 'older-admin', 1)
+    db.downgradeToken(tokenId)
+    expect(db.isUsableToken(instanceId, tokenId)).toBe(false)
+    expect(db.resolvePinnedToken(instanceId, tokenId)).toBeNull()
+    expect(db.getTokensForInstance(instanceId).map(t => t.id)).toEqual([olderId])
   })
 })
 
@@ -326,9 +354,9 @@ describe('isTokenInUseByAnyFeature', () => {
     expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(false)
   })
 
-  it('returns true when the scanner is enabled and this token is the unpinned "latest" fallback', () => {
+  it('returns false when the scanner is enabled with no token chosen: nothing runs as it', () => {
     db.updateScannerConfig(instanceId, { enabled: true })
-    expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(true)
+    expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(false)
   })
 
   it('returns false when the scanner is enabled but a DIFFERENT token is pinned as preferred', () => {
@@ -342,9 +370,9 @@ describe('isTokenInUseByAnyFeature', () => {
     expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(false)
   })
 
-  it('returns true when onboarding is enabled and this token is the unpinned "latest" fallback', async () => {
+  it('returns false when onboarding is enabled with no token chosen', async () => {
     await db.setOnboardingEnabled(instanceId, true)
-    expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(true)
+    expect(db.isTokenInUseByAnyFeature(instanceId, tokenId)).toBe(false)
   })
 })
 

@@ -59,6 +59,16 @@ describe('AccountPanel', () => {
     expect(screen.queryByRole('button', { name: 'Hide' })).toBeNull()
   })
 
+  it('warns that switching away signs the account out only when nobody else keeps it', () => {
+    const { unmount } = panel(account({ signed_in: false }))
+    fireEvent.click(screen.getByRole('button', { name: 'Change…' }))
+    expect(screen.getByTestId('releases-on-switch')).toHaveTextContent('Switching away signs @alice out')
+    unmount()
+    panel(account({ signed_in: false, also_kept_by: ['Bot scanner'] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Change…' }))
+    expect(screen.queryByTestId('releases-on-switch')).toBeNull()
+  })
+
   it('lists the signed-in accounts with what each can do, and chooses one', () => {
     const onChoose = vi.fn()
     panel(account(), { onChoose })

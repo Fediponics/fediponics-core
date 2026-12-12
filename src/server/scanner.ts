@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/node'
-import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, enableRejectIfUnsaved, getStoredAccountStatuses, getStoredAccountScanResults, getAccountsActionedAfter, type UpsertAccountScanResultOptions } from './db/index.js'
+import { getOrCreateScannerConfig, getScannerToken, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, enableRejectIfUnsaved, getStoredAccountStatuses, getStoredAccountScanResults, getAccountsActionedAfter, type UpsertAccountScanResultOptions } from './db/index.js'
 import { nowUnix } from './db/time.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
@@ -33,8 +33,10 @@ export interface InstanceInfo extends InstanceRegistrationInfo {
 
 // ── Setup shared by every scan entry point ──────────────────────────────────
 
+export const NO_SCANNER_ACCOUNT = 'The bot scanner has no account to run as. Choose one in its settings, or switch it on to use yours.'
+
 function accessTokenFor(instanceId: string, options: RunScanOptions): string | null {
-  return options.tokenOverride?.access_token ?? getLatestTokenForInstance(instanceId)?.access_token ?? null
+  return options.tokenOverride?.access_token ?? getScannerToken(instanceId)?.access_token ?? null
 }
 
 // Language and registration-mode signals from /api/v1/instance. Best-effort,
@@ -327,7 +329,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     const access_token = accessTokenFor(instanceId, options)
     if (!access_token) {
-      state.lastRunError = 'No authenticated token for this instance'
+      state.lastRunError = NO_SCANNER_ACCOUNT
       return { ...empty, error: state.lastRunError }
     }
 
@@ -695,7 +697,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
   const access_token = accessTokenFor(instanceId, options)
-  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
+  if (!access_token) return { ...empty, service_errors: [NO_SCANNER_ACCOUNT] }
 
   const { instance_url } = instance
   let config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
@@ -818,7 +820,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
   const access_token = accessTokenFor(instanceId, options)
-  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
+  if (!access_token) return { ...empty, service_errors: [NO_SCANNER_ACCOUNT] }
 
   const { instance_url } = instance
 

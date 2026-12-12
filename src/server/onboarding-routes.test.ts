@@ -693,17 +693,17 @@ describe('onboarding config (master toggle + sending account)', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  it('GET /config defaults to disabled with the session token as current', async () => {
-    const { cookie, tokenId } = await env.seedSession()
+  it('GET /config defaults to disabled with no sending account', async () => {
+    const { cookie } = await env.seedSession()
     const res = await request(env.app).get('/api/onboarding/config').set('Cookie', cookie)
     expect(res.status).toBe(200)
     expect(res.body.enabled).toBe(false)
     expect(res.body.preferred_token_id).toBeNull()
-    expect(res.body.current_token_id).toBe(tokenId)
+    expect(res.body.current_token_id).toBeNull()
   })
 
-  it('POST /config toggles enabled and round-trips on GET', async () => {
-    const { cookie } = await env.seedSession()
+  it('POST /config toggles enabled, sending as whoever switched it on, and round-trips on GET', async () => {
+    const { cookie, tokenId } = await env.seedSession()
     const post = await request(env.app)
       .post('/api/onboarding/config')
       .set('Cookie', cookie)
@@ -711,9 +711,21 @@ describe('onboarding config (master toggle + sending account)', () => {
       .send({ enabled: true })
     expect(post.status).toBe(200)
     expect(post.body.enabled).toBe(true)
+    expect(post.body.preferred_token_id).toBe(tokenId)
 
     const get = await request(env.app).get('/api/onboarding/config').set('Cookie', cookie)
     expect(get.body.enabled).toBe(true)
+    expect(get.body.current_token_id).toBe(tokenId)
+  })
+
+  it('switching it on keeps an account already chosen', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const otherTokenId = globalThis.crypto.randomUUID()
+    env.db.default.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)').run(otherTokenId, instanceId, 'tok-2', 'Bearer', 'read write:statuses', 'onboarding-bot')
+    await env.db.setOnboardingPreferredToken(instanceId, otherTokenId)
+
+    const res = await request(env.app).post('/api/onboarding/config').set('Cookie', cookie).set('x-requested-with', 'test').send({ enabled: true })
+    expect(res.body.preferred_token_id).toBe(otherTokenId)
   })
 
   // Regression: enabling onboarding (or pinning a token) changes what
@@ -754,15 +766,15 @@ describe('onboarding config (master toggle + sending account)', () => {
     expect(res.body.username).toBe('onboarding-bot')
   })
 
-  it('POST /config with token_id: null reverts to the latest token', async () => {
-    const { cookie, instanceId, tokenId } = await env.seedSession()
+  it('POST /config with token_id: null leaves no sending account, switches it off, and signs out the unneeded token', async () => {
+    const { cookie, instanceId } = await env.seedSession()
     const otherTokenId = globalThis.crypto.randomUUID();
     env.db.default.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, ?, ?, ?, ?)').run(otherTokenId, instanceId, 'tok-2', 'Bearer', 'read', 'other')
     await request(env.app)
       .post('/api/onboarding/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ token_id: otherTokenId })
+      .send({ token_id: otherTokenId, enabled: true })
 
     const res = await request(env.app)
       .post('/api/onboarding/config')
@@ -770,9 +782,38 @@ describe('onboarding config (master toggle + sending account)', () => {
       .set('x-requested-with', 'test')
       .send({ token_id: null })
     expect(res.status).toBe(200)
-    expect(res.body.preferred_token_id).toBeNull()
-    // The session's own token was created after seedSession's, so "latest" is it again.
-    expect(res.body.current_token_id).toBe(tokenId)
+    expect(res.body).toMatchObject({ preferred_token_id: null, current_token_id: null, enabled: false })
+    // Nobody is signed in with it and nothing else keeps it.
+    expect(env.db.isUsableToken(instanceId, otherTokenId)).toBe(false)
+  })
+
+  it('POST /config switching accounts signs out the one it stopped using, and warns first', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const insert = env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok', 'Bearer', 'read write:statuses', ?)")
+    const aId = globalThis.crypto.randomUUID()
+    const bId = globalThis.crypto.randomUUID()
+    insert.run(aId, instanceId, 'bot-a')
+    insert.run(bId, instanceId, 'bot-b')
+    const choose = (token_id: string) => request(env.app).post('/api/onboarding/config').set('Cookie', cookie).set('x-requested-with', 'test').send({ token_id })
+
+    expect((await choose(aId)).body.releases_on_switch).toBe(true)
+    const res = await choose(bId)
+    expect(res.body.preferred_token_id).toBe(bId)
+    expect(env.db.isUsableToken(instanceId, aId)).toBe(false)
+  })
+
+  it('GET /config does not warn when the sending account is signed in', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    await env.db.setOnboardingPreferredToken(instanceId, tokenId)
+    expect((await request(env.app).get('/api/onboarding/config').set('Cookie', cookie)).body.releases_on_switch).toBe(false)
+  })
+
+  it('POST /config refuses a token that was signed out', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    const otherTokenId = globalThis.crypto.randomUUID();
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, '', ?, ?, ?)").run(otherTokenId, instanceId, 'Bearer', 'read', 'gone')
+    const res = await request(env.app).post('/api/onboarding/config').set('Cookie', cookie).set('x-requested-with', 'test').send({ token_id: otherTokenId })
+    expect(res.status).toBe(400)
   })
 
   it('rejects a non-string, non-null token_id', async () => {
@@ -1280,6 +1321,36 @@ describe('POST /queue/:id/onboard-now and /test-send validation', () => {
     const { cookie } = await env.seedSession()
     const res = await request(env.app).post('/api/onboarding/test-send').set('Cookie', cookie).set('x-requested-with', 'test').send({ template: '   ' })
     expect(res.status).toBe(400)
+  })
+})
+
+describe('onboarding sends with no account chosen', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  // Both stop before reaching Mastodon: an empty template, and no enabled posts.
+  async function send(path: 'test-send' | 'onboard-now', cookie: string, instanceId: string) {
+    if (path === 'test-send') {
+      return request(env.app).post('/api/onboarding/test-send').set('Cookie', cookie).set('x-requested-with', 'test').send({ template: '   ' })
+    }
+    env.db.enqueueOnboardingSignup(instanceId, { accountId: 'a1', accountUsername: 'alice', accountCreatedAt: 100, discoveredVia: 'webhook' })
+    const id = env.db.default.prepare('SELECT id FROM onboarding_signup_queue WHERE instance_id = ?').pluck().get(instanceId) as number
+    return request(env.app).post(`/api/onboarding/queue/${id}/onboard-now`).set('Cookie', cookie).set('x-requested-with', 'test').send({})
+  }
+
+  it.each(['test-send', 'onboard-now'] as const)('%s sends as the caller', async (path) => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    await send(path, cookie, instanceId)
+    expect((await env.db.getOnboardingConfig(instanceId)).preferred_token_id).toBe(tokenId)
+  })
+
+  it.each(['test-send', 'onboard-now'] as const)('%s keeps an account already chosen', async (path) => {
+    const { cookie, instanceId } = await env.seedSession()
+    const botId = globalThis.crypto.randomUUID()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok-bot', 'Bearer', 'read write:statuses', 'onboarding-bot')").run(botId, instanceId)
+    await env.db.setOnboardingPreferredToken(instanceId, botId)
+    await send(path, cookie, instanceId)
+    expect((await env.db.getOnboardingConfig(instanceId)).preferred_token_id).toBe(botId)
   })
 })
 

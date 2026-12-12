@@ -7,7 +7,7 @@ import {
   type RuleCondition, type RuleMode, type RuleStats, type ScanScope, type TimelineScanRule,
 } from '../../shared/timeline-scan-rules.js'
 import {
-  ERASED_CREDENTIAL, signOutTokenIfUnneeded, readCredential, registerPinnableFeature,
+  usableTokenSql, signOutTokenIfUnneeded, readCredential, registerPinnableFeature,
 } from './tokens.js'
 import { tokenHasScope } from '../../shared/scope.js'
 import {
@@ -18,8 +18,6 @@ import {
 registerPinnableFeature({
   table: 'timeline_scan_config',
   label: 'Timeline scan',
-  isActive: (instanceId) => getRow(instanceId)?.enabled === 1,
-  fallsBackToLatest: false,
   keepsToken: (instanceId) => getRow(instanceId)?.ephemeral_token_mode !== 1,
 })
 
@@ -153,24 +151,7 @@ export function setTimelineScanEphemeral(instanceId: string, on: boolean): void 
 interface TokenRow { id: string; access_token: string; scope: string | null; username: string | null }
 type UsableToken = TokenRow & { accessToken: string }
 
-const USABLE_TOKEN = `t.access_token != '${ERASED_CREDENTIAL}' AND t.scope IS NOT NULL`
-
-// The newest matching sign-in token that can still be used: not erased,
-// downgraded or unreadable.
-function usableToken(where: string, ...params: unknown[]): UsableToken | null {
-  const rows = db.prepare(
-    `SELECT id, access_token, scope, username FROM tokens t WHERE ${where} AND ${USABLE_TOKEN} ORDER BY created_at DESC`
-  ).all(...params) as TokenRow[]
-  for (const row of rows) {
-    const accessToken = readCredential(row.access_token, row.id)
-    if (accessToken) return { ...row, accessToken }
-  }
-  return null
-}
-
-export function isUsableTimelineScanToken(instanceId: string, tokenId: string): boolean {
-  return usableToken('id = ? AND instance_id = ?', tokenId, instanceId) !== null
-}
+const USABLE_TOKEN = usableTokenSql('t')
 
 // The one definition of which token timeline scan runs as, for config row c, best
 // first: the chosen token, then in ephemeral mode (sign-out deletes it) the account's newest sign-in.

@@ -41,6 +41,7 @@ import { migration as migration039 } from './039-scanner-reject-pending.js'
 import { migration as migration040 } from './040-scanner-approve-pending.js'
 import { migration as migration041 } from './041-webhook-delivery-legacy-id.js'
 import { migration as migration042 } from './042-scanner-last-listed-at.js'
+import { migration as migration043 } from './043-pin-fallback-tokens.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -85,4 +86,5 @@ export const migrations: IMigration[] = [
   migration040,
   migration041,
   migration042,
+  migration043,
 ]
