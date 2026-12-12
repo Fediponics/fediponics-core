@@ -6,7 +6,7 @@
 // staged through the main POST /config Save settings flow.
 import crypto from 'crypto'
 import { Router, Request, Response } from 'express'
-import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getScannerToken, isUsableToken, releaseReplacedToken, releasedOnSwitch } from './db/index.js'
+import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getScannerToken, isUsableToken, releaseReplacedToken, releasedOnSwitch, tokenUsername, chosenState } from './db/index.js'
 import { broadcastState, disableScanner } from './scanner.js'
 import { reportSettingChanges } from './setting-change-hooks.js'
 import { getRemoteSignalsStatus } from './signals-remote-hook.js'
@@ -22,8 +22,10 @@ router.get('/shared-signals', (_req: Request, res: Response) => {
 
 function tokenInfo(instanceId: string) {
   const current = getScannerToken(instanceId)
+  const preferred = getScannerPreferredTokenId(instanceId)
   return {
-    current_token_id: current?.id ?? null, preferred_token_id: getScannerPreferredTokenId(instanceId),
+    current_token_id: current?.id ?? null, preferred_token_id: preferred, chosen_username: tokenUsername(instanceId, preferred),
+    chosen_state: chosenState(preferred, current !== null),
     username: current?.username ?? null, available: getTokensForInstance(instanceId),
     releases_on_switch: releasedOnSwitch(instanceId, current?.id ?? null, 'bot_scanner_config'),
   }

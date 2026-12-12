@@ -232,6 +232,19 @@ describe('POST /api/scanner/config — elevation_required gating', () => {
     expect(res.body.detail).toBe("The bot scanner's account (@bot) needs write access to take auto-actions on accounts.")
   })
 
+  it("says the enabled scanner's chosen account is signed out, rather than asking to choose one", async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+    const botId = globalThis.crypto.randomUUID()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, '', 'Bearer', NULL, 'alice')").run(botId, instanceId)
+    env.db.setScannerPreferredToken(instanceId, botId)
+    env.db.updateScannerConfig(instanceId, { enabled: true, freeze_enabled: false })
+
+    const res = await request(env.app).post('/api/scanner/config').set('Cookie', cookie).set('x-requested-with', 'test').send({ freeze_enabled: true })
+
+    expect(res.status).toBe(409)
+    expect(res.body.error).toMatch(/^The bot scanner's account @alice is signed out/)
+  })
+
   it('asks for an account rather than elevation when the enabled scanner has none to run as', async () => {
     const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
     env.db.updateScannerConfig(instanceId, { enabled: true, freeze_enabled: false })

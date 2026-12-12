@@ -14,6 +14,8 @@ export interface AccountOption {
 export interface Account {
   token_id: string | null
   username: string | null
+  // signed_out resumes at their next sign-in; unusable needs choosing again.
+  chosen_state: 'none' | 'ok' | 'signed_out' | 'unusable'
   can_report: boolean
   signed_in: boolean
   is_you: boolean
@@ -24,24 +26,24 @@ export interface Account {
 }
 
 const handle = (username: string | null) => `@${username ?? 'the account'}`
+const SIGNED_OUT = 'signed-out'
 
 function listOf(names: string[]): string {
   return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
 
 // What sign-out does to the token, and why. The page's answer to "is a token stored, and what for?"
-export function signOutFate(account: Account, chosen: string | null, ephemeral: boolean): string {
+export function signOutFate(account: Account, ephemeral: boolean): string {
   const who = handle(account.username)
   if (!account.token_id) {
-    if (!chosen) return 'No token is stored for timeline scan. Choose an account to start.'
-    return ephemeral
-      ? `@${chosen}'s token was deleted when they signed out. Timeline scan picks up their next sign-in.`
-      : `@${chosen}'s token is no longer stored. Choose an account again.`
+    if (account.chosen_state === 'unusable') return `${who}'s stored token can't be used, so timeline scan can't run until they sign in to Fediponics again.`
+    if (account.chosen_state === 'signed_out') return `${who} is signed out, so no token is stored. Timeline scan resumes when they sign in to Fediponics again.`
+    return 'No token is stored for timeline scan. Choose an account to start.'
   }
   const others = account.also_kept_by
   if (account.all_tokens_ephemeral) {
     return `Deleted when ${who} signs out: the bot scanner's token storage is Ephemeral, which deletes every token at sign-out. `
-      + `Timeline scan then stops until ${who} signs in again${ephemeral ? '' : ' and the account is chosen again'}.`
+      + `Timeline scan then pauses until ${who} signs in again.`
   }
   if (ephemeral) {
     return others.length > 0
@@ -62,16 +64,17 @@ function optionLabel(o: AccountOption): string {
   return `@${o.username ?? 'unknown'}${o.display_name ? ` (${o.display_name})` : ''}${o.is_you ? ' · you' : ''}${o.can_report ? '' : ' · can\'t report'}`
 }
 
-export default function AccountPanel({ account, chosen, ephemeral, busy, onChoose, onSetEphemeral }: {
+export default function AccountPanel({ account, ephemeral, busy, onChoose, onSetEphemeral }: {
+  // username is the chosen person's, even while they're signed out.
   account: Account
-  // The chosen account's username, kept after its token is deleted.
-  chosen: string | null
   ephemeral: boolean
   busy: boolean
   onChoose: (tokenId: string | null) => void
   onSetEphemeral: (on: boolean) => void
 }) {
   const who = handle(account.username)
+  // Chosen, but with no usable token: signed out (resumes at their next sign-in) or unusable.
+  const signedOut = !account.token_id && (account.chosen_state === 'signed_out' || account.chosen_state === 'unusable')
   const [open, setOpen] = useState(false)
   // Anything that stops or limits timeline scan keeps the panel open.
   const needsAttention = !account.token_id || !account.can_report
@@ -82,7 +85,7 @@ export default function AccountPanel({ account, chosen, ephemeral, busy, onChoos
       <div className="border-t border-gray-100 pt-3 flex items-center gap-1.5 flex-wrap text-xs text-gray-500">
         <span>Runs as <span className="font-mono font-medium text-gray-800">{who}</span></span>
         <span aria-hidden="true">·</span>
-        <span title={signOutFate(account, chosen, ephemeral)}>{fateSummary(account, ephemeral)}</span>
+        <span title={signOutFate(account, ephemeral)}>{fateSummary(account, ephemeral)}</span>
         <button type="button" onClick={() => setOpen(true)} className="ml-1 text-indigo-600 hover:underline">Change…</button>
       </div>
     )
@@ -92,10 +95,11 @@ export default function AccountPanel({ account, chosen, ephemeral, busy, onChoos
     <div className="border-t border-gray-100 pt-3 space-y-2.5 text-xs">
       <div className="flex items-center gap-2 flex-wrap">
         <label htmlFor="timeline-scan-account" className="font-medium text-gray-600 w-20 shrink-0">Runs as</label>
-        <select id="timeline-scan-account" value={account.token_id ?? ''} disabled={busy}
+        <select id="timeline-scan-account" value={account.token_id ?? (signedOut ? SIGNED_OUT : '')} disabled={busy}
           onChange={(e) => onChoose(e.target.value === '' ? null : e.target.value)}
           className="px-2 py-1 border border-gray-200 rounded bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400 disabled:opacity-50">
-          <option value="">{account.token_id ? 'No account (stop using this token)' : 'Choose an account…'}</option>
+          <option value="">{account.token_id ? 'No account (stop using this token)' : signedOut ? `No account (forget ${who})` : 'Choose an account…'}</option>
+          {signedOut && <option value={SIGNED_OUT} disabled>{who} ({account.chosen_state === 'unusable' ? "token can't be used" : 'signed out'})</option>}
           {account.available.map((o) => <option key={o.id} value={o.id}>{optionLabel(o)}</option>)}
         </select>
         {open && !needsAttention && (
@@ -128,7 +132,7 @@ export default function AccountPanel({ account, chosen, ephemeral, busy, onChoos
 
       <div className="flex items-start gap-2 flex-wrap">
         <span className="font-medium text-gray-600 w-20 shrink-0">On sign-out</span>
-        <p className="text-gray-600 flex-1 min-w-[12rem]" data-testid="sign-out-fate">{signOutFate(account, chosen, ephemeral)}</p>
+        <p className="text-gray-600 flex-1 min-w-[12rem]" data-testid="sign-out-fate">{signOutFate(account, ephemeral)}</p>
       </div>
       {account.token_id && ephemeral && !account.signed_in && !account.all_tokens_ephemeral && (
         <p className="sm:pl-[5.5rem] text-amber-700">{who} isn't signed in now, so timeline scan is paused.</p>

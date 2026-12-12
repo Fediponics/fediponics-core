@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express'
 import {
   getScannerStats, getAccountScanResults, countPendingReviewLogResults, getScannerActionLog,
   getOnboardingConfig, getOnboardingToken, getEnabledOnboardingPosts, getSignupQueueForInstancePaginated, countOnboardingSendsSince,
-  welcomeStatusForAccounts,
+  welcomeStatusForAccounts, chosenState, chosenAccountProblem, tokenUsername,
 } from './db/index.js'
 import { getTimelineScanConfig, getTimelineScanAccount, countPosts, sumDailyStats } from './db/timeline-scan.js'
 import { getOrCreateScannerConfig } from './db/scanner-config.js'
@@ -83,7 +83,6 @@ function timelineScanSummary(instanceId: string, attention: AttentionItem[]): Ov
 
   if (config.enabled) {
     if (blocker === 'no_account') push('timeline-no-account', 'error', 'Timeline scan is on but has no account to run as')
-    else if (blocker === 'token_gone') push('timeline-token-gone', 'error', `Timeline scan stopped: ${who}'s sign-in is gone, so choose the account it runs as again`)
     else if (blocker === 'not_signed_in') push('timeline-not-signed-in', 'warning', `Timeline scan is waiting for ${who} to sign in to Fediponics`)
     else if (health === 'error') push('timeline-stream-error', 'warning', `Timeline scan's stream has an error${config.stream_error ? `: ${config.stream_error}` : ''}`)
     else if (health === 'stale' || health === 'no_stream') push('timeline-not-connected', 'warning', "Timeline scan isn't connected to your server's stream")
@@ -115,7 +114,14 @@ async function onboardingSummary(instanceId: string, attention: AttentionItem[])
     attention.push({ id, severity, message, tab: 'onboarding' })
 
   if (config.enabled) {
-    if (!token) push('onboarding-no-account', 'error', "Welcome posts are on but there's no account to send them from")
+    if (!token) {
+      const chosen = config.preferred_token_id
+      const state = chosenState(chosen, false)
+      const problem = chosenAccountProblem('Onboarding', state, tokenUsername(instanceId, chosen))
+      // Signed out recovers on its own, so it's a warning, as timeline scan's is.
+      if (state === 'signed_out') push('onboarding-not-signed-in', 'warning', problem!)
+      else push('onboarding-no-account', 'error', problem ?? "Welcome posts are on but there's no account to send them from")
+    }
     if (config.last_send_warning) push('onboarding-send-warning', 'error', `Welcome posts are failing: ${config.last_send_warning}`)
     if (config.last_budget_warning) push('onboarding-budget-warning', 'warning', `Welcome posts are being held back: ${config.last_budget_warning}`)
     if (enabledPosts === 0) push('onboarding-no-posts', 'warning', 'Welcome posts are on, but no welcome post is switched on to send')

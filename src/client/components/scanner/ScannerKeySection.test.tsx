@@ -8,6 +8,8 @@ function tokenInfo(overrides: Partial<ScannerKeyTokenInfo> = {}): ScannerKeyToke
   return {
     current_token_id: '1',
     preferred_token_id: null,
+    chosen_username: null,
+    chosen_state: 'ok',
     username: 'alice',
     available: [
       { id: '1', username: 'alice', display_name: 'Alice Admin', created_at: 0, scope: 'admin:read admin:write' },
@@ -46,13 +48,23 @@ describe('ScannerKeySection — closed', () => {
   })
 
   it('says when no account is chosen', () => {
-    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, username: null }) })
+    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, chosen_state: 'none', username: null }) })
     expect(screen.getByText('none chosen')).toBeInTheDocument()
   })
 
-  it("says when the chosen account's token is gone", () => {
-    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, preferred_token_id: '3', username: null }) })
-    expect(screen.getByText('account signed out')).toBeInTheDocument()
+  it('names the chosen account while it is signed out', () => {
+    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, preferred_token_id: '3', chosen_username: 'bot', chosen_state: 'signed_out', username: null }) })
+    expect(screen.getByText('@bot · signed out')).toBeInTheDocument()
+  })
+
+  it("says when the chosen account's stored token can't be used, rather than signed out", () => {
+    const unusable = tokenInfo({ current_token_id: null, preferred_token_id: '3', chosen_username: 'bot', chosen_state: 'unusable', username: null })
+    const { unmount } = renderSection({ tokenInfo: unusable })
+    expect(screen.getByText("@bot · token can't be used")).toBeInTheDocument()
+    unmount()
+    renderSection({ open: true, tokenInfo: unusable })
+    expect(screen.getByRole('option', { name: "@bot (token can't be used)" })).toBeDisabled()
+    expect(screen.getByTestId('paused-signed-out')).toHaveTextContent("@bot's stored token can't be used")
   })
 
   it('calls onOpenChange(true) when clicked', async () => {
@@ -124,6 +136,17 @@ describe('ScannerKeySection — open', () => {
   it('warns when switching away would sign the current account out', () => {
     renderSection({ open: true, tokenInfo: tokenInfo({ releases_on_switch: true }) })
     expect(screen.getByTestId('releases-on-switch')).toHaveTextContent('Switching away signs @alice out')
+  })
+
+  it('keeps a signed-out choice selected and says it is paused until they sign in', async () => {
+    const { onSetPreferred } = renderSection({
+      open: true, tokenInfo: tokenInfo({ current_token_id: null, preferred_token_id: '3', chosen_username: 'bot', chosen_state: 'signed_out', username: null }),
+    })
+    expect(screen.getByRole('option', { name: '@bot (signed out)' })).toBeDisabled()
+    expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('signed-out')
+    expect(screen.getByTestId('paused-signed-out')).toHaveTextContent("@bot is signed out, so this can't run until they sign in")
+    await userEvent.selectOptions(screen.getByRole('combobox'), '1')
+    expect(onSetPreferred).toHaveBeenCalledWith('1')
   })
 
   it('has no switch warning when the current account would be kept', () => {

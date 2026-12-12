@@ -15,7 +15,6 @@ import AccountPanel, { type Account } from './AccountPanel.tsx'
 
 interface Config {
   enabled: boolean
-  account_username: string | null
   ephemeral_token_mode: boolean
   stream_status: string | null
   stream_error: string | null
@@ -368,6 +367,12 @@ export default function TimelineScanTab() {
   if (!config || !account || !view) return <div className="text-center py-16 text-gray-400 text-sm">Loading…</div>
 
   const connected = account.token_id !== null
+  // A signed-out choice can still be switched on: it starts at their next sign-in.
+  const canSwitch = config.enabled || connected || account.chosen_state === 'signed_out'
+  const who = `@${account.username ?? 'the chosen account'}`
+  const notConnected = account.chosen_state === 'signed_out' ? `${who} is signed out. It runs once they sign in to Fediponics again.`
+    : account.chosen_state === 'unusable' ? `${who}'s token can't be used. They need to sign in to Fediponics again, or you choose another account.`
+      : null
   const rate = postsPerMinute(config)
   const canTest = connected && testing === null && rules.length > 0
 
@@ -408,11 +413,11 @@ export default function TimelineScanTab() {
 
       <div className={`bg-white border rounded-xl transition-colors ${config.enabled ? 'border-green-200' : 'border-gray-200'}`}>
         <div className="p-5 flex items-center gap-3">
-          <Toggle large on={config.enabled} label="Timeline scan on" disabled={busy || !connected} onClick={() => setEnabled(!config.enabled)} />
+          <Toggle large on={config.enabled} label="Timeline scan on" disabled={busy || !canSwitch} onClick={() => setEnabled(!config.enabled)} />
           <div className="min-w-0">
             <p className="font-semibold text-gray-900">Timeline scan {config.enabled ? 'on' : 'off'}</p>
             <p className="text-xs text-gray-500 mt-0.5">
-              {!connected ? 'Choose the account it runs as to turn it on.'
+              {!connected ? (notConnected ?? 'Choose the account it runs as to turn it on.')
                 : !config.enabled ? 'Master switch: rules only run while this is on.'
                   : <>Stream {config.stream_status ?? 'starting (within 30 seconds)'}{rate && <> · {config.posts_seen.toLocaleString()} posts seen, about {rate} a minute</>}</>}
             </p>
@@ -426,7 +431,7 @@ export default function TimelineScanTab() {
           {removedNotice && (
             <div role="status" className="bg-green-50 border border-green-200 rounded-lg px-3 py-2 text-xs text-green-700">{removedNotice}</div>
           )}
-          <AccountPanel account={account} chosen={config.account_username} ephemeral={config.ephemeral_token_mode} busy={busy}
+          <AccountPanel account={account} ephemeral={config.ephemeral_token_mode} busy={busy}
             onChoose={choose} onSetEphemeral={setEphemeral} />
         </div>
       </div>
@@ -482,7 +487,7 @@ export default function TimelineScanTab() {
               <p className="text-2xl">📡</p>
               <h4 className="font-semibold text-gray-800">{filter === 'review' ? 'All caught up' : 'Nothing here'}</h4>
               <p className="text-sm text-gray-500">
-                {!connected ? 'Choose the account it runs as above to start.'
+                {!connected ? (notConnected ?? 'Choose the account it runs as above to start.')
                   : rules.length === 0 ? 'Add a rule under Setup to start.'
                     : !config.enabled ? 'Timeline scan is off. Turn it on above to watch the stream.' : EMPTY[filter]}
               </p>
@@ -603,7 +608,7 @@ export default function TimelineScanTab() {
             </div>
             {testing === null && (!connected || rules.length === 0) && (
               <p className="text-xs text-amber-700">
-                {!connected ? 'Choose the account it runs as, at the top of the page, to test the rules. Tests read Mastodon as that account.'
+                {!connected ? `${notConnected ?? 'Choose the account it runs as, at the top of the page, to test the rules.'} Tests read Mastodon as that account.`
                   : 'Add a rule above to test it.'}
               </p>
             )}

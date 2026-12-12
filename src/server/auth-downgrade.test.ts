@@ -90,14 +90,15 @@ describe('POST /auth/downgrade — re-login afterward must not be gated as a new
     expect(rawDb.prepare('SELECT id FROM sessions WHERE id = ?').get((await import('./db/index.js')).hashSessionId(sessionId))).toBeUndefined()
   })
 
-  it('clears preferred_token_id when the downgraded token was pinned as scanner preferred', async () => {
+  it('clears every tool choice of the downgraded account, and their next sign-in asks for nothing more', async () => {
     const { cookie, tokenId, instanceId } = await env.seedSession()
     env.db.setScannerPreferredToken(instanceId, tokenId)
-    expect(env.db.getScannerPreferredTokenId(instanceId)).toBe(tokenId)
+    await env.db.setOnboardingPreferredToken(instanceId, tokenId)
 
     await request(env.app).post('/auth/downgrade').set('Cookie', cookie).set('x-requested-with', 'test')
 
     expect(env.db.getScannerPreferredTokenId(instanceId)).toBeNull()
+    expect((await env.db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
   })
 })
 

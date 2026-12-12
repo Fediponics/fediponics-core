@@ -83,7 +83,7 @@ describe('OverviewTab', () => {
 
   it('says when timeline scan is blocked and onboarding is in quiet hours', async () => {
     respond(summary({
-      timeline_scan: { ...summary().timeline_scan!, health: 'not_running', blocker: 'token_gone' },
+      timeline_scan: { ...summary().timeline_scan!, health: 'not_running', blocker: 'not_signed_in' },
       onboarding: { ...summary().onboarding!, quiet_now: true },
     }))
     renderTab()

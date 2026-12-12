@@ -274,17 +274,20 @@ export async function upsertToken(
   appUserId: string,
   isInstanceAdmin: boolean | null = null
 ): Promise<string> {
+  // Any case, so a returning person always refills their own row (which every
+  // tool that chose them points at); the oldest if case variants ever split it.
   const existing = await dbClient.get<{ id: string }>(
-    'SELECT id FROM tokens WHERE instance_id = ? AND username = ?', [instanceId, username]
+    'SELECT id FROM tokens WHERE instance_id = ? AND lower(username) = lower(?) ORDER BY created_at LIMIT 1', [instanceId, username]
   )
   // Sealed to the row's id, so it's chosen before encrypting.
   const id = existing?.id ?? newId()
   const encryptedToken = encrypt(accessToken, tokenContext(id))
   if (existing) {
     await dbClient.run(
-      `UPDATE tokens SET access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ?,
+      `UPDATE tokens SET username = ?, access_token = ?, token_type = ?, scope = ?, display_name = ?, role = ?, app_user_id = ?,
          is_instance_admin = ?, staff_verified_at = ?, staff_check_failures = 0, staff_check_next_at = NULL WHERE id = ?`,
-      [encryptedToken, tokenType, scope, displayName, role, appUserId, isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0), nowUnix(), existing.id]
+      [username, encryptedToken, tokenType, scope, displayName, role, appUserId,
+        isInstanceAdmin == null ? null : (isInstanceAdmin ? 1 : 0), nowUnix(), existing.id]
     )
     return existing.id
   }

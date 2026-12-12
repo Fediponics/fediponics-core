@@ -19,12 +19,18 @@ async function load() {
   const { encrypt } = await import('../encryption.js')
   const { tokenContext } = await import('../db/encryption-contexts.js')
   let n = 0
-  // A sign-in token, as core's /auth/callback stores it, with a live session unless signedIn is false.
+  // A sign-in token, as core's /auth/callback stores it (refilling the person's row if
+  // they've signed in before), with a live session unless signedIn is false.
   const signIn = (username: string, opts: { token?: string; scope?: string; signedIn?: boolean } = {}) => {
-    const id = `tok${++n}`
-    db.prepare('INSERT INTO tokens (id, instance_id, access_token, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, 'inst1', encrypt(opts.token ?? `${username}-token`, tokenContext(id)), opts.scope ?? FULL, username, 1000 + n)
-    if (opts.signedIn !== false) db.prepare('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, unixepoch())').run(`s${id}`, id)
+    const existing = db.prepare('SELECT id FROM tokens WHERE instance_id = ? AND username = ?').pluck().get('inst1', username) as string | undefined
+    const id = existing ?? `tok${++n}`
+    const credential = encrypt(opts.token ?? `${username}-token`, tokenContext(id))
+    if (existing) db.prepare('UPDATE tokens SET access_token = ?, scope = ? WHERE id = ?').run(credential, opts.scope ?? FULL, id)
+    else {
+      db.prepare('INSERT INTO tokens (id, instance_id, access_token, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, 'inst1', credential, opts.scope ?? FULL, username, 1000 + n)
+    }
+    if (opts.signedIn !== false) db.prepare('INSERT INTO sessions (id, token_id, last_used_at) VALUES (?, ?, unixepoch())').run(`s${id}-${++n}`, id)
     return id
   }
   const signOut = (tokenId: string) => db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
@@ -68,12 +74,13 @@ describe('timeline scan store', () => {
     expect(m.store.setTimelineScanAccount('inst1', tok)).toBeNull()
     expect(m.store.getConnection('inst1')).toMatchObject({ accessToken: 'secret-token', tokenId: tok, username: 'spam-reports', canReport: true })
     expect(m.store.listActiveStreams()).toEqual([{ instanceId: 'inst1', tokenId: tok, scope: 'all' }])
-    expect(m.store.getTimelineScanConfig('inst1').account_username).toBe('spam-reports')
+    expect(m.store.getTimelineScanAccount('inst1').username).toBe('spam-reports')
 
     // Choosing another hands back the one it replaced; choosing none switches it off.
     expect(m.store.setTimelineScanAccount('inst1', m.signIn('other'))).toBe(tok)
     m.store.setTimelineScanAccount('inst1', null)
-    expect(m.store.getTimelineScanConfig('inst1')).toMatchObject({ enabled: false, account_username: null })
+    expect(m.store.getTimelineScanConfig('inst1')).toMatchObject({ enabled: false })
+    expect(m.store.getTimelineScanChoice('inst1')).toBeNull()
   })
 
   it('knows whether the token can file reports', () => {
@@ -100,11 +107,11 @@ describe('timeline scan store', () => {
     expect(m.store.getConnection('inst1')).toBeNull()
     expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ token_id: first, signed_in: false })
 
-    // Sign-out erased the token; signing in again brings it back without choosing again.
+    // Sign-out erased the token; signing in again refills it without choosing again.
     m.tokens.signOutToken(first)
     expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ token_id: null, username: 'mod' })
-    const second = m.signIn('mod', { token: 'again' })
-    expect(m.store.getConnection('inst1')).toMatchObject({ tokenId: second, accessToken: 'again' })
+    expect(m.signIn('mod', { token: 'again' })).toBe(first)
+    expect(m.store.getConnection('inst1')).toMatchObject({ tokenId: first, accessToken: 'again' })
   })
 
   // The health views judge the account without decrypting; they must agree with what the worker runs as.
@@ -117,35 +124,36 @@ describe('timeline scan store', () => {
       return details.state
     }
     expect(agree()).toBe('no_account')
-    const first = m.signIn('mod')
-    m.store.setTimelineScanAccount('inst1', first)
+    const mod = m.signIn('mod')
+    m.store.setTimelineScanAccount('inst1', mod)
     expect(agree()).toBe('ok')
-    const newer = m.signIn('mod', { token: 'newer' })
-    // The chosen token, not the newest sign-in.
-    expect(m.store.getConnection('inst1')?.tokenId).toBe(first)
-    m.tokens.signOutToken(first)
-    expect(agree()).toBe('token_gone')
+    // Another person's newer sign-in changes nothing.
+    m.signIn('other')
+    expect(m.store.getConnection('inst1')?.tokenId).toBe(mod)
+    m.tokens.signOutToken(mod)
+    expect(agree()).toBe('not_signed_in')
+    m.signIn('mod', { token: 'again' })
+    expect(agree()).toBe('ok')
 
-    // Ephemeral mode picks up the account's newest sign-in.
     m.store.setTimelineScanEphemeral('inst1', true)
-    expect(agree()).toBe('ok')
-    expect(m.store.getConnection('inst1')?.tokenId).toBe(newer)
-    m.signOut(newer)
+    m.signOut(mod)
     expect(agree()).toBe('not_signed_in')
-    m.tokens.signOutToken(newer)
+    m.tokens.signOutToken(mod)
     expect(agree()).toBe('not_signed_in')
-    const again = m.signIn('mod', { token: 'again' })
+    m.signIn('mod', { token: 'third' })
     expect(agree()).toBe('ok')
-    expect(m.store.getConnection('inst1')?.tokenId).toBe(again)
+    expect(m.store.getConnection('inst1')).toMatchObject({ tokenId: mod, accessToken: 'third' })
   })
 
-  it('in store mode doesn\'t pick up another sign-in once the chosen token is gone', () => {
-    const first = m.signIn('mod')
-    m.store.setTimelineScanAccount('inst1', first)
-    m.tokens.signOutToken(first)
-    m.signIn('mod')
+  it('in store mode resumes as the chosen person when they sign in again, never as someone else', () => {
+    const mod = m.signIn('mod')
+    m.store.setTimelineScanAccount('inst1', mod)
+    m.tokens.signOutToken(mod)
+    m.signIn('other')
     expect(m.store.getConnection('inst1')).toBeNull()
     expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ token_id: null, username: 'mod' })
+    m.signIn('mod', { token: 'back' })
+    expect(m.store.getConnection('inst1')).toMatchObject({ tokenId: mod, accessToken: 'back' })
   })
 
   it('skips erased and downgraded tokens', () => {
@@ -949,9 +957,9 @@ describe('timelineScanBlocker', () => {
     expect(timelineScanBlocker('inst1')).toBeNull()
     expect(timelineScanRunnable('inst1')).toBe(false)
     m.db.prepare('UPDATE tokens SET access_token = ? WHERE id = ?').run(stored, token)
-    // Chosen, but the token was erased: they need to sign in again.
+    // Chosen, but the token was erased: waiting for them to sign in again.
     m.db.prepare("UPDATE tokens SET access_token = ? WHERE id = ?").run(m.tokens.ERASED_CREDENTIAL, token)
-    expect(timelineScanBlocker('inst1')).toBe('token_gone')
+    expect(timelineScanBlocker('inst1')).toBe('not_signed_in')
     const defaults = getScannerEntitlements('inst1')
     setEntitlementsHook(() => ({ ...defaults, timelineScanEnabled: false }))
     expect(timelineScanBlocker('inst1')).toBe('plan')

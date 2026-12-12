@@ -8,6 +8,8 @@ function tokenInfo(overrides: Partial<OnboardingTokenInfo> = {}): OnboardingToke
   return {
     current_token_id: '1',
     preferred_token_id: null,
+    chosen_username: null,
+    chosen_state: 'ok',
     username: 'alice',
     available: [
       { id: '1', username: 'alice', display_name: 'Alice Admin', created_at: 0, scope: 'admin:read write:statuses' },
@@ -50,13 +52,13 @@ describe('OnboardingKeySection — closed', () => {
   })
 
   it('says when no account is chosen', () => {
-    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, username: null }) })
+    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, chosen_state: 'none', username: null }) })
     expect(screen.getByText('none chosen')).toBeInTheDocument()
   })
 
-  it("says when the chosen account's token is gone", () => {
-    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, preferred_token_id: '3', username: null }) })
-    expect(screen.getByText('account signed out')).toBeInTheDocument()
+  it('names the chosen account while it is signed out', () => {
+    renderSection({ tokenInfo: tokenInfo({ current_token_id: null, preferred_token_id: '3', chosen_username: 'bot', chosen_state: 'signed_out', username: null }) })
+    expect(screen.getByText('@bot · signed out')).toBeInTheDocument()
   })
 
   it('calls onOpenChange(true) when clicked', async () => {

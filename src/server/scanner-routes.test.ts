@@ -140,9 +140,9 @@ describe('POST /api/scanner/config — auto-clear orphans on enable', () => {
     expect(res.status).toBe(200)
     expect(env.db.countOrphanTokensForInstance(instanceId)).toBe(0)
     // The caller's own token must survive
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
-    // The orphan must be gone
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(orphan)).toBeUndefined()
+    expect(env.db.isUsableToken(instanceId, tokenId)).toBe(true)
+    // The orphan's credential is erased; its row stays
+    expect(rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(orphan)).toBe('')
   })
 
   it('does NOT re-clear when ephemeral mode stays true across saves', async () => {
@@ -303,8 +303,8 @@ describe('POST /api/scanner/clear-orphan-tokens', () => {
 
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ ok: true, removed: 1 })
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(tokenId)).toBeDefined()
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(orphan)).toBeUndefined()
+    expect(env.db.isUsableToken(instanceId, tokenId)).toBe(true)
+    expect(rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(orphan)).toBe('')
   })
 
   it('returns 401 without a session', async () => {

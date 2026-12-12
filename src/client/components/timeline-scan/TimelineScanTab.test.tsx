@@ -5,13 +5,13 @@ import userEvent from '@testing-library/user-event'
 import TimelineScanTab from './TimelineScanTab.tsx'
 
 const ACCOUNT = {
-  token_id: 't1', username: 'modbot', can_report: true, signed_in: true, is_you: true,
+  token_id: 't1', username: 'modbot', chosen_state: 'ok', can_report: true, signed_in: true, is_you: true,
   all_tokens_ephemeral: false, also_kept_by: [], available: [],
 }
-const NO_ACCOUNT = { ...ACCOUNT, token_id: null, username: null }
+const NO_ACCOUNT = { ...ACCOUNT, token_id: null, username: null, chosen_state: 'none' }
 
 const CONFIG = {
-  enabled: true, account_username: 'modbot', ephemeral_token_mode: false, stream_status: 'connected', stream_error: null,
+  enabled: true, ephemeral_token_mode: false, stream_status: 'connected', stream_error: null,
   stream_updated_at: null, posts_seen: 0, posts_seen_since: null, scope: 'all', report_limit: 30, report_limit_until: null, report_limit_by: null,
 }
 
@@ -80,8 +80,21 @@ describe('TimelineScanTab', () => {
     }
   })
 
+  it('can be switched on for a signed-out choice, and off whatever its account, but not on with none', async () => {
+    stubApi({ config: { ...CONFIG, enabled: false }, account: { ...ACCOUNT, token_id: null, chosen_state: 'signed_out' } })
+    const { unmount } = render(<TimelineScanTab />)
+    expect(await screen.findByRole('switch', { name: 'Timeline scan on' })).toBeEnabled()
+    expect(screen.getByText('@modbot is signed out. It runs once they sign in to Fediponics again.')).toBeInTheDocument()
+    unmount()
+
+    stubApi({ account: { ...ACCOUNT, token_id: null, chosen_state: 'unusable' } })
+    render(<TimelineScanTab />)
+    expect(await screen.findByRole('switch', { name: 'Timeline scan on' })).toBeEnabled()
+    expect(screen.getByText("@modbot's token can't be used. They need to sign in to Fediponics again, or you choose another account.")).toBeInTheDocument()
+  })
+
   it('opens on Setup until it has an account and a rule, and on Review after', async () => {
-    stubApi({ account: NO_ACCOUNT, rules: [] })
+    stubApi({ config: { ...CONFIG, enabled: false }, account: NO_ACCOUNT, rules: [] })
     const { unmount } = render(<TimelineScanTab />)
     expect(await screen.findByRole('tab', { name: 'Setup' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('switch', { name: 'Timeline scan on' })).toBeDisabled()

@@ -386,4 +386,15 @@ describe('runScan — when not to scan', () => {
     expect(result.error).toBe((await import('./scanner.js')).NO_SCANNER_ACCOUNT)
     expect(mastodon.urls).toEqual([])
   })
+
+  it('says when its chosen account is signed out, rather than that it has none', async () => {
+    const { db, rawDb, instanceId, runScan } = await setup()
+    const tokenId = db.getScannerPreferredTokenId(instanceId)!
+    rawDb.prepare("UPDATE tokens SET username = 'bot' WHERE id = ?").run(tokenId)
+    db.signOutToken(tokenId)
+
+    const result = await runScan(instanceId)
+
+    expect(result.error).toBe("The bot scanner's account @bot is signed out. It resumes when they sign in to Fediponics again, or you choose another account.")
+  })
 })

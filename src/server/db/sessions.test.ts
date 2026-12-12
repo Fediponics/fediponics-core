@@ -258,7 +258,7 @@ describe('orphan tokens', () => {
     expect(db.countOrphanTokensForInstance(instanceId)).toBe(0)
   })
 
-  it('clearOrphanTokensForInstance deletes only orphans, returns the count removed', async () => {
+  it('clearOrphanTokensForInstance erases only orphans, keeping their rows, and returns the count cleared', async () => {
     const rawDb = (await import('./index.js')).default
     const live = addToken(rawDb, { sessionAgeSeconds: 60 })
     const stale = addToken(rawDb, { sessionAgeSeconds: 30 * 24 * 60 * 60 + 60 })
@@ -267,10 +267,11 @@ describe('orphan tokens', () => {
     const removed = db.clearOrphanTokensForInstance(instanceId)
     expect(removed).toBe(2)
 
-    const remaining = rawDb.prepare('SELECT id FROM tokens WHERE instance_id = ?').all(instanceId) as Array<{ id: number }>
-    expect(remaining.map(r => r.id).sort()).toEqual([live].sort())
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(stale)).toBeUndefined()
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(noSession)).toBeUndefined()
+    const stored = rawDb.prepare("SELECT id FROM tokens WHERE instance_id = ? AND access_token != ''").pluck().all(instanceId)
+    expect(stored).toEqual([live])
+    const erased = rawDb.prepare("SELECT id FROM tokens WHERE instance_id = ? AND access_token = ''").pluck().all(instanceId) as string[]
+    expect(erased.sort()).toEqual([stale, noSession].sort())
+    expect(rawDb.prepare('SELECT id FROM sessions WHERE token_id = ?').get(stale)).toBeUndefined()
   })
 
   it('clearOrphanTokensForInstance respects exceptTokenId (never deletes the caller\'s own token)', async () => {
@@ -311,8 +312,8 @@ describe('orphan tokens', () => {
 
     // Clearing our instance must not touch the other instance's token
     expect(db.clearOrphanTokensForInstance(instanceId)).toBe(1)
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(ourOrphan)).toBeUndefined()
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(otherOrphan)).toBeDefined()
+    expect(rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(ourOrphan)).toBe('')
+    expect(rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(otherOrphan)).toBe('tok-other')
     expect(db.countOrphanTokensForInstance(otherInstanceId)).toBe(1)
   })
 

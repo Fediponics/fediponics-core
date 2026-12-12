@@ -425,26 +425,23 @@ export function updateScannerConfig(instanceId: string, patch: ScannerConfigPatc
   }
 }
 
-// Read the scanner's anointed user and the per-scope write requirements
-// from currently-enabled features. `ephemeral_token_mode` lets
-// /auth/callback suppress auto-elevate, since ephemeral scanning uses a
+// The per-scope write requirements of currently-enabled features (admin:write
+// for the bot scanner, write:statuses for onboarding). `ephemeral_token_mode`
+// lets /auth/callback suppress auto-elevate, since ephemeral scanning uses a
 // BYO token, not the stored session.
 export function getScannerUserIntent(instanceId: string): {
-  scanner_user_handle: string | null
   scanner_needs_admin_write: boolean
   scanner_needs_write_statuses: boolean
   ephemeral_token_mode: boolean
 } {
   const row = db
-    .prepare('SELECT scanner_user_handle, scanner_needs_admin_write, scanner_needs_write_statuses, ephemeral_token_mode FROM bot_scanner_config WHERE instance_id = ?')
+    .prepare('SELECT scanner_needs_admin_write, scanner_needs_write_statuses, ephemeral_token_mode FROM bot_scanner_config WHERE instance_id = ?')
     .get(instanceId) as {
-      scanner_user_handle: string | null
       scanner_needs_admin_write: number
       scanner_needs_write_statuses: number
       ephemeral_token_mode: number
     } | undefined
   return {
-    scanner_user_handle: row?.scanner_user_handle ?? null,
     scanner_needs_admin_write: Boolean(row?.scanner_needs_admin_write),
     scanner_needs_write_statuses: Boolean(row?.scanner_needs_write_statuses),
     ephemeral_token_mode: Boolean(row?.ephemeral_token_mode),

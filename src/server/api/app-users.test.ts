@@ -26,6 +26,26 @@ describe('POST /api/app/blocked — self-block prevention', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
+  it('signs the blocked user out and clears every tool choice of them', async () => {
+    const session = await seedAdminSession(env)
+    const mallory = await env.seedSession({ instanceUrl: 'https://mallory.social' })
+    env.rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('mallory', mallory.tokenId)
+    env.db.setScannerPreferredToken(mallory.instanceId, mallory.tokenId)
+    await env.db.setOnboardingPreferredToken(mallory.instanceId, mallory.tokenId)
+
+    const res = await request(env.app)
+      .post('/api/app/blocked')
+      .set('Cookie', session.cookie)
+      .set('x-requested-with', 'test')
+      .send({ token_id: mallory.tokenId })
+
+    expect(res.status).toBe(200)
+    expect(env.rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(mallory.tokenId)).toBe(env.db.ERASED_CREDENTIAL)
+    expect(env.rawDb.prepare('SELECT 1 FROM sessions WHERE token_id = ?').get(mallory.tokenId)).toBeUndefined()
+    expect(env.db.getScannerPreferredTokenId(mallory.instanceId)).toBeNull()
+    expect((await env.db.getOnboardingConfig(mallory.instanceId)).preferred_token_id).toBeNull()
+  })
+
   it('returns 400 when an admin tries to block themselves', async () => {
     const session = await seedAdminSession(env)
     env.rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('alice', session.tokenId)

@@ -134,7 +134,27 @@ describe('getScannerToken', () => {
     // Neither has a session; only the one still holding a credential is an orphan.
     expect(db.countOrphanTokensForInstance(instanceId)).toBe(1)
     expect(db.clearOrphanTokensForInstance(instanceId)).toBe(1)
-    expect(raw.prepare('SELECT id FROM tokens WHERE instance_id = ?').all(instanceId)).toEqual([{ id: erased }])
+    // Clearing erases the credential and keeps the row, so it's no longer an orphan.
+    expect(db.countOrphanTokensForInstance(instanceId)).toBe(0)
+    expect(raw.prepare("SELECT id FROM tokens WHERE instance_id = ? AND access_token = '' ORDER BY created_at").pluck().all(instanceId)).toEqual([erased, leaked])
+  })
+
+  it('clearing an orphan signs it out as logout would, dropping its profile', () => {
+    const orphan = db.newId()
+    db.default.prepare(`INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, display_name, role, is_instance_admin)
+      VALUES (?, ?, 'tok', 'Bearer', 'read', 'bot', 'Bot', 'Admin', 1)`).run(orphan, instanceId)
+    expect(db.clearOrphanTokensForInstance(instanceId)).toBe(1)
+    expect(db.default.prepare('SELECT access_token, display_name, role, is_instance_admin FROM tokens WHERE id = ?').get(orphan))
+      .toEqual({ access_token: '', display_name: null, role: null, is_instance_admin: null })
+  })
+
+  it('a token a tool chose and keeps is not an orphan, so clearing never pauses that tool', async () => {
+    const chosen = db.newId()
+    db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok', 'Bearer', 'read', 'bot')").run(chosen, instanceId)
+    await db.setOnboardingPreferredToken(instanceId, chosen)
+    expect(db.countOrphanTokensForInstance(instanceId)).toBe(0)
+    expect(db.clearOrphanTokensForInstance(instanceId)).toBe(0)
+    expect(db.isUsableToken(instanceId, chosen)).toBe(true)
   })
 
   it('keeps only the chosen token at sign-out, and offers only usable ones', () => {
@@ -264,7 +284,7 @@ describe('getTokensForInstance', () => {
   })
 })
 
-describe('signOutToken / downgradeToken clear onboarding_config too', () => {
+describe('signOutToken / downgradeToken keep onboarding_config pins', () => {
   let db: Awaited<ReturnType<typeof getDb>>
   let instanceId: string
   let tokenId: string
@@ -283,15 +303,26 @@ describe('signOutToken / downgradeToken clear onboarding_config too', () => {
     await db.setOnboardingPreferredToken(instanceId, tokenId)
   })
 
-  it('signOutToken does not throw a FK violation when the token is pinned for onboarding, and clears the pin', async () => {
+  it('signOutToken keeps the onboarding pin, but onboarding has no token to send with until they sign in', async () => {
     expect(() => db.signOutToken(tokenId)).not.toThrow()
-    expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
+    expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBe(tokenId)
+    expect(await db.getOnboardingToken(instanceId)).toBeNull()
   })
 
-  it('downgradeToken clears the onboarding pin, so onboarding has no sending account', async () => {
+  it('downgradeToken clears the onboarding pin: they gave up the access it needs', async () => {
     db.downgradeToken(tokenId)
     expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
     expect(await db.getOnboardingToken(instanceId)).toBeNull()
+  })
+
+  it('signOutTokenIfUnneeded leaves an already signed-out token alone', () => {
+    db.signOutToken(tokenId)
+    expect(db.signOutTokenIfUnneeded(instanceId, tokenId)).toBe(false)
+  })
+
+  it('disconnectToken, which deletes the row, clears the pin', async () => {
+    db.disconnectToken(tokenId)
+    expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
   })
 
   it('neither offers nor resolves a downgraded (revoked) token', async () => {
@@ -376,8 +407,8 @@ describe('isTokenInUseByAnyFeature', () => {
   })
 })
 
-describe('signOutToken / downgradeToken clear all pinned-token tables at once', () => {
-  it('clears the scanner and onboarding pins together when the same token is pinned in both', async () => {
+describe('signOutToken keeps every tool pinned to the person', () => {
+  it('keeps the scanner and onboarding pins when the same token is pinned in both', async () => {
     const db = await getDb()
     const raw = db.default
     const instanceId = db.newId()
@@ -392,8 +423,8 @@ describe('signOutToken / downgradeToken clear all pinned-token tables at once', 
     await db.setOnboardingPreferredToken(instanceId, tokenId)
 
     expect(() => db.signOutToken(tokenId)).not.toThrow()
-    expect(db.getScannerPreferredTokenId(instanceId)).toBeNull()
-    expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
+    expect(db.getScannerPreferredTokenId(instanceId)).toBe(tokenId)
+    expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBe(tokenId)
   })
 })
 

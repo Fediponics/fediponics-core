@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
-import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, setScannerPreferredToken, getAllInstanceUrls, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken, isStoredToken, recordSignInStarted, recordSignInFailure, getSessionBrowserId, endBrowserSessions, endAllOwnedSessions, logSessionsEnded, listSignedInBrowsers, endOwnedBrowser, publicBrowserId, browserTokenIds, signOutTokenIfUnneeded } from './db/index.js'
+import db, { staffChecksFailingForLong, hasRecentStaffEvidence, isFirstAppUser, deleteSessionById, createSession, signOutToken, clearTokenProfile, downgradeToken, getSessionById, getOrCreateScannerConfig, anyUsersExist, getHomeSignupMode, createAppUser, upsertToken, getInstanceByUrl, insertInstance, updateInstanceCredentials, setInstanceActiveUsers, createPendingOauthState, consumePendingOauthState, sweepPendingOauth, setTokenColor, getScannerUserIntent, getScannerPreferredTokenId, getOnboardingConfig, clearPreferredTokenReferences, getAllInstanceUrls, isInstanceActivated, markInstanceActivated, listAbandonedInstances, readCredential, disconnectToken, isStoredToken, recordSignInStarted, recordSignInFailure, getSessionBrowserId, endBrowserSessions, endAllOwnedSessions, logSessionsEnded, listSignedInBrowsers, endOwnedBrowser, publicBrowserId, browserTokenIds, signOutTokenIfUnneeded } from './db/index.js'
 import { setSessionCookie, clearSessionCookie, getCookie, getSessionIdFromRequest, setOauthStateCookie, markOauthStateCookieUsed, OAUTH_STATE_USED, oauthStateCookieName } from './session-cookie.js'
 import { stopScanner, broadcastState, applyApprovalModeDefaults } from './scanner.js'
 import { isPrivateHost, assertPublicHostname, SsrfBlockedError, instanceFetch, ALLOW_TEST_INSTANCES } from './ssrf.js'
@@ -15,6 +15,8 @@ import { verifyCredentials } from './mastodon-verify-credentials.js'
 import { READ_SCOPES, FULL_SCOPES } from './oauth-scopes.js'
 import { createInstanceDeleter } from './instance-deletion.js'
 import { nowUnix } from './db/time.js'
+import { getTimelineScanChoice, timelineScanNeedsReports } from './db/timeline-scan.js'
+import { getScannerEntitlements } from './entitlements-hooks.js'
 import { detectInstanceSoftware, NON_MASTODON_SOFTWARE } from './instance-software.js'
 import { isSafeReturnTo } from './return-to.js'
 
@@ -618,7 +620,9 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // scope so auto-elevate below can restore write access the stored
     // token already had (downgradeToken clears scope specifically to
     // block this).
-    const existingTokenEarly = db.prepare('SELECT id, app_user_id, access_token, scope FROM tokens WHERE instance_id = ? AND username = ?').get(instance.id, username) as { id: string; app_user_id: string | null; access_token: string; scope: string | null } | undefined
+    // Any case: Mastodon usernames are unique regardless of case (as upsertToken matches).
+    const existingTokenEarly = db.prepare('SELECT id, app_user_id, access_token, scope FROM tokens WHERE instance_id = ? AND lower(username) = lower(?) ORDER BY created_at LIMIT 1')
+      .get(instance.id, username) as { id: string; app_user_id: string | null; access_token: string; scope: string | null } | undefined
 
     // Link only on an explicit POST /auth/link, and only while the app user
     // that asked for it still holds this browser's session. Any other flow
@@ -686,22 +690,13 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       account.display_name ?? null, account.role?.name ?? null, appUserId, isInstanceAdmin
     )
 
-    // Self-heal scanner state for the anointed user: (1) re-pin if the
-    // pin was cleared (logout/downgrade clear preferred_token_id),
-    // (2) auto-elevate through /auth/elevate if the
-    // scanner needs admin:write/write:statuses and this token lacks it
-    // (skipped when the callback was itself an elevation, to avoid
-    // looping). Both require a non-empty handle so an empty
-    // scanner_user_handle can't match an empty username.
-    const isAnointedUser = intent.scanner_user_handle != null
-      && intent.scanner_user_handle.length > 0
-      && username.length > 0
-      && intent.scanner_user_handle.toLowerCase() === username.toLowerCase()
-    if (isAnointedUser) {
-      const currentPin = getScannerPreferredTokenId(instance.id)
-      if (currentPin !== tokenId) setScannerPreferredToken(instance.id, tokenId)
-    }
-  
+    // Tools keep their chosen token through sign-out, and upsertToken refilled
+    // this person's row, so any tool that chose them resumes now. Auto-elevate
+    // (below) only for scopes the tools that chose them need.
+    const isScannerAccount = getScannerPreferredTokenId(instance.id) === tokenId
+    const isOnboardingAccount = (await getOnboardingConfig(instance.id)).preferred_token_id === tokenId
+    const isTimelineScanAccount = getTimelineScanChoice(instance.id) === tokenId
+
     const instStats = db.prepare('SELECT active_users FROM instances WHERE id = ?').get(instance.id) as { active_users: number | null } | undefined
     if (instStats?.active_users == null) {
       fetchAndCacheActiveUsers(instance.id, instance.instance_url)
@@ -750,17 +745,20 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // Auto-elevate is suppressed in ephemeral mode: the scanner holds no
     // long-lived credential by design, so widening the session's scope
     // would contradict why ephemeral mode is on.
-    if (pending.return_to == null && isAnointedUser && !intent.ephemeral_token_mode) {
-      const missingAdminWrite = intent.scanner_needs_admin_write && !tokenHasScope(grantedScope, 'admin:write')
-      const missingWriteStatuses = intent.scanner_needs_write_statuses && !tokenHasScope(grantedScope, 'write:statuses')
+    if (pending.return_to == null && (isScannerAccount || isOnboardingAccount || isTimelineScanAccount) && !intent.ephemeral_token_mode) {
+      const missingAdminWrite = isScannerAccount && intent.scanner_needs_admin_write && !tokenHasScope(grantedScope, 'admin:write')
+      const missingWriteStatuses = isOnboardingAccount && intent.scanner_needs_write_statuses && !tokenHasScope(grantedScope, 'write:statuses')
+      const missingWriteReports = isTimelineScanAccount && timelineScanNeedsReports(instance.id)
+        && getScannerEntitlements(instance.id).timelineScanEnabled && !tokenHasScope(grantedScope, 'write:reports')
       // Also restore write scopes the user previously held, covering a
       // normal logout where the feature requiring write is no longer
-      // flagged but intent was still to hold it. Doesn't apply after
-      // /auth/downgrade, which deletes the token.
+      // flagged but intent was still to hold it. Not after /auth/downgrade:
+      // it clears the row's scope (so prevScope is null) and every tool's
+      // choice of them, so they reach here only if chosen again since.
       const prevScope = existingTokenEarly?.scope ?? null
       const prevHadAdminWrite = prevScope != null && tokenHasScope(prevScope, 'admin:write') && !tokenHasScope(grantedScope, 'admin:write')
       const prevHadWriteStatuses = prevScope != null && tokenHasScope(prevScope, 'write:statuses') && !tokenHasScope(grantedScope, 'write:statuses')
-      if (missingAdminWrite || missingWriteStatuses || prevHadAdminWrite || prevHadWriteStatuses) {
+      if (missingAdminWrite || missingWriteStatuses || missingWriteReports || prevHadAdminWrite || prevHadWriteStatuses) {
         // Not via /auth/elevate: this navigation is cross-site, which it refuses.
         res.redirect(startElevation(req, res, instance, dest))
         return
@@ -834,6 +832,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     if (!session) return
     const { id: token_id, app_user_id } = session.token
     const ended = db.transaction(() => {
+      // Their row goes, so no tool can stay bound to them.
+      clearPreferredTokenReferences(token_id)
       const { changes } = db.prepare('DELETE FROM sessions WHERE token_id = ?').run(token_id)
       db.prepare('DELETE FROM tokens WHERE id = ?').run(token_id)
       // Clean up the role only if this was the last token for this app user (signed-out rows count)

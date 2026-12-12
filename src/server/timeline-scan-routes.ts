@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node'
 import { mastodonFetch, RateLimitError } from './scanner-mastodon.js'
 import { broadcastState } from './scanner.js'
 import {
-  signOutTokenIfUnneeded, getOrCreateScannerConfig, getTokensForInstance, tokenKeepersForInstance, isUsableToken,
+  signOutTokenIfUnneeded, getOrCreateScannerConfig, getTokensForInstance, tokenKeepersForInstance, isUsableToken, chosenAccountProblem,
 } from './db/index.js'
 import type { ActiveSession } from './db/sessions.js'
 import { tokenHasScope } from '../shared/scope.js'
@@ -13,7 +13,8 @@ import {
   type RuleCondition, type RuleMode, type ScanScope,
 } from '../shared/timeline-scan-rules.js'
 import {
-  getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope, setTimelineScanEphemeral, setTimelineScanAccount,
+  getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope, setTimelineScanEphemeral,
+  setTimelineScanAccount, getTimelineScanChoice,
   getTimelineScanAccount, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
   listPosts, countPosts, atMatchLimit, getPost, setPostState, statusReported, accountReportedRecently, clearPosts, upsertPost, TEXT_SNAPSHOT_MAX,
   type RuleInput, type PostEntry, type PostFilter,
@@ -102,7 +103,7 @@ const settings = (s: ActiveSession, extra: { removed_token?: string | null } = {
 // Why getConnection found nothing to run as.
 function noConnectionMessage(instanceId: string): string {
   const account = getTimelineScanAccount(instanceId)
-  if (!account.token_id) return NO_ACCOUNT
+  if (!account.token_id) return chosenAccountProblem('Timeline scan', account.chosen_state, account.username) ?? NO_ACCOUNT
   return `@${account.username ?? 'the account'} isn't signed in, and timeline scan's token storage is Ephemeral, so it can't run until they sign in.`
 }
 
@@ -131,10 +132,17 @@ timelineScanRouter.put('/timeline-scan/enabled', (req: Request, res: Response) =
   const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled
   if (typeof enabled !== 'boolean') { res.status(400).json({ error: 'enabled must be a boolean' }); return }
   // With no account chosen yet, it runs as whoever switches it on.
-  if (enabled && getTimelineScanConfig(s.instance.id).account_username === null && isUsableToken(s.instance.id, s.token.id)) {
+  if (enabled && getTimelineScanChoice(s.instance.id) === null && isUsableToken(s.instance.id, s.token.id)) {
     setTimelineScanAccount(s.instance.id, s.token.id)
   }
-  if (enabled && !getTimelineScanAccount(s.instance.id).token_id) { res.status(409).json({ error: NO_ACCOUNT }); return }
+  // A chosen account that's signed out is fine: it starts when they sign in.
+  // One with no account, or a token that can't be used, would never start.
+  if (enabled) {
+    const account = getTimelineScanAccount(s.instance.id)
+    if (account.chosen_state === 'none' || account.chosen_state === 'unusable') {
+      res.status(409).json({ error: chosenAccountProblem('Timeline scan', account.chosen_state, account.username) ?? NO_ACCOUNT }); return
+    }
+  }
   setTimelineScanEnabled(s.instance.id, enabled, s.token.app_user_id)
   broadcastState(s.instance.id)
   res.json(settings(s))

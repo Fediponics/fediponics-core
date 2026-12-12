@@ -4,7 +4,7 @@
 // actions only.
 import { Router, Request, Response } from 'express'
 import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, getInstanceSetting, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getScannerToken, getScannerPreferredTokenId, setScannerPreferredToken, isUsableToken, clearOrphanTokensForInstance } from './db/index.js'
-import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState } from './scanner.js'
+import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState, noScannerAccountMessage } from './scanner.js'
 import { registerSseClient, startSseHeartbeat } from './scanner-sse.js'
 import { getSessionIdFromRequest } from './auth.js'
 import { ACTION_MESSAGE_MAX_LENGTH } from '../shared/scanner-defaults.js'
@@ -241,7 +241,12 @@ router.post('/config', (req: Request, res: Response) => {
   if (enablingAutoAction && !willBeEphemeral && willBeEnabled) {
     const scannerToken = adoptsCaller ? req.session!.token : getScannerToken(instanceId)
     if (!scannerToken) {
-      res.status(409).json({ error: 'The bot scanner has no account it can run as. Choose one before turning on auto-actions.' })
+      // A chosen account that's signed out, or unusable, says so rather than "choose one".
+      res.status(409).json({
+        error: getScannerPreferredTokenId(instanceId) !== null
+          ? noScannerAccountMessage(instanceId)
+          : 'The bot scanner has no account it can run as. Choose one before turning on auto-actions.',
+      })
       return
     }
     if (!tokenHasScope(scannerToken.scope, 'admin:write')) {

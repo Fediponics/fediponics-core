@@ -8,7 +8,7 @@ import type { OnboardingTokenInfo } from './OnboardingKeySection.tsx'
 afterEach(() => vi.unstubAllGlobals())
 
 const baseConfig: OnboardingTokenInfo & { enabled: boolean } = {
-  enabled: true, current_token_id: '1', preferred_token_id: null, username: 'alice', available: [], releases_on_switch: false,
+  enabled: true, current_token_id: '1', preferred_token_id: null, chosen_username: null, chosen_state: 'ok', username: 'alice', available: [], releases_on_switch: false,
   last_send_warning: null, last_budget_warning: null,
   quiet_hours_start: null, quiet_hours_end: null, quiet_hours_tz: null, max_posts_per_hour: null,
 }

@@ -82,22 +82,20 @@ describe('GET /api/overview', () => {
       env.timeline.setTimelineScanEnabled(user.instanceId, true, null)
     }
 
-    it("says the account's sign-in is gone when its token was deleted", async () => {
+    it('says it is waiting for the chosen account to sign in once they sign out, in either storage mode', async () => {
       runAsUser()
-      setConfig("preferred_token_id = 'deleted-token'")
-      expect(await timelineItem()).toEqual({
-        id: 'timeline-token-gone', severity: 'error', tab: 'timeline_scan',
-        message: "Timeline scan stopped: @alice's sign-in is gone, so choose the account it runs as again",
-      })
-    })
-
-    it('says it is waiting for a sign-in when its token storage is ephemeral', async () => {
-      runAsUser()
+      const bob = globalThis.crypto.randomUUID()
+      env.core.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'x', 'Bearer', 'read write', 'bob')")
+        .run(bob, user.instanceId)
+      env.timeline.setTimelineScanAccount(user.instanceId, bob)
+      env.timeline.setTimelineScanEnabled(user.instanceId, true, null)
+      env.core.signOutToken(bob)
+      const waiting = {
+        id: 'timeline-not-signed-in', severity: 'warning', tab: 'timeline_scan', message: 'Timeline scan is waiting for @bob to sign in to Fediponics',
+      }
+      expect(await timelineItem()).toEqual(waiting)
       env.timeline.setTimelineScanEphemeral(user.instanceId, true)
-      setConfig("preferred_token_id = 'deleted-token', account_username = 'bob'")
-      expect(await timelineItem()).toMatchObject({
-        id: 'timeline-not-signed-in', severity: 'warning', message: 'Timeline scan is waiting for @bob to sign in to Fediponics',
-      })
+      expect(await timelineItem()).toEqual(waiting)
     })
 
     it("passes on the stream's error", async () => {
@@ -134,6 +132,24 @@ describe('GET /api/overview', () => {
       ['onboarding-no-account', 'error'], ['onboarding-budget-warning', 'warning'], ['onboarding-no-posts', 'warning'],
     ])
     expect(items[1].message).toBe('Welcome posts are being held back: only 20 API requests left this window')
+  })
+
+  it("says onboarding's chosen account is signed out, rather than that it has none", async () => {
+    const instanceId = globalThis.crypto.randomUUID()
+    env.core.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
+      .run(instanceId, 'https://signed-out.example', 'cid', 'csec')
+    const bot = globalThis.crypto.randomUUID()
+    env.core.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'x', 'Bearer', 'write:statuses', 'bot')")
+      .run(bot, instanceId)
+    await env.core.setOnboardingPreferredToken(instanceId, bot)
+    await env.core.setOnboardingEnabled(instanceId, true)
+    env.core.signOutToken(bot)
+    const { buildOverview } = await import('./overview-routes.js')
+    // A warning, as timeline scan's is: it recovers on its own.
+    expect((await buildOverview(instanceId)).attention.find((a) => a.tab === 'onboarding')).toEqual({
+      id: 'onboarding-not-signed-in', severity: 'warning', tab: 'onboarding',
+      message: "Onboarding's account @bot is signed out. It resumes when they sign in to Fediponics again, or you choose another account.",
+    })
   })
 
   it("adds up timeline scan's week", async () => {
