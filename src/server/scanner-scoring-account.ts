@@ -166,6 +166,18 @@ function addInviteRequest({ exact, skeleton }: InviteRequestBatch, a: AdminAccou
   if (keys.skeleton) skeleton.set(keys.skeleton, (skeleton.get(keys.skeleton) ?? 0) + 1)
 }
 
+// Case- and separator-insensitive, so "americo_koch" matches "Americo Koch".
+function appNameKey(name: string): string {
+  return name.normalize('NFKC').toLowerCase().replace(/[\s_.-]+/g, '')
+}
+
+// Real clients, so a user named after one (@web posting from Mastodon's "Web") isn't flagged.
+const KNOWN_CLIENT_APP_KEYS = new Set([
+  'web', 'mastodon', 'elk', 'tusky', 'phanpy', 'ivory', 'icecubes', 'mona', 'toot', 'megalodon', 'fedilab',
+  'moshidon', 'trunks', 'mammoth', 'pinafore', 'semaphore', 'tuba', 'tokodon', 'whalebird', 'feditext',
+  'subwaytooter', 'woolly', 'buffer', 'sengi', 'mastodeck', 'fedica', 'ifttt', 'zapier', 'openvibe', 'tootdeck',
+].map(appNameKey))
+
 const EMPTY_INVITE_BATCH: InviteRequestBatch = { registrationMode: 'unknown', exact: new Map(), skeleton: new Map() }
 
 export function scoreAccountSignals(params: {
@@ -894,6 +906,19 @@ export function scoreAccountSignals(params: {
             const pts = Math.round(s * 0.5); score += pts; sig('strangerReplies', pts, String(replyCount))
             reasons.push(`${replyCount}/${posts.length} sampled posts are replies to ${replyTargets.size} different accounts despite following zero accounts (+${pts})`)
           }
+        }
+      }
+
+      // Bot scripts register one app per account and name it after the username.
+      if (postSignalConfig.appNamedAfterUsername.enabled) {
+        const userKey = appNameKey(username)
+        const app = userKey && !KNOWN_CLIENT_APP_KEYS.has(userKey)
+          ? posts.find((p) => p.application?.name && appNameKey(p.application.name) === userKey)?.application
+          : undefined
+        if (app) {
+          const pts = postSignalConfig.appNamedAfterUsername.score; score += pts
+          sig('appNamedAfterUsername', pts, app.name)
+          reasons.push(`Posts from an app named after the username ("${app.name}") (+${pts})`)
         }
       }
     } catch {

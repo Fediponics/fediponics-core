@@ -128,6 +128,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       duplicatePosts: 'Duplicate posts', hashtagSpam: 'Hashtag spam', mentionSpam: 'Mention spam',
       paymentLink: 'Payment links in posts', urlOnly: 'URL-only posts', burstPosting: 'Burst posting',
       strangerReplies: 'Reply-only activity, zero follows',
+      appNamedAfterUsername: 'App named after username',
     },
   },
   {

@@ -427,14 +427,66 @@ export function isFormDirty(form: ScannerForm, config: ScannerConfig | null): bo
   return config !== null && !sameValue(payloadFromForm(form), payloadFromForm(formFromConfig(config)))
 }
 
+// Each custom-list toggle rebases with its text: the text only saves while the toggle is on.
+const LINKED_FIELDS: (keyof ScannerForm)[][] = [
+  ['useCustomTlds', 'tldListText'],
+  ['useCustomCommonProviders', 'commonProviderListText'],
+  ['useCustomVpsHostKeywords', 'vpsHostKeywordListText'],
+  ['useCustomPaymentDomains', 'paymentDomainListText'],
+  ['useCustomCommercialDomains', 'commercialDomainListText'],
+  ['useCustomCommonTlds', 'commonTldListText'],
+]
+const FIELD_GROUPS: (keyof ScannerForm)[][] = [
+  ...LINKED_FIELDS,
+  ...(Object.keys(defaultScannerForm()) as (keyof ScannerForm)[])
+    .filter((k) => !LINKED_FIELDS.some((g) => g.includes(k))).map((k) => [k]),
+]
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const entryId = (v: unknown): unknown => isPlainObject(v) ? v.id ?? v.code : undefined
+
+// One value rebased: objects per key, and id/code-keyed lists per entry while
+// the person hasn't added, removed or reordered entries. Anything else edited is kept whole.
+function rebaseValue(form: unknown, base: unknown, next: unknown): unknown {
+  if (sameValue(form, base)) return next
+  if (isPlainObject(form) && isPlainObject(base) && isPlainObject(next)) {
+    const out: Record<string, unknown> = {}
+    for (const k of new Set([...Object.keys(form), ...Object.keys(next)])) {
+      const v = rebaseValue(form[k], base[k], next[k])
+      if (v !== undefined) out[k] = v
+    }
+    return out
+  }
+  if (Array.isArray(form) && Array.isArray(base) && Array.isArray(next)) {
+    const ids = form.map(entryId)
+    if (ids.every((id) => id !== undefined) && sameValue(ids, base.map(entryId))) {
+      return next.map((n) => {
+        const id = entryId(n)
+        const i = ids.findIndex((x) => x === id)
+        return i === -1 ? n : rebaseValue(form[i], base[i], n)
+      })
+    }
+  }
+  return form
+}
+
 // The form after the saved config moves from `base` to `next`: fields the
 // person hasn't edited (still equal to base) take next's value, edited ones
-// keep theirs. Exact, not normalized: a trailing space or a half-filled row
-// is still an edit in progress. An untouched form becomes `next`.
+// keep theirs. Exact, not normalized, so a trailing space or a half-filled row
+// stays as an edit in progress, unless it would save nothing and next
+// changed that field. An untouched form becomes `next`.
 export function rebaseForm(form: ScannerForm, base: ScannerForm, next: ScannerForm): ScannerForm {
-  const out = { ...form }
-  for (const key of Object.keys(next) as (keyof ScannerForm)[]) {
-    if (sameValue(form[key], base[key])) (out as Record<keyof ScannerForm, unknown>)[key] = next[key]
+  const out = { ...form } as Record<keyof ScannerForm, unknown>
+  let formPayload: ScannerPayload | undefined
+  const take = (keys: (keyof ScannerForm)[]) => { for (const k of keys) out[k] = next[k] }
+  for (const keys of FIELD_GROUPS) {
+    if (keys.every((k) => sameValue(form[k], base[k]))) { take(keys); continue }
+    if (keys.some((k) => !sameValue(next[k], base[k]))) {
+      formPayload ??= payloadFromForm(form)
+      const unedited = { ...form, ...Object.fromEntries(keys.map((k) => [k, base[k]])) }
+      if (sameValue(formPayload, payloadFromForm(unedited))) { take(keys); continue }
+    }
+    if (keys.length === 1) out[keys[0]] = rebaseValue(form[keys[0]], base[keys[0]], next[keys[0]])
   }
-  return out
+  return out as unknown as ScannerForm
 }

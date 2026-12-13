@@ -245,6 +245,7 @@ export interface PostSignalsConfig {
   urlOnly: SignalCheck          // >70% of posts contain only a URL
   burstPosting: SignalCheck     // 5+ posts in <2 min (score), <10 min (×0.48)
   strangerReplies: SignalCheck  // follows nobody but replies into 3+ distinct accounts' threads cold
+  appNamedAfterUsername: SignalCheck // a sampled post's app name is the account's own username (per-account bot app)
 }
 
 export interface IpSignalsConfig {
@@ -392,6 +393,7 @@ export const DEFAULT_POST_SIGNALS: PostSignalsConfig = {
   urlOnly: { enabled: true, score: 20 },
   burstPosting: { enabled: true, score: 25 },
   strangerReplies: { enabled: true, score: 20 },
+  appNamedAfterUsername: { enabled: true, score: 35 },
 }
 
 export const DEFAULT_IP_SIGNALS: IpSignalsConfig = {

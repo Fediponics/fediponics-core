@@ -270,6 +270,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     setExtraSaveFailed(false)
     try {
       const sent = form.buildPayload()
+      const before = form.config
       // silent: this route renders its own inline scope-error banner with a
       // "Grant write access" link — suppress apiFetch's confirm dialog so the
       // user doesn't see both a modal AND the inline banner at once.
@@ -287,7 +288,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
       if (res?.ok) {
         form.setScopeError(null)
         const body = await res.json().catch(() => null) as { config?: Partial<ScannerConfig> } | null
-        form.saveSucceeded(sent, body?.config)
+        form.saveSucceeded(sent, body?.config, before)
       } else if (res && (res.status === 400 || res.status === 403)) {
         const body = await res.json().catch(() => ({}))
         if (body?.code === 'missing_admin_write_scope') {
@@ -375,8 +376,12 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
   const isDirty = form.isDirty || extraDirty
 
+  // A clean form has nothing left from a failed save to warn about.
   useEffect(() => {
-    if (!isDirty) setDryRunUseUnsaved(false)
+    if (!isDirty) {
+      setDryRunUseUnsaved(false)
+      setSaveUnreachable(false)
+    }
   }, [isDirty])
 
   if (loadingConfig) return <div className="text-center py-12 text-gray-400">Loading...</div>

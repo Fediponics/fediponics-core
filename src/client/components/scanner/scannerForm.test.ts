@@ -109,6 +109,17 @@ describe('scanner form', () => {
     expect(rebaseForm(form, base, next)).toEqual({ ...next, tldListText: 'xyz top ', mxCustomProviderEntries: halfRow, freezeThreshold: 66 })
   })
 
+  it('rebases keyword lists per entry, unless entries were added or removed', () => {
+    const base = formFromConfig(customConfig())
+    const lists = base.keywordLists
+    const edited = { ...base, keywordLists: lists.map((l, i) => i === 0 ? { ...l, score: 99 } : l) }
+    const next = { ...base, keywordLists: lists.map((l, i) => i === 1 ? { ...l, enabled: false } : l) }
+    expect(rebaseForm(edited, base, next).keywordLists).toEqual(lists.map((l, i) => i === 0 ? { ...l, score: 99 } : i === 1 ? { ...l, enabled: false } : l))
+
+    const removed = { ...base, keywordLists: lists.slice(1) }
+    expect(rebaseForm(removed, base, next).keywordLists).toEqual(lists.slice(1))
+  })
+
   it('compares values regardless of key order', () => {
     expect(sameValue({ a: 1, b: [1, { c: 2, d: 3 }] }, { b: [1, { d: 3, c: 2 }], a: 1 })).toBe(true)
     expect(sameValue({ a: 1, b: undefined }, { a: 1 })).toBe(true)

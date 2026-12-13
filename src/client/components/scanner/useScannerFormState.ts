@@ -1,6 +1,6 @@
 import { useMemo, useReducer, useState, type Dispatch, type SetStateAction } from 'react'
 import type { ScannerConfig, IpqsEmailState, IpqsIpState } from './types.ts'
-import { defaultScannerForm, formFromConfig, isFormDirty, payloadFromForm, rebaseForm, type ScannerForm, type ScannerPayload } from './scannerForm.ts'
+import { defaultScannerForm, formFromConfig, isFormDirty, payloadFromForm, rebaseForm, sameValue, type ScannerForm, type ScannerPayload } from './scannerForm.ts'
 
 export type { IpqsEmailState, IpqsIpState }
 
@@ -21,7 +21,8 @@ export interface ScannerSettingsState {
 export type ScannerSettingsAction =
   | { type: 'config'; data: Partial<ScannerConfig> }
   | { type: 'edit'; update: (form: ScannerForm) => ScannerForm }
-  | { type: 'saved'; sent: ScannerPayload; saved: Partial<ScannerConfig> | undefined }
+  // `before` is the saved config when the save was sent.
+  | { type: 'saved'; sent: ScannerPayload; saved: Partial<ScannerConfig> | undefined; before: ScannerConfig | null }
 
 export const initialScannerSettings = (): ScannerSettingsState => ({ config: null, form: defaultScannerForm() })
 
@@ -42,14 +43,20 @@ export function scannerSettingsReducer(state: ScannerSettingsState, action: Scan
     case 'edit': return { ...state, form: action.update(state.form) }
     // The save's own answer, so no other update can be mistaken for it. The
     // response omits a few saved fields (the IP vendor ones), which come from
-    // what was sent until the scanner's update brings them.
+    // what was sent. A field that changed since the save was sent already
+    // holds the scanner's update for it, maybe a newer save, so it stays.
     case 'saved': {
-      if (!state.config) return state
-      const confirmed = Object.fromEntries(SAVED_KEYS.filter((k) => action.saved?.[k] !== undefined).map((k) => [k, action.saved![k]]))
-      return {
-        config: { ...state.config, ...confirmed },
-        form: formFromConfig({ ...state.config, ...action.sent, ...confirmed } as ScannerConfig),
+      const prev = state.config
+      if (!prev) return state
+      const { sent, saved, before } = action
+      const config = { ...prev } as Record<string, unknown>
+      for (const k of SAVED_KEYS) {
+        if (before && !sameValue(prev[k], before[k])) continue
+        config[k] = saved?.[k] !== undefined ? saved[k] : sent[k]
       }
+      const next = config as unknown as ScannerConfig
+      // Edits made while the save was in flight survive.
+      return { config: next, form: rebaseForm(state.form, formFromConfig({ ...prev, ...sent } as ScannerConfig), formFromConfig(next)) }
     }
   }
 }
@@ -131,8 +138,10 @@ export function useScannerFormState() {
   const sync = useMemo(() => ({
     // A config update from the scanner (whole or partial).
     receiveConfig: (data: Partial<ScannerConfig>) => dispatch({ type: 'config', data }),
-    // A save succeeded: `sent` is what was posted, `saved` the config in its response.
-    saveSucceeded: (sent: ScannerPayload, saved: Partial<ScannerConfig> | undefined) => dispatch({ type: 'saved', sent, saved }),
+    // A save succeeded: `sent` is what was posted, `saved` the config in its
+    // response, `before` the saved config when it was posted.
+    saveSucceeded: (sent: ScannerPayload, saved: Partial<ScannerConfig> | undefined, before: ScannerConfig | null) =>
+      dispatch({ type: 'saved', sent, saved, before }),
   }), [])
 
   return {

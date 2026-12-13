@@ -275,20 +275,80 @@ describe('useScannerFormState — config updates', () => {
     act(() => result.current.setSilenceThreshold(60))
     act(() => result.current.setIpVendor('abuseipdb'))
     const sent = result.current.buildPayload()
+    const before = result.current.config
     // An unrelated update mid-save changes nothing for the edits.
     act(() => result.current.receiveConfig({ is_scanning: true }))
     expect(result.current.silenceThreshold).toBe(60)
     // The server normalized the threshold; the vendor isn't in its response.
-    act(() => result.current.saveSucceeded(sent, { ...sent, silence_threshold: 61, ip_reputation_vendor: undefined, last_run_at: '1' }))
+    act(() => result.current.saveSucceeded(sent, { ...sent, silence_threshold: 61, ip_reputation_vendor: undefined, last_run_at: '1' }, before))
     expect(result.current.silenceThreshold).toBe(61)
     expect(result.current.ipVendor).toBe('abuseipdb')
     // Only saved fields come from the response.
     expect(result.current.config?.last_run_at).toBeNull()
+    // The vendor is saved even before (or without) the scanner's broadcast.
+    expect(result.current.config?.ip_reputation_vendor).toBe('abuseipdb')
+    expect(result.current.isDirty).toBe(false)
 
-    // The scanner's broadcast then brings the vendor, and nothing is left unsaved.
     act(() => result.current.receiveConfig(defaultConfig({ silence_threshold: 61, ip_reputation_vendor: 'abuseipdb' })))
     expect(result.current.isDirty).toBe(false)
     expect(result.current.ipVendor).toBe('abuseipdb')
+  })
+
+  it('keeps edits made while a save was in flight', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setSilenceThreshold(60))
+    const sent = result.current.buildPayload()
+    const before = result.current.config
+    act(() => result.current.setFreezeThreshold(85))
+    act(() => result.current.saveSucceeded(sent, sent, before))
+    expect(result.current.silenceThreshold).toBe(60)
+    expect(result.current.freezeThreshold).toBe(85)
+    expect(result.current.isDirty).toBe(true)
+  })
+
+  it("doesn't roll back a newer save that arrived before this save's response", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setSilenceThreshold(60))
+    const sent = result.current.buildPayload()
+    const before = result.current.config
+    // This save's broadcast, then another admin's newer save.
+    act(() => result.current.receiveConfig({ silence_threshold: 60 }))
+    act(() => result.current.receiveConfig({ silence_threshold: 65 }))
+    act(() => result.current.saveSucceeded(sent, sent, before))
+    expect(result.current.config?.silence_threshold).toBe(65)
+    expect(result.current.silenceThreshold).toBe(65)
+    expect(result.current.isDirty).toBe(false)
+  })
+
+  it("follows another admin's change to a field this admin only reformatted", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig({ suspicious_tlds_custom: ['xyz'] })))
+    act(() => result.current.setTldListText('xyz '))
+    act(() => result.current.receiveConfig({ suspicious_tlds_custom: ['abc'] }))
+    expect(result.current.tldListText).toBe('abc')
+    expect(result.current.isDirty).toBe(false)
+  })
+
+  it("keeps another admin's change to a different check in the same signal group", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setPostSignals((s) => ({ ...s, urlOnly: { ...s.urlOnly, enabled: false } })))
+    act(() => result.current.receiveConfig({ post_signals: { ...DEFAULT_POST_SIGNALS, burstPosting: { enabled: true, score: 40 } } }))
+    expect(result.current.postSignals.urlOnly.enabled).toBe(false)
+    expect(result.current.postSignals.burstPosting.score).toBe(40)
+    expect(result.current.buildPayload().post_signals.burstPosting.score).toBe(40)
+  })
+
+  it("keeps a custom list's toggle and text together when someone else turns the list off", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig({ suspicious_tlds_custom: ['xyz'] })))
+    act(() => result.current.setTldListText('xyz top'))
+    act(() => result.current.receiveConfig({ suspicious_tlds_custom: null }))
+    expect(result.current.useCustomTlds).toBe(true)
+    expect(result.current.tldListText).toBe('xyz top')
+    expect(result.current.isDirty).toBe(true)
   })
 
   it('keeps edits when a save fails, whatever updates arrive meanwhile', () => {

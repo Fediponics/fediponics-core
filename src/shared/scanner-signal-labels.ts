@@ -100,6 +100,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   urlOnly: 'Posts contain only a URL',
   burstPosting: 'Burst posting',
   strangerReplies: 'Replies to strangers despite following nobody',
+  appNamedAfterUsername: 'Posts from an app named after the username',
   // ip
   torExit: 'Signup IP is a Tor exit node',
   ipqsBot: 'IP associated with bot activity',

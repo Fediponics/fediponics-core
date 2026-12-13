@@ -146,6 +146,7 @@ export const POST_SIGS: KeyedSigDef<keyof PostSignalsConfig>[] = [
   { key: 'urlOnly', label: 'URL-only posts', desc: '>70% of posts contain only a URL with no other text' },
   { key: 'burstPosting', label: 'Burst posting', desc: '5+ posts in <2 minutes (full score), <10 min (×0.48)' },
   { key: 'strangerReplies', label: 'Reply-only activity, zero follows', desc: "Follows nobody but replies into 3+ distinct accounts' threads: all sampled posts are replies (full score), majority replies (×0.5)" },
+  { key: 'appNamedAfterUsername', label: 'App named after username', desc: "A sampled post was sent from an app whose name is the account's own username (ignoring case and _ . - separators), a sign of a bot script that registers one app per account. Usernames matching a well-known client (Web, Tusky, Ivory, …) are skipped. Can't fire when the account hides its posting app." },
 ]
 
 export const IP_SIGS: KeyedSigDef<keyof IpSignalsConfig>[] = [
