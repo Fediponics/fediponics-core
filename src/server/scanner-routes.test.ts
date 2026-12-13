@@ -39,12 +39,9 @@ describe('POST /api/scanner/config — ephemeral mode invariant', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
-  it('forces interval_enabled=false when ephemeral_token_mode is enabled', async () => {
+  it('ignores ephemeral_token_mode: the mode is set instance-wide under Settings', async () => {
     const { cookie, instanceId } = await env.seedSession()
-
-    // Baseline: interval is on, ephemeral off
     env.db.updateScannerConfig(instanceId, { interval_enabled: true, ephemeral_token_mode: false })
-    expect(env.db.getOrCreateScannerConfig(instanceId).interval_enabled).toBe(true)
 
     const res = await request(env.app)
       .post('/api/scanner/config')
@@ -54,39 +51,22 @@ describe('POST /api/scanner/config — ephemeral mode invariant', () => {
 
     expect(res.status).toBe(200)
     const after = env.db.getOrCreateScannerConfig(instanceId)
-    expect(after.ephemeral_token_mode).toBe(true)
-    expect(after.interval_enabled).toBe(false)
+    expect(after.ephemeral_token_mode).toBe(false)
+    expect(after.interval_enabled).toBe(true)
   })
 
-  it('leaves interval_enabled alone when ephemeral_token_mode stays false', async () => {
+  it('keeps interval polling off while the instance is in Ephemeral mode', async () => {
     const { cookie, instanceId } = await env.seedSession()
-    env.db.updateScannerConfig(instanceId, { interval_enabled: true, ephemeral_token_mode: false })
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
 
     const res = await request(env.app)
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: false })
+      .send({ interval_enabled: true })
 
     expect(res.status).toBe(200)
-    expect(env.db.getOrCreateScannerConfig(instanceId).interval_enabled).toBe(true)
-  })
-
-  it('forces enabled=false when ephemeral_token_mode is enabled', async () => {
-    const { cookie, instanceId } = await env.seedSession()
-    env.db.updateScannerConfig(instanceId, { enabled: true, ephemeral_token_mode: false })
-    expect(env.db.getOrCreateScannerConfig(instanceId).enabled).toBe(true)
-
-    const res = await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: true })
-
-    expect(res.status).toBe(200)
-    const after = env.db.getOrCreateScannerConfig(instanceId)
-    expect(after.ephemeral_token_mode).toBe(true)
-    expect(after.enabled).toBe(false)
+    expect(env.db.getOrCreateScannerConfig(instanceId).interval_enabled).toBe(false)
   })
 
   it('refuses to flip enabled=true while ephemeral_token_mode is already on', async () => {
@@ -106,68 +86,8 @@ describe('POST /api/scanner/config — ephemeral mode invariant', () => {
     expect(env.db.getOrCreateScannerConfig(instanceId).enabled).toBe(false)
   })
 
-  it('saves ephemeral_token_mode=false without throwing (regression: NULL on NOT NULL column)', async () => {
-    const { cookie } = await env.seedSession()
-    const res = await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: false })
-    // Pre-fix this would crash with a SQLite NOT NULL constraint violation,
-    // surfaced as a 500. The fix routes the value around applyBool/stored().
-    expect(res.status).toBe(200)
-  })
 })
 
-describe('POST /api/scanner/config — auto-clear orphans on enable', () => {
-  let env: Awaited<ReturnType<typeof loadApp>>
-  beforeEach(async () => { env = await loadApp() })
-
-  it('clears existing orphan tokens when ephemeral mode flips false→true', async () => {
-    const { cookie, instanceId, tokenId } = await env.seedSession()
-    const rawDb = (await import('./db/index.js')).default
-    // Insert a sibling token with no session — that's an orphan.
-    const orphan = globalThis.crypto.randomUUID();
-    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(orphan, instanceId, 'orphan-token', 'Bearer', 'admin:read')
-    expect(env.db.countOrphanTokensForInstance(instanceId)).toBe(1)
-
-    const res = await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: true })
-
-    expect(res.status).toBe(200)
-    expect(env.db.countOrphanTokensForInstance(instanceId)).toBe(0)
-    // The caller's own token must survive
-    expect(env.db.isUsableToken(instanceId, tokenId)).toBe(true)
-    // The orphan's credential is erased; its row stays
-    expect(rawDb.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(orphan)).toBe('')
-  })
-
-  it('does NOT re-clear when ephemeral mode stays true across saves', async () => {
-    const { cookie, instanceId } = await env.seedSession()
-    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
-
-    const rawDb = (await import('./db/index.js')).default
-    // After the toggle, the user adds (somehow) a stale token. We should NOT
-    // wipe it on the next config save — only the false→true transition does that.
-    const stale = globalThis.crypto.randomUUID();
-    rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(stale, instanceId, 'stale-token', 'Bearer', 'admin:read')
-
-    const res = await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: true, max_account_age_days: 5 })
-
-    expect(res.status).toBe(200)
-    expect(rawDb.prepare('SELECT id FROM tokens WHERE id = ?').get(stale)).toBeDefined()
-    // The user would then see the orphan warning surface elsewhere (banner,
-    // /bot-scanner/run warnings) and clear it manually.
-    expect(env.db.countOrphanTokensForInstance(instanceId)).toBe(1)
-  })
-})
 
 describe('GET /api/scanner/config — orphan_token_count', () => {
   let env: Awaited<ReturnType<typeof loadApp>>

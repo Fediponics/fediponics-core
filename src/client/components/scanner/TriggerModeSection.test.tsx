@@ -14,8 +14,6 @@ function renderSection(overrides: Partial<{
   webhookActive: boolean
   webhookScanningLocked: boolean
   ephemeralTokenMode: boolean
-  setEphemeralTokenMode: (v: boolean) => void
-  automaticScanningEnabled: boolean
 }> = {}) {
   const props = {
     intervalEnabled: false,
@@ -26,11 +24,6 @@ function renderSection(overrides: Partial<{
     setMaxAccountAgeDays: vi.fn(),
     webhookActive: false,
     ephemeralTokenMode: false,
-    setEphemeralTokenMode: vi.fn(),
-    // Scanner "on" by default in these fixtures, so the storage panel
-    // stays closed unless a test is specifically exercising the
-    // starts-open-on-load behavior below.
-    automaticScanningEnabled: true,
     ...overrides,
   }
   const utils = render(
@@ -135,53 +128,22 @@ describe('TriggerModeSection — webhook status', () => {
   })
 })
 
-describe('TriggerModeSection — ephemeral mode', () => {
-  it('shows the ephemeral storage label', () => {
-    renderSection({ ephemeralTokenMode: true })
-    expect(screen.getByText('· Storage: Ephemeral (API only)')).toBeInTheDocument()
-  })
-
-  it('shows the stored-token storage label', () => {
+describe('TriggerModeSection — token storage', () => {
+  it("shows the instance's token storage and what it means for the scanner, with a link to change it", () => {
     renderSection({ ephemeralTokenMode: false })
-    expect(screen.getByText('· Storage: Stored token')).toBeInTheDocument()
+    const note = screen.getByTestId('token-storage-note')
+    expect(note).toHaveTextContent('Stored token')
+    expect(note).toHaveTextContent('scheduled and webhook scans keep running')
+    expect(screen.getByRole('link', { name: 'Change in Settings' })).toHaveAttribute('href', '/settings')
+    expect(screen.getByRole('link', { name: 'API' })).toHaveAttribute('href', '/bot-scanner-api')
+    expect(screen.queryByRole('radio')).toBeNull()
   })
 
-  it('swaps the trigger toggles for the ephemeral info panel', () => {
+  it('in Ephemeral mode, says only manual and API scans run, and swaps the triggers for the API info', () => {
     renderSection({ ephemeralTokenMode: true })
+    expect(screen.getByTestId('token-storage-note')).toHaveTextContent('Ephemeral (API only)')
+    expect(screen.getByTestId('token-storage-note')).toHaveTextContent('Scheduled and webhook scans are off')
     expect(screen.queryByText('Interval polling')).not.toBeInTheDocument()
     expect(screen.getByText('Ephemeral mode is on')).toBeInTheDocument()
-  })
-})
-
-describe('TriggerModeSection — storage panel toggle', () => {
-  it('opens the token storage section when the gear icon is clicked', async () => {
-    renderSection()
-    expect(screen.queryByText('Store OAuth token')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByTitle('Edit token storage'))
-    expect(screen.getByText('Store OAuth token')).toBeInTheDocument()
-  })
-
-  it('closes the token storage section when clicked again', async () => {
-    renderSection()
-    await userEvent.click(screen.getByTitle('Edit token storage'))
-    await userEvent.click(screen.getByTitle('Close token storage'))
-    expect(screen.queryByText('Store OAuth token')).not.toBeInTheDocument()
-  })
-
-  it('starts open when the scanner is off and storage is still the default (Store OAuth token)', () => {
-    renderSection({ automaticScanningEnabled: false, ephemeralTokenMode: false })
-    expect(screen.getByText('Store OAuth token')).toBeInTheDocument()
-    expect(screen.getByTitle('Close token storage')).toBeInTheDocument()
-  })
-
-  it('stays closed when the scanner is off but ephemeral mode is already selected', () => {
-    renderSection({ automaticScanningEnabled: false, ephemeralTokenMode: true })
-    expect(screen.queryByText('Store OAuth token')).not.toBeInTheDocument()
-    expect(screen.getByTitle('Edit token storage')).toBeInTheDocument()
-  })
-
-  it('stays closed when the scanner is already on, regardless of storage mode', () => {
-    renderSection({ automaticScanningEnabled: true, ephemeralTokenMode: false })
-    expect(screen.queryByText('Store OAuth token')).not.toBeInTheDocument()
   })
 })

@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node'
 import { mastodonFetch, RateLimitError } from './scanner-mastodon.js'
 import { broadcastState } from './scanner.js'
 import {
-  signOutTokenIfUnneeded, getOrCreateScannerConfig, getTokensForInstance, tokenKeepersForInstance, isUsableToken, chosenAccountProblem,
+  signOutTokenIfUnneeded, isEphemeralInstance, getTokensForInstance, tokenKeepersForInstance, isUsableToken, chosenAccountProblem,
 } from './db/index.js'
 import type { ActiveSession } from './db/sessions.js'
 import { tokenHasScope } from '../shared/scope.js'
@@ -13,8 +13,8 @@ import {
   type RuleCondition, type RuleMode, type ScanScope,
 } from '../shared/timeline-scan-rules.js'
 import {
-  getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope, setTimelineScanEphemeral,
-  setTimelineScanAccount, getTimelineScanChoice,
+  getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope,
+  setTimelineScanAccount, getTimelineScanChoice, dismissTimelineScanStorageNotice,
   getTimelineScanAccount, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
   listPosts, countPosts, atMatchLimit, getPost, setPostState, statusReported, accountReportedRecently, clearPosts, upsertPost, TEXT_SNAPSHOT_MAX,
   type RuleInput, type PostEntry, type PostFilter,
@@ -85,8 +85,8 @@ function accountState(s: ActiveSession) {
   return {
     ...account,
     is_you: account.token_id !== null && account.token_id === s.token.id,
-    // Bot scanner's Ephemeral setting deletes every token at sign-out.
-    all_tokens_ephemeral: getOrCreateScannerConfig(instanceId).ephemeral_token_mode,
+    // The instance's Ephemeral mode deletes every token at sign-out.
+    all_tokens_ephemeral: isEphemeralInstance(instanceId),
     also_kept_by: keepers.filter((label) => label !== 'Timeline scan'),
     available: getTokensForInstance(instanceId).filter((t) => t.scope).map((t) => ({
       id: t.id, username: t.username, display_name: t.display_name, created_at: t.created_at,
@@ -104,7 +104,7 @@ const settings = (s: ActiveSession, extra: { removed_token?: string | null } = {
 function noConnectionMessage(instanceId: string): string {
   const account = getTimelineScanAccount(instanceId)
   if (!account.token_id) return chosenAccountProblem('Timeline scan', account.chosen_state, account.username) ?? NO_ACCOUNT
-  return `@${account.username ?? 'the account'} isn't signed in, and timeline scan's token storage is Ephemeral, so it can't run until they sign in.`
+  return `@${account.username ?? 'the account'} isn't signed in, and this instance's token storage is Ephemeral, so it can't run until they sign in.`
 }
 
 // Lets go of a token timeline scan used; returns its username if that deleted it.
@@ -148,6 +148,13 @@ timelineScanRouter.put('/timeline-scan/enabled', (req: Request, res: Response) =
   res.json(settings(s))
 })
 
+// Hides the notice that its own Ephemeral toggle was replaced by the instance setting.
+timelineScanRouter.delete('/timeline-scan/storage-notice', (req: Request, res: Response) => {
+  const s = req.session!
+  dismissTimelineScanStorageNotice(s.instance.id)
+  res.json(settings(s))
+})
+
 // Raises the hourly report limit for a while, or puts it back (limit null).
 // Instance administrators only: it lets more reports reach their moderators.
 timelineScanRouter.put('/timeline-scan/report-limit', (req: Request, res: Response) => {
@@ -183,19 +190,6 @@ timelineScanRouter.put('/timeline-scan/account', (req: Request, res: Response) =
   const previous = setTimelineScanAccount(s.instance.id, tokenId)
   const removed = release(s.instance.id, previous, before.username)
   // What counts as kept changed: update every open Sign out tooltip.
-  broadcastState(s.instance.id)
-  res.json(settings(s, { removed_token: removed }))
-})
-
-// Timeline scan's own ephemeral mode: sign-out deletes its token unless
-// another feature keeps it. Turning it on deletes the token now if nobody is signed in with it.
-timelineScanRouter.put('/timeline-scan/ephemeral', (req: Request, res: Response) => {
-  const s = req.session!
-  const on = (req.body as { on?: unknown } | undefined)?.on
-  if (typeof on !== 'boolean') { res.status(400).json({ error: 'on must be a boolean' }); return }
-  setTimelineScanEphemeral(s.instance.id, on)
-  const account = getTimelineScanAccount(s.instance.id)
-  const removed = on ? release(s.instance.id, account.token_id, account.username) : null
   broadcastState(s.instance.id)
   res.json(settings(s, { removed_token: removed }))
 })

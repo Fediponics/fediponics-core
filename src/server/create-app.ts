@@ -14,7 +14,9 @@ import notificationRouter from './notification-routes.js'
 import warningPresetRouter from './warning-preset-routes.js'
 import onboardingRouter from './onboarding-routes.js'
 import botScannerRouter from './bot-scanner-routes.js'
+import onboardingApiRouter from './onboarding-api-routes.js'
 import webhookConfigRouter from './webhook-routes.js'
+import tokenStorageRouter from './token-storage-routes.js'
 import { timelineScanRouter } from './timeline-scan-routes.js'
 import { overviewRouter } from './overview-routes.js'
 import { timelineScanInUse, timelineScanRunnable } from './timeline-scan/runnable.js'
@@ -381,6 +383,12 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
     standardHeaders: true,
     legacyHeaders: false,
   })
+  const onboardingApiIpLimiter = limiter({
+    windowMs: 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+  })
   app.use('/auth/login', authLimiter)
   app.use('/auth/callback', authLimiter)
   app.use('/auth/switch', authLimiter)
@@ -405,6 +413,9 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   // not a session cookie. Mounted before the CSRF middleware (callers won't
   // send x-requested-with) and before the /api session injection.
   app.use('/bot-scanner', botScannerIpLimiter, botScannerRouter)
+  // Ephemeral mode's welcome-post trigger: same auth and limits as /bot-scanner,
+  // with its own IP counter. Only this path, so the /onboarding page isn't limited.
+  app.use('/onboarding/send', onboardingApiIpLimiter, onboardingApiRouter)
 
   // CSRF protection: require a custom header on all state-changing requests.
   // Simple HTML forms cannot set this header cross-origin, stopping CSRF attacks.
@@ -492,6 +503,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use('/api/warning-presets', warningPresetRouter)
   app.use('/api/onboarding', onboardingRouter)
   app.use('/api/webhook', webhookConfigRouter)
+  app.use('/api/token-storage', tokenStorageRouter)
   app.use('/api', timelineScanRouter)
   app.use('/api', overviewRouter)
   app.use('/api', mastodonProxyRouter)
@@ -518,7 +530,7 @@ export function createCoreApp(hooks: CoreAppHooks = {}, options: CoreAppOptions 
   app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
     console.error(err)
     const sentryId = (res as Response & { sentry?: string }).sentry
-    const isApiPath = /^\/(api|webhooks|bot-scanner|signals|public|health|ready)/.test(req.path)
+    const isApiPath = /^\/(api|webhooks|bot-scanner|onboarding\/send|signals|public|health|ready)/.test(req.path)
     if (isApiPath) {
       res.status(500).json({ error: 'Internal server error', sentryId })
       return

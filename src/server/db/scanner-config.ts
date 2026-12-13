@@ -484,6 +484,13 @@ export function patchAffectsWriteIntent(patch: Record<string, unknown>): boolean
   return false
 }
 
+// The instance's Ephemeral mode: every sign-out deletes the token, nothing
+// runs unattended, and admins trigger tools through the API. Stored on the
+// scanner's row for history; it applies to every tool on the instance.
+export function isEphemeralInstance(instanceId: string): boolean {
+  return Boolean(db.prepare('SELECT ephemeral_token_mode FROM bot_scanner_config WHERE instance_id = ?').pluck().get(instanceId))
+}
+
 export function getScannerEnabled(instanceId: string): boolean {
   const row = db
     .prepare('SELECT enabled FROM bot_scanner_config WHERE instance_id = ?')

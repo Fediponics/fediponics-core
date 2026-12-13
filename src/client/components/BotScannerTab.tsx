@@ -618,7 +618,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           />
         )}
 
-        {/* Trigger mode — gear icon in header reveals token storage radios.
+        {/* Trigger mode, with the instance's token storage (set under Settings).
             When ephemeral is on, swaps interval/webhook toggles for API docs. */}
         <TriggerModeSection
           intervalEnabled={form.intervalEnabled} setIntervalEnabled={form.setIntervalEnabled}
@@ -628,12 +628,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           maxAccountAgeDays={form.maxAccountAgeDays} setMaxAccountAgeDays={form.setMaxAccountAgeDays}
           webhookActive={webhookInfo?.webhook_active ?? false}
           webhookScanningLocked={entitlements?.webhookScanning === false}
-          automaticScanningEnabled={config?.enabled ?? false}
           ephemeralTokenMode={form.ephemeralTokenMode}
-          setEphemeralTokenMode={(v: boolean) => {
-            form.setEphemeralTokenMode(v)
-            if (v) form.setIntervalEnabled(false)
-          }}
         />
 
         <div className="flex gap-4 pt-1 border-t border-gray-100" />

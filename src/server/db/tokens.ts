@@ -5,7 +5,7 @@ import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS, logSessionsEnded } from './sessions.js'
 import { clearInstanceCredentials } from './instances.js'
 import { nowUnix } from './time.js'
-import { ensureScannerConfigRow } from './scanner-config.js'
+import { ensureScannerConfigRow, isEphemeralInstance } from './scanner-config.js'
 
 export interface TokenSummary {
   id: string
@@ -191,6 +191,10 @@ export function tokenKeepersForInstance(instanceId: string): Map<string, string[
     if (!labels.includes(label)) labels.push(label)
     keepers.set(tokenId, labels)
   }
+  // In Ephemeral mode nothing runs unattended, so no tool keeps a token: a
+  // chosen one nobody is signed in with is a leak, and cleared as one. The
+  // choice itself stays, so the tool resumes at that person's next sign-in.
+  if (isEphemeralInstance(instanceId)) return keepers
   for (const feature of PINNABLE_FEATURES) {
     if (feature.keepsToken && !feature.keepsToken(instanceId)) continue
     const row = db.prepare(`SELECT preferred_token_id FROM ${feature.table} WHERE instance_id = ?`)

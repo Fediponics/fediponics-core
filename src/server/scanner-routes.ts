@@ -211,9 +211,9 @@ router.post('/config', (req: Request, res: Response) => {
 
   // Ephemeral mode's scans run via a caller-supplied BYO token (see
   // bot-scanner-routes.ts's tokenOverride), so the session's own token
-  // scope doesn't gate anything below. Read from the raw body since it's
-  // needed ahead of the ephemeral_token_mode patch assignment.
-  const willBeEphemeral = typeof body.ephemeral_token_mode === 'boolean' ? body.ephemeral_token_mode : prevConfig.ephemeral_token_mode
+  // scope doesn't gate anything below. The mode is set instance-wide
+  // (token-storage-routes.ts), never here.
+  const willBeEphemeral = prevConfig.ephemeral_token_mode
 
   // `enabled` gates both scheduled and webhook scans (create-app.ts's
   // account.created handler checks the same flag) — the two unattended
@@ -306,10 +306,6 @@ router.post('/config', (req: Request, res: Response) => {
     setInstanceSetting(instanceUrl, 'sfs_region', body.sfs_region)
   }
 
-  // INTEGER NOT NULL DEFAULT 0, so applyBool/stored() (which write NULL
-  // at the default) would violate the constraint.
-  if (typeof body.ephemeral_token_mode === 'boolean') patch.ephemeral_token_mode = body.ephemeral_token_mode
-
   // Ephemeral mode is incompatible with both scheduled interval polling
   // (no token survives logout) and the master enable (no real scans would
   // run). The BYO API is the supported trigger in ephemeral mode. UI
@@ -325,13 +321,6 @@ router.post('/config', (req: Request, res: Response) => {
   if (adoptsCaller) adoptScannerAccount(req)
   const config = getOrCreateScannerConfig(instanceId)
   reportSettingDiff(req.session!, prevThirdParty, thirdPartySettings(config, instanceUrl))
-
-  // Turning ephemeral mode on: clear prior-session tokens now, or the
-  // user would see the orphan-token warning instantly, which is
-  // misleading (they predate the mode change). Keep the caller's own token.
-  if (config.ephemeral_token_mode && !prevConfig.ephemeral_token_mode) {
-    clearOrphanTokensForInstance(instanceId, req.session!.token.id)
-  }
 
   const schedulerChanged =
     config.enabled !== prevConfig.enabled ||

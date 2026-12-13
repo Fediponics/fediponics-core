@@ -144,6 +144,18 @@ describe('OnboardingTab — account picker', () => {
     expect(await screen.findByText('@alice')).toBeInTheDocument()
   })
 
+  it("says what the instance's token storage means for welcome posts, pointing to the API in Ephemeral mode", async () => {
+    vi.stubGlobal('fetch', defaultFetch())
+    const { unmount } = render(<MemoryRouter><OnboardingTab /></MemoryRouter>)
+    expect(await screen.findByTestId('token-storage-note')).toHaveTextContent('sent automatically when due')
+    unmount()
+
+    vi.stubGlobal('fetch', defaultFetch({ 'GET /api/onboarding/config': () => jsonResponse(config({ instance_ephemeral: true })) }))
+    render(<MemoryRouter><OnboardingTab /></MemoryRouter>)
+    expect(await screen.findByText(/aren.t sent automatically/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'POST /onboarding/send' })).toHaveAttribute('href', '/bot-scanner-api#welcome-posts')
+  })
+
   it('reloads the sending account after a test send, which can choose it', async () => {
     let chosen = false
     vi.stubGlobal('fetch', defaultFetch({

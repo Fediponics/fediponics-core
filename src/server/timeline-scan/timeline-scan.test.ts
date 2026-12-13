@@ -34,7 +34,10 @@ async function load() {
     return id
   }
   const signOut = (tokenId: string) => db.prepare('DELETE FROM sessions WHERE token_id = ?').run(tokenId)
-  return { db, store, processor, supervisor, tokens, signIn, signOut }
+  // The instance's Ephemeral mode, which timeline scan follows.
+  const { updateScannerConfig } = await import('../db/scanner-config.js')
+  const setEphemeral = (on: boolean) => updateScannerConfig('inst1', { ephemeral_token_mode: on })
+  return { db, store, processor, supervisor, tokens, signIn, signOut, setEphemeral }
 }
 
 const FULL = 'read:accounts read:statuses read:search write:reports admin:read admin:write'
@@ -89,16 +92,30 @@ describe('timeline scan store', () => {
     expect(m.store.getTimelineScanAccount('inst1')).toMatchObject({ username: 'mod', can_report: false, signed_in: true })
   })
 
-  it('keeps its token at sign-out unless its own ephemeral mode is on', () => {
+  it('keeps its chosen token at sign-out, having no storage setting of its own', () => {
     const tok = m.signIn('mod')
     m.store.setTimelineScanAccount('inst1', tok)
     expect(m.tokens.tokenKeepersForInstance('inst1').get(tok)).toEqual(['Timeline scan'])
-    m.store.setTimelineScanEphemeral('inst1', true)
-    expect(m.tokens.isTokenInUseByAnyFeature('inst1', tok)).toBe(false)
+    expect(m.store.getTimelineScanConfig('inst1').ephemeral_token_mode).toBe(false)
+  })
+
+  it("follows the instance's Ephemeral mode, even before it has a row of its own", () => {
+    m.setEphemeral(true)
+    expect(m.store.getTimelineScanConfig('inst1').ephemeral_token_mode).toBe(true)
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    expect(m.store.getTimelineScanConfig('inst1').ephemeral_token_mode).toBe(true)
+  })
+
+  it("asks for write:reports at sign-in for a reporting rule, but not in the instance's Ephemeral mode, which never widens a token's scope", () => {
+    m.store.setTimelineScanEnabled('inst1', true, 'u1')
+    m.store.createRule('inst1', { name: 'r', enabled: true, mode: 'report', groups: spamRule, report_comment: 'c', forward: false }, 'u1')
+    expect(m.store.timelineScanNeedsReports('inst1')).toBe(true)
+    m.setEphemeral(true)
+    expect(m.store.timelineScanNeedsReports('inst1')).toBe(false)
   })
 
   it('in ephemeral mode runs only while the account is signed in, and picks up its next sign-in', () => {
-    m.store.setTimelineScanEphemeral('inst1', true)
+    m.setEphemeral(true)
     m.store.setTimelineScanEnabled('inst1', true, 'u1')
     const first = m.signIn('mod')
     m.store.setTimelineScanAccount('inst1', first)
@@ -135,7 +152,7 @@ describe('timeline scan store', () => {
     m.signIn('mod', { token: 'again' })
     expect(agree()).toBe('ok')
 
-    m.store.setTimelineScanEphemeral('inst1', true)
+    m.setEphemeral(true)
     m.signOut(mod)
     expect(agree()).toBe('not_signed_in')
     m.tokens.signOutToken(mod)
@@ -472,7 +489,7 @@ describe('TimelineScanSupervisor', () => {
   })
 
   it('stops when the chosen token is deleted at sign-out', async () => {
-    m.store.setTimelineScanEphemeral('inst1', true)
+    m.setEphemeral(true)
     const tok = m.signIn('r')
     m.store.setTimelineScanAccount('inst1', tok)
     m.store.setTimelineScanEnabled('inst1', true, 'u1')
@@ -947,9 +964,9 @@ describe('timelineScanBlocker', () => {
     const token = m.signIn('r', { signedIn: false })
     m.store.setTimelineScanAccount('inst1', token)
     m.store.setTimelineScanEnabled('inst1', true, 'u1')
-    m.store.setTimelineScanEphemeral('inst1', true)
+    m.setEphemeral(true)
     expect(timelineScanBlocker('inst1')).toBe('not_signed_in')
-    m.store.setTimelineScanEphemeral('inst1', false)
+    m.setEphemeral(false)
     expect(timelineScanRunnable('inst1')).toBe(true)
     // One that won't decrypt passes the read-only check, but not the runnable one.
     const stored = m.db.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(token)

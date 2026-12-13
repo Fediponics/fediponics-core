@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express'
 import {
   getScannerStats, getAccountScanResults, countPendingReviewLogResults, getScannerActionLog,
   getOnboardingConfig, getOnboardingToken, getEnabledOnboardingPosts, getSignupQueueForInstancePaginated, countOnboardingSendsSince,
-  welcomeStatusForAccounts, chosenState, chosenAccountProblem, tokenUsername,
+  welcomeStatusForAccounts, chosenState, chosenAccountProblem, tokenUsername, isEphemeralInstance,
 } from './db/index.js'
 import { getTimelineScanConfig, getTimelineScanAccount, countPosts, sumDailyStats } from './db/timeline-scan.js'
 import { getOrCreateScannerConfig } from './db/scanner-config.js'
@@ -114,7 +114,8 @@ async function onboardingSummary(instanceId: string, attention: AttentionItem[])
     attention.push({ id, severity, message, tab: 'onboarding' })
 
   if (config.enabled) {
-    if (!token) {
+    // In Ephemeral mode the API caller sends, so the chosen account being signed out is normal.
+    if (!token && !isEphemeralInstance(instanceId)) {
       const chosen = config.preferred_token_id
       const state = chosenState(chosen, false)
       const problem = chosenAccountProblem('Onboarding', state, tokenUsername(instanceId, chosen))

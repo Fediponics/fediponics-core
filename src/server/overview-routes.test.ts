@@ -94,7 +94,7 @@ describe('GET /api/overview', () => {
         id: 'timeline-not-signed-in', severity: 'warning', tab: 'timeline_scan', message: 'Timeline scan is waiting for @bob to sign in to Fediponics',
       }
       expect(await timelineItem()).toEqual(waiting)
-      env.timeline.setTimelineScanEphemeral(user.instanceId, true)
+      env.core.updateScannerConfig(user.instanceId, { ephemeral_token_mode: true })
       expect(await timelineItem()).toEqual(waiting)
     })
 
@@ -150,6 +150,9 @@ describe('GET /api/overview', () => {
       id: 'onboarding-not-signed-in', severity: 'warning', tab: 'onboarding',
       message: "Onboarding's account @bot is signed out. It resumes when they sign in to Fediponics again, or you choose another account.",
     })
+    // In Ephemeral mode the API caller sends, so a signed-out chosen account is normal.
+    env.core.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
+    expect((await buildOverview(instanceId)).attention.find((a) => a.id === 'onboarding-not-signed-in' || a.id === 'onboarding-no-account')).toBeUndefined()
   })
 
   it("adds up timeline scan's week", async () => {

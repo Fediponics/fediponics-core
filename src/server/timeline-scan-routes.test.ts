@@ -89,7 +89,7 @@ describe('timeline scan routes', () => {
       env.db.prepare("INSERT INTO tokens (id, instance_id, access_token, scope, username) SELECT 'bob-token', instance_id, access_token, scope, 'bob' FROM tokens WHERE id = ?")
         .run(user.tokenId)
       env.store.setTimelineScanAccount(user.instanceId, 'bob-token')
-      env.store.setTimelineScanEphemeral(user.instanceId, true)
+      env.core.updateScannerConfig(user.instanceId, { ephemeral_token_mode: true })
       await send(user, 'post', '/api/timeline-scan/rules', rule)
       const signedOut = await send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' })
       expect(signedOut.status).toBe(409)
@@ -364,40 +364,38 @@ describe('timeline scan routes', () => {
       expect(tokenStored(carol)).toBe(true)
     })
 
-    it('in its own ephemeral mode, lets sign-out erase the token, and signs it out now if nobody is signed in', async () => {
-      await send(user, 'put', '/api/timeline-scan/account', { token_id: user.tokenId })
-      const on = await send(user, 'put', '/api/timeline-scan/ephemeral', { on: true })
-      expect(on.body).toMatchObject({ config: { ephemeral_token_mode: true }, removed_token: null })
-      expect(env.core.isTokenInUseByAnyFeature(user.instanceId, user.tokenId)).toBe(false)
+    it('has no storage setting of its own any more', async () => {
+      expect((await send(user, 'put', '/api/timeline-scan/ephemeral', { on: true })).status).toBe(404)
+    })
 
+    it('shows the notice that its own Ephemeral toggle was replaced, until dismissed', async () => {
+      env.store.setTimelineScanEnabled(user.instanceId, false, null)
+      env.db.prepare('UPDATE timeline_scan_config SET storage_notice = 1 WHERE instance_id = ?').run(user.instanceId)
+      expect((await send(user, 'get', '/api/timeline-scan')).body.config.storage_notice).toBe(true)
+      expect((await send(user, 'delete', '/api/timeline-scan/storage-notice')).body.config.storage_notice).toBe(false)
+    })
+
+    it('remembers a signed-out choice, and forgetting it says nothing was removed', async () => {
       const bob = await otherToken('bob')
-      await send(user, 'put', '/api/timeline-scan/ephemeral', { on: false })
       await send(user, 'put', '/api/timeline-scan/account', { token_id: bob })
-      expect((await send(user, 'put', '/api/timeline-scan/ephemeral', { on: true })).body.removed_token).toBe('bob')
-      expect(tokenStored(bob)).toBe(false)
-      // The account is remembered for its next sign-in.
+      env.core.signOutToken(bob)
       expect((await send(user, 'get', '/api/timeline-scan')).body).toMatchObject({ account: { token_id: null, username: 'bob' } })
-      // Forgetting it deletes nothing more, so it says nothing was removed.
       expect((await send(user, 'put', '/api/timeline-scan/account', { token_id: null })).body.removed_token).toBeNull()
     })
 
-    it('sign-out keeps the chosen token, unless timeline scan or the bot scanner is ephemeral', async () => {
+    it("sign-out keeps the chosen token, unless the instance's Ephemeral mode is on", async () => {
       const signOut = (s: { cookie: string }) => send(s, 'post', '/auth/logout')
       await send(user, 'put', '/api/timeline-scan/account', { token_id: user.tokenId })
       await signOut(user)
       expect(tokenStored(user.tokenId)).toBe(true)
 
-      const again = { cookie: `session=${await env.core.createSession(user.tokenId)}` }
-      await send(again, 'put', '/api/timeline-scan/ephemeral', { on: true })
-      await signOut(again)
-      expect(tokenStored(user.tokenId)).toBe(false)
-
       const bob = await otherToken('bob')
       const asBob = { cookie: `session=${await env.core.createSession(bob)}` }
-      await send(asBob, 'put', '/api/timeline-scan/ephemeral', { on: false })
       await send(asBob, 'put', '/api/timeline-scan/account', { token_id: bob })
       env.core.updateScannerConfig(user.instanceId, { ephemeral_token_mode: true })
-      expect((await send(asBob, 'get', '/api/timeline-scan')).body.account.all_tokens_ephemeral).toBe(true)
+      expect((await send(asBob, 'get', '/api/timeline-scan')).body).toMatchObject({
+        config: { ephemeral_token_mode: true }, account: { all_tokens_ephemeral: true },
+      })
       await signOut(asBob)
       expect(tokenStored(bob)).toBe(false)
     })

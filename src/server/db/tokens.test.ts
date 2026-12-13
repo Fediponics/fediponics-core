@@ -157,6 +157,18 @@ describe('getScannerToken', () => {
     expect(db.isUsableToken(instanceId, chosen)).toBe(true)
   })
 
+  it('in Ephemeral mode no tool keeps a token, so a chosen one nobody is signed in with is cleared, and the choice stays', async () => {
+    const chosen = db.newId()
+    db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok', 'Bearer', 'read', 'bot')").run(chosen, instanceId)
+    db.setScannerPreferredToken(instanceId, chosen)
+    db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
+    expect(db.tokenKeepersForInstance(instanceId).size).toBe(0)
+    expect(db.countOrphanTokensForInstance(instanceId)).toBe(1)
+    expect(db.clearOrphanTokensForInstance(instanceId)).toBe(1)
+    expect(db.isUsableToken(instanceId, chosen)).toBe(false)
+    expect(db.getScannerPreferredTokenId(instanceId)).toBe(chosen)
+  })
+
   it('keeps only the chosen token at sign-out, and offers only usable ones', () => {
     const raw = db.default
     const insert = raw.prepare(

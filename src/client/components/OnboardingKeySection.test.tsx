@@ -22,6 +22,7 @@ function tokenInfo(overrides: Partial<OnboardingTokenInfo> = {}): OnboardingToke
     quiet_hours_end: null,
     quiet_hours_tz: null,
     max_posts_per_hour: null,
+    instance_ephemeral: false,
     ...overrides,
   }
 }

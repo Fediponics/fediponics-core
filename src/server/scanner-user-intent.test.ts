@@ -319,10 +319,10 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     }, null)
     expectReconsentRedirect(await signIn())
 
-    // Not in timeline scan's own Ephemeral mode, nor on a plan without timeline scan.
-    timeline.setTimelineScanEphemeral(instanceId, true)
+    // Not in the instance's Ephemeral mode, nor on a plan without timeline scan.
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
     expect((await signIn()).headers.location).not.toMatch(/\/oauth\/authorize/)
-    timeline.setTimelineScanEphemeral(instanceId, false)
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: false })
     const { setEntitlementsHook, getScannerEntitlements } = await import('./entitlements-hooks.js')
     const defaults = getScannerEntitlements(instanceId)
     setEntitlementsHook(() => ({ ...defaults, timelineScanEnabled: false }))

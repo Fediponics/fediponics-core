@@ -389,7 +389,6 @@ export function useScannerFormState() {
     JSON.stringify(activitySignals) !== JSON.stringify(config.activity_signals) ||
     JSON.stringify(postSignals) !== JSON.stringify(config.post_signals) ||
     JSON.stringify(ipSignals) !== JSON.stringify(config.ip_signals) ||
-    ephemeralTokenMode !== config.ephemeral_token_mode ||
     ipVendor !== config.ip_reputation_vendor ||
     ipqsEnabled !== config.ipqs_enabled ||
     abuseipdbEnabled !== config.abuseipdb_enabled ||
@@ -478,7 +477,6 @@ export function useScannerFormState() {
     activity_signals: activitySignals,
     post_signals: postSignals,
     ip_signals: ipSignals,
-    ephemeral_token_mode: ephemeralTokenMode,
     ip_reputation_vendor: ipVendor,
     ipqs_enabled: ipqsEnabled,
     abuseipdb_enabled: abuseipdbEnabled,
@@ -572,8 +570,8 @@ export function useScannerFormState() {
     postSignals, setPostSignals,
     ipSignals, setIpSignals,
     scopeError, setScopeError,
-    // token storage
-    ephemeralTokenMode, setEphemeralTokenMode,
+    // The instance's token storage, set under Settings (read-only here).
+    ephemeralTokenMode,
     // ip reputation vendor + per-vendor enabled
     ipVendor, setIpVendor,
     ipqsEnabled, setIpqsEnabled,

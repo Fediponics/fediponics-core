@@ -17,7 +17,7 @@ import {
   getOnboardingConfig, setOnboardingLastReconciledAt, setOnboardingLastSendWarning, setOnboardingBudgetWarning,
   getSignupQueueForInstance, enqueueOnboardingSignup, getClaimedSendKeysForInstance, deleteOldSignupQueueEntries,
   deleteCompletedSignupQueueEntries, deleteSignupQueueEntry, setSignupConfirmedAt, setSignupConfirmedAtByAccount,
-  deleteStaleUnconfirmedSignups, setSignupSkipReason,
+  deleteStaleUnconfirmedSignups, setSignupSkipReason, isEphemeralInstance,
   type Instance, type Token, type SignupQueueEntry, type OnboardingPost,
 } from './db/index.js'
 import {
@@ -138,7 +138,7 @@ export async function enqueueOnboardingSignupFromWebhook(
 // sends directly — approval/confirmation/suspension filtering stays a
 // send-time check (see sendForInstance), so an account approved later
 // is still picked up automatically.
-async function reconcileSignups(instanceId: string, instance: Instance, token: Token, maxDelayMinutes: number): Promise<void> {
+async function reconcileSignups(instanceId: string, instance: Instance, token: Token, maxDelayMinutes: number, report: Report): Promise<void> {
   const cutoffMs = Date.now() - (maxDelayMinutes * 60 + LOOKBACK_BUFFER_SECONDS) * 1000
   let next: string | null = `${instance.instance_url}/api/v1/admin/accounts?local=true&order=new&limit=80`
   let pages = 0
@@ -194,9 +194,12 @@ async function reconcileSignups(instanceId: string, instance: Instance, token: T
   } catch (err) {
     if (err instanceof RateLimitError) {
       console.warn(`[onboarding:${instanceId}] Rate limited during reconciliation, will retry next tick`)
+      if (report.api) await report.send("New sign-ups weren't checked: the calling token hit its Mastodon API rate limit. Call again once it resets.")
       return
     }
     console.error(`[onboarding:${instanceId}] Reconciliation failed:`, err)
+    // An API caller's token is the only sender in Ephemeral mode, so say so rather than return nothing.
+    if (report.api) await report.send(`New sign-ups weren't checked: Mastodon refused or failed the request for new accounts (needs admin:read:accounts). Only accounts found earlier were considered.`)
   }
 }
 
@@ -251,7 +254,35 @@ interface DeliverResult {
   // A token-wide condition that should stop the whole tick, not just this
   // account: 'rate_limit' (429) or 'scope_error' (403, missing write:statuses).
   halt: 'rate_limit' | 'scope_error' | null
+  // The image upload was refused (403, missing write:media): hold back image posts from here on.
+  mediaBlocked?: boolean
 }
+
+// Where a send's warnings go: onto the onboarding page for the scheduled tick
+// and manual sends, or back to an API caller, whose token isn't the chosen
+// account's, so the page's warnings are left alone.
+// `apiMessage` is the caller's wording, where the page's advice (choose an
+// account, wait for it to resume) doesn't apply: they just call again.
+interface Report {
+  api: boolean
+  send(message: string | null): Promise<void>
+  budget(message: string | null, apiMessage?: string): Promise<void>
+}
+
+const savedReport = (instanceId: string): Report => ({
+  api: false,
+  send: (message) => setOnboardingLastSendWarning(instanceId, message),
+  budget: (message) => setOnboardingBudgetWarning(instanceId, message),
+})
+
+const callerReport = (warnings: string[]): Report => {
+  const add = async (message: string | null) => { if (message && !warnings.includes(message)) warnings.push(message) }
+  return { api: true, send: add, budget: (message, apiMessage) => add(message && (apiMessage ?? message)) }
+}
+
+const RATE_LIMITED_API = 'Stopped early: the calling token hit its Mastodon API rate limit. Call again once it resets.'
+
+const IMAGE_UPLOAD_REFUSED = 'Posts with an image were held back: the sending account lacks permission to upload images (write:media).'
 
 // Delivers every currently-eligible post to one already-fetched,
 // known-eligible account (approved, confirmed, local, not actioned).
@@ -262,15 +293,19 @@ async function deliverOnboardingPosts(
   instanceId: string, instance: Instance, token: Token, account: AdminAccount,
   posts: OnboardingPost[], quoteTargets: Map<number, string | null>,
   dueSince: number, nowSeconds: number,
-  opts: { ignoreDelay?: boolean; maxSends?: number } = {},
+  // mediaBlocked: an earlier account in this tick had its image upload refused.
+  opts: { ignoreDelay?: boolean; maxSends?: number; report?: Report; mediaBlocked?: boolean } = {},
 ): Promise<DeliverResult> {
   const maxSends = opts.maxSends ?? Infinity
+  const report = opts.report ?? savedReport(instanceId)
+  let mediaBlocked = opts.mediaBlocked ?? false
   let sent = 0
   let skipReason: string | null = null
   let stats: ConditionStats | undefined
   for (const post of posts) {
     if (sent >= maxSends) break
     if (!opts.ignoreDelay && nowSeconds - dueSince < post.delay_minutes * 60) continue
+    if (mediaBlocked && post.has_media) { skipReason = IMAGE_POSTS_HELD_BACK_SKIP; continue }
     if (post.post_type === 'quote' && quoteTargets.get(post.id) == null) {
       skipReason = 'Waiting: the quoted post could not be resolved right now.'
       continue
@@ -299,8 +334,18 @@ async function deliverOnboardingPosts(
       let mediaIds: string[] = []
       const media = getOnboardingPostMedia(post.id, instanceId)
       if (media) {
-        const uploaded = await uploadMedia(instance.instance_url, token.access_token, media.data, media.mime, post.media_alt_text)
-        mediaIds = [uploaded.id]
+        try {
+          const uploaded = await uploadMedia(instance.instance_url, token.access_token, media.data, media.mime, post.media_alt_text)
+          mediaIds = [uploaded.id]
+        } catch (err) {
+          // No write:media: hold back the image posts, and still send the rest.
+          if (!(err instanceof MastodonHttpError && err.status === 403)) throw err
+          deleteOnboardingSend(rowId)
+          mediaBlocked = true
+          skipReason = IMAGE_POSTS_HELD_BACK_SKIP
+          await report.send(IMAGE_UPLOAD_REFUSED)
+          continue
+        }
       }
       const text = post.template.replace(/\{\{username\}\}/g, account.username)
       const quotedStatusId = post.post_type === 'quote' ? quoteTargets.get(post.id)! : undefined
@@ -312,19 +357,21 @@ async function deliverOnboardingPosts(
         console.warn(`[onboarding:${instanceId}] Post ${post.id}: sent, but the quote didn't attach (server may not support quotes, or the target doesn't allow it)`)
       }
       setOnboardingSendStatusId(rowId, result.id, result.createdAt, result.url)
-      await setOnboardingLastSendWarning(instanceId, null)
+      if (!mediaBlocked) await report.send(null)
       sent++
     } catch (err) {
       if (err instanceof RateLimitError) {
         console.warn(`[onboarding:${instanceId}] Rate limited sending posts, will resume next tick`)
-        return { sent, skipReason, halt: 'rate_limit' }
+        return { sent, skipReason, halt: 'rate_limit', mediaBlocked }
       }
       console.error(`[onboarding:${instanceId}] Failed to send post ${post.id} to ${account.username}:`, err)
       const status = err instanceof MastodonHttpError ? err.status : null
       if (status === 403) {
         console.warn(`[onboarding:${instanceId}] Send skipped: token lacks write:statuses scope`)
-        await setOnboardingLastSendWarning(instanceId, 'Onboarding posts are not sending: the selected account lacks permission to post statuses. Grant write access from Settings → Mastodon permissions, or pick a different account below.')
-        return { sent, skipReason: 'Blocked: the sending account lacks permission to post statuses.', halt: 'scope_error' }
+        await report.send(report.api
+          ? "Welcome posts weren't sent: the calling token lacks permission to post statuses (write:statuses)."
+          : 'Onboarding posts are not sending: the selected account lacks permission to post statuses. Grant write access from Settings → Mastodon permissions, or pick a different account below.')
+        return { sent, skipReason: 'Blocked: the sending account lacks permission to post statuses.', halt: 'scope_error', mediaBlocked }
       }
       // A definite 4xx couldn't have created a status; retract the claim
       // so retry isn't blocked. Ambiguous failures (timeout/5xx) leave the
@@ -334,17 +381,28 @@ async function deliverOnboardingPosts(
       }
     }
   }
-  return { sent, skipReason, halt: null }
+  return { sent, skipReason, halt: null, mediaBlocked }
 }
 
-async function sendForInstance(instanceId: string, maxDelayMinutes: number): Promise<void> {
+// `token` is an API caller's (POST /onboarding/send), used instead of the
+// chosen account's and never stored; `stats` counts what was sent and
+// collects this call's warnings, which then aren't saved on the page.
+async function sendForInstance(
+  instanceId: string, maxDelayMinutes: number, opts: { token?: Token; stats?: { sent: number; warnings: string[] } } = {},
+): Promise<void> {
+  const report = opts.token ? callerReport(opts.stats?.warnings ?? []) : savedReport(instanceId)
   // App-wide operator kill switch: when set, no automated Mastodon activity
   // should happen at all, not even reconciliation bookkeeping.
-  if (isScannerGloballyDisabled()) return
+  if (isScannerGloballyDisabled()) {
+    if (report.api) await report.budget('Nothing was sent: automated posting is turned off for this app by its operator.')
+    return
+  }
   // A plan without onboarding (or a lapsed one) sends nothing, even with posts still enabled.
   if (!getScannerEntitlements(instanceId).onboardingEnabled) return
+  // Ephemeral mode keeps no token to send with unattended: only the API sends.
+  if (!opts.token && isEphemeralInstance(instanceId)) return
 
-  const token = await getOnboardingToken(instanceId)
+  const token = opts.token ?? await getOnboardingToken(instanceId)
   if (!token) return
   const instance = getInstanceById(instanceId)
   if (!instance) return
@@ -355,17 +413,20 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
     // interactive use keep their headroom. Surfaced so the admin sees
     // onboarding paused on budget, not silently stuck.
     console.warn(`[onboarding:${instanceId}] Deferring whole tick: only ${rl.remaining} of ${rl.limit} requests remain (reserving ${ONBOARDING_BUDGET_RESERVE})`)
-    await setOnboardingBudgetWarning(instanceId, `Onboarding is paused this cycle: the sending token had only ${rl.remaining} of ${rl.limit} API requests left, and onboarding holds ${ONBOARDING_BUDGET_RESERVE} back for the bot scanner and interactive use. It resumes automatically as the budget recovers. To avoid sharing, assign a dedicated onboarding account in Settings.`)
+    await report.budget(`Onboarding is paused this cycle: the sending token had only ${rl.remaining} of ${rl.limit} API requests left, and onboarding holds ${ONBOARDING_BUDGET_RESERVE} back for the bot scanner and interactive use. It resumes automatically as the budget recovers. To avoid sharing, assign a dedicated onboarding account in Settings.`,
+      `Nothing was sent: the calling token had only ${rl.remaining} of ${rl.limit} Mastodon API requests left. Call again once its rate limit resets.`)
     return
   }
   // Not budget-deferred, so clear any stale budget warning now, before
   // the early returns below — otherwise a healthy cycle could leave
   // "Onboarding is catching up…" showing indefinitely.
-  await setOnboardingBudgetWarning(instanceId, null)
+  await report.budget(null)
 
   const enabledPosts = getEnabledOnboardingPosts(instanceId)
   if (enabledPosts.length === 0) return
-  const posts = sendablePosts(token, enabledPosts)
+  // A caller's scopes aren't known, so image posts are tried and held back if refused.
+  const posts = report.api ? enabledPosts : sendablePosts(token, enabledPosts)
+  let mediaBlocked = false
 
   const nowSeconds = nowUnix()
   const config = await getOnboardingConfig(instanceId)
@@ -376,7 +437,7 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
   const hasWebhook = getInstanceSetting(instance.instance_url, 'webhook_secret') !== null
   const reconciliationStale = config.last_reconciled_at === null || (nowSeconds - config.last_reconciled_at) >= RECONCILE_INTERVAL_WITH_WEBHOOK_SECONDS
   if (!hasWebhook || reconciliationStale) {
-    await reconcileSignups(instanceId, instance, token, maxDelayMinutes)
+    await reconcileSignups(instanceId, instance, token, maxDelayMinutes, report)
   }
 
   // Cheap pre-filter, zero Mastodon calls: only accounts with a
@@ -403,6 +464,8 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
   // behavior — each due account gets the reason stamped for the queue UI.
   if (isWithinQuietHours(config.quiet_hours_start, config.quiet_hours_end, config.quiet_hours_tz)) {
     for (const entry of due) setSignupSkipReason(entry.id, instanceId, 'Waiting: paused during the configured quiet hours.')
+    // A caller should know why nothing went out; the page shows it per account.
+    if (report.api && due.length > 0) await report.budget(`Nothing was sent: it's within quiet hours, so ${due.length} due ${due.length === 1 ? 'account waits' : 'accounts wait'} until they end.`)
     return
   }
 
@@ -412,7 +475,7 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
   } catch (err) {
     if (!(err instanceof RateLimitError)) throw err
     console.warn(`[onboarding:${instanceId}] Rate limited resolving quote targets, will retry next tick`)
-    await setOnboardingBudgetWarning(instanceId, 'Onboarding hit the sending token\'s API rate limit and paused for this cycle. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.')
+    await report.budget('Onboarding hit the sending token\'s API rate limit and paused for this cycle. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.', RATE_LIMITED_API)
     return
   }
 
@@ -468,7 +531,7 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
     } catch (err) {
       if (err instanceof RateLimitError) {
         console.warn(`[onboarding:${instanceId}] Rate limited fetching account details, will resume next tick`)
-        await setOnboardingBudgetWarning(instanceId, 'Onboarding hit the sending token\'s API rate limit mid-cycle and paused. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.')
+        await report.budget('Onboarding hit the sending token\'s API rate limit mid-cycle and paused. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.', RATE_LIMITED_API)
         return
       }
       if (err instanceof MastodonHttpError && err.status === 404) {
@@ -512,12 +575,16 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
     const dueSince = Math.max(entry.discovered_at, confirmedAt)
     const result = await deliverOnboardingPosts(
       instanceId, instance, token, account, posts, quoteTargets, dueSince, nowSeconds,
-      { maxSends: hourlyRemaining },
+      { maxSends: hourlyRemaining, report, mediaBlocked },
     )
     hourlyRemaining -= result.sent
+    if (opts.stats) opts.stats.sent += result.sent
+    // Refused image uploads won't work for the next account either, and its
+    // text sends mustn't clear the warning saying so.
+    if (result.mediaBlocked) mediaBlocked = true
     setSignupSkipReason(entry.id, instanceId, result.skipReason)
     if (result.halt === 'rate_limit') {
-      await setOnboardingBudgetWarning(instanceId, 'Onboarding hit the sending token\'s API rate limit mid-send and paused for this cycle. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.')
+      await report.budget('Onboarding hit the sending token\'s API rate limit mid-send and paused for this cycle. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.', RATE_LIMITED_API)
       return
     }
     // scope_error: already surfaced its warning; every remaining account
@@ -534,10 +601,12 @@ async function sendForInstance(instanceId: string, maxDelayMinutes: number): Pro
       ? `the default limit of ${hourlyCap} posts per hour (no per-hour cap is configured)`
       : `the configured limit of ${hourlyCap} posts per hour`
     console.warn(`[onboarding:${instanceId}] Pacing: reached ${hourlyCap}/hour (${capIsDefault ? 'default' : 'configured'}) this cycle`)
-    await setOnboardingBudgetWarning(instanceId, `Onboarding is pacing itself: it reached ${limitPhrase} this cycle. The remaining accounts go out over the coming hour. Adjust the per-hour limit in Settings if you want them sooner.`)
+    await report.budget(`Onboarding is pacing itself: it reached ${limitPhrase} this cycle. The remaining accounts go out over the coming hour. Adjust the per-hour limit in Settings if you want them sooner.`,
+      `Stopped at ${limitPhrase}. The remaining accounts go out on later calls.`)
   } else if (budgetStopped) {
     console.warn(`[onboarding:${instanceId}] Throttling: processed ${processed} of ${due.length} due accounts to stay within the token's API budget`)
-    await setOnboardingBudgetWarning(instanceId, `Onboarding is catching up: ${processed} of ${due.length} due accounts were processed this cycle to stay within the sending token's API budget (shared with the bot scanner). The rest are handled over the next few cycles. To speed this up, assign a dedicated onboarding account in Settings.`)
+    await report.budget(`Onboarding is catching up: ${processed} of ${due.length} due accounts were processed this cycle to stay within the sending token's API budget (shared with the bot scanner). The rest are handled over the next few cycles. To speed this up, assign a dedicated onboarding account in Settings.`,
+      `Processed ${processed} of ${due.length} due accounts to stay within the calling token's Mastodon API budget. The rest go out on later calls.`)
   }
 }
 
@@ -601,6 +670,27 @@ export async function onboardAccountNow(
   if (result.halt === 'scope_error') return { ok: false, sent: result.sent, skipReason: result.skipReason, error: 'The sending account lacks permission to post statuses.' }
   if (result.halt === 'rate_limit') return { ok: false, sent: result.sent, skipReason: result.skipReason, error: 'Rate limited mid-send; some posts may not have gone out.' }
   return { ok: true, sent: result.sent, skipReason: result.skipReason ?? imageHeldBack }
+}
+
+export type ApiSendResult = { ok: true; sent: number; warnings: string[] } | { ok: false; status: number; error: string }
+
+// POST /onboarding/send: one tick for this instance as the API caller, for
+// Ephemeral mode, where nothing sends unattended. Finds new sign-ups and
+// sends what's due, from the caller's account.
+export async function sendOnboardingAsCaller(instanceId: string, token: Token): Promise<ApiSendResult> {
+  const maxDelayMinutes = onboardingMaxDelay(instanceId)
+  if (maxDelayMinutes === null) return { ok: false, status: 409, error: WELCOME_POSTS_OFF }
+  // Only what this call ran into, never warnings saved by earlier sends.
+  const stats = { sent: 0, warnings: [] as string[] }
+  await sendForInstance(instanceId, maxDelayMinutes, { token, stats })
+  return { ok: true, sent: stats.sent, warnings: stats.warnings }
+}
+
+export const WELCOME_POSTS_OFF = 'Welcome posts are off, or no welcome post is switched on.'
+
+// The longest delay among the instance's enabled welcome posts, or null when none would send.
+export function onboardingMaxDelay(instanceId: string): number | null {
+  return getInstancesWithEnabledOnboardingPosts().find((i) => i.instanceId === instanceId)?.maxDelayMinutes ?? null
 }
 
 export async function runOnboardingTick(): Promise<void> {

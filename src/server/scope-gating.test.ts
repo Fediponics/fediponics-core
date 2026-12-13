@@ -291,34 +291,19 @@ describe('POST /api/scanner/config — elevation_required gating', () => {
   // itself need admin:write — scans run via a caller-supplied BYO token,
   // not the session's stored one) was getting rejected because the
   // still-true defaults tripped the auto-action scope guard.
-  it('accepts enabling ephemeral_token_mode alongside default (true) auto-action toggles, without admin:write', async () => {
+  it('accepts auto-action toggles without admin:write while the instance is in Ephemeral mode', async () => {
     const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
-    // Simulate the scanner already being live — ephemeral mode should
-    // suppress the guard regardless, since it forces `enabled` off anyway.
-    env.db.updateScannerConfig(instanceId, { enabled: true })
+    // Ephemeral mode suppresses the guard: it forces `enabled` off anyway.
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
 
     const res = await request(env.app)
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: true, silence_enabled: true, freeze_enabled: true })
+      .send({ silence_enabled: true, freeze_enabled: true, enabled: true })
 
     expect(res.status).toBe(200)
-    expect(res.body.config.ephemeral_token_mode).toBe(true)
-  })
-
-  it('still rejects enabling an auto-action without admin:write when turning ephemeral off and enabling the scanner', async () => {
-    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
-    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true, silence_enabled: false })
-
-    const res = await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: false, silence_enabled: true, enabled: true })
-
-    expect(res.status).toBe(403)
-    expect(res.body.error).toBe('elevation_required')
+    expect(res.body.config.enabled).toBe(false)
   })
 
 })

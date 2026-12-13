@@ -12,7 +12,7 @@ import {
   setOnboardingPostMedia, updateOnboardingPostMediaAltText, clearOnboardingPostMedia, getOnboardingPostMedia,
   getOnboardingConfig, setOnboardingEnabled, setOnboardingPreferredToken, setOnboardingLastSendWarning, getOnboardingToken,
   setOnboardingSendControls,
-  getTokensForInstance, isUsableToken, releaseReplacedToken, releasedOnSwitch, tokenUsername, chosenState, recomputeScannerWriteIntent,
+  getTokensForInstance, isUsableToken, releaseReplacedToken, releasedOnSwitch, tokenUsername, chosenState, isEphemeralInstance, recomputeScannerWriteIntent,
   getOnboardingSendHistory, getSignupQueueForInstancePaginated,
   getEnabledOnboardingPosts, getConfirmedSendKeysForInstance, deleteSignupQueueEntry, getSignupQueueEntryById,
   type PostVisibility, type PostType,
@@ -391,6 +391,8 @@ async function buildConfigResponse(instanceId: string) {
     preferred_token_id: config.preferred_token_id,
     chosen_username: tokenUsername(instanceId, config.preferred_token_id),
     chosen_state: chosenState(config.preferred_token_id, current !== null),
+    // The instance's Ephemeral mode: nothing sends unattended, only POST /onboarding/send.
+    instance_ephemeral: isEphemeralInstance(instanceId),
     username: current?.username ?? null,
     available,
     releases_on_switch: releasedOnSwitch(instanceId, current?.id ?? null, 'onboarding_config'),

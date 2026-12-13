@@ -10,16 +10,16 @@ import {
   usableTokenSql, signOutTokenIfUnneeded, readCredential, registerPinnableFeature, tokenUsername, chosenState, type ChosenState,
 } from './tokens.js'
 import { tokenHasScope } from '../../shared/scope.js'
+import { isEphemeralInstance } from './scanner-config.js'
 import {
   TIMELINE_SCAN_MATCH_RETENTION_DAYS, TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE, TIMELINE_SCAN_REPORTED_MATCH_RETENTION_DAYS,
 } from '../../shared/timeline-scan-retention.js'
 
 // Timeline scan (src/server/timeline-scan/). Tables: migration 027.
-registerPinnableFeature({
-  table: 'timeline_scan_config',
-  label: 'Timeline scan',
-  keepsToken: (instanceId) => getRow(instanceId)?.ephemeral_token_mode !== 1,
-})
+registerPinnableFeature({ table: 'timeline_scan_config', label: 'Timeline scan' })
+
+// The instance's Ephemeral mode (isEphemeralInstance), for config row c.
+const INSTANCE_EPHEMERAL = 'COALESCE((SELECT b.ephemeral_token_mode FROM bot_scanner_config b WHERE b.instance_id = c.instance_id), 0)'
 
 // ── Config and account ──
 
@@ -28,7 +28,10 @@ export interface TimelineScanConfig {
   enabled: boolean
   enabled_by: string | null
   enabled_at: number | null
+  // The instance's Ephemeral mode: it runs only while its account is signed in.
   ephemeral_token_mode: boolean
+  // Its own Ephemeral toggle was on when it was removed (migration 045): the page explains until dismissed.
+  storage_notice: boolean
   stream_status: string | null
   stream_error: string | null
   stream_updated_at: number | null
@@ -45,9 +48,10 @@ export interface TimelineScanConfig {
   report_limit_by: string | null
 }
 
-type ConfigRow = Omit<TimelineScanConfig, 'enabled' | 'ephemeral_token_mode' | 'report_limit'> & {
+type ConfigRow = Omit<TimelineScanConfig, 'enabled' | 'ephemeral_token_mode' | 'storage_notice' | 'report_limit'> & {
   enabled: number
   ephemeral_token_mode: number
+  storage_notice: number
   preferred_token_id: string | null
   report_limit: number | null
 }
@@ -57,7 +61,8 @@ function ensureConfigRow(instanceId: string): void {
 }
 
 function getRow(instanceId: string): ConfigRow | undefined {
-  return db.prepare('SELECT * FROM timeline_scan_config WHERE instance_id = ?').get(instanceId) as ConfigRow | undefined
+  return db.prepare(`SELECT c.*, ${INSTANCE_EPHEMERAL} AS ephemeral_token_mode FROM timeline_scan_config c WHERE c.instance_id = ?`)
+    .get(instanceId) as ConfigRow | undefined
 }
 
 type LimitRow = Pick<ConfigRow, 'report_limit' | 'report_limit_until'>
@@ -76,9 +81,10 @@ export function getTimelineScanConfig(instanceId: string): TimelineScanConfig {
 
 // Every switched-on instance's config, or just those among `ids`, in one query. report_limit_by is left null.
 export function listSwitchedOnConfigs(ids?: string[]): TimelineScanConfig[] {
+  const select = `SELECT c.*, ${INSTANCE_EPHEMERAL} AS ephemeral_token_mode FROM timeline_scan_config c WHERE c.enabled = 1`
   const rows = (ids
-    ? db.prepare('SELECT * FROM timeline_scan_config WHERE enabled = 1 AND instance_id IN (SELECT value FROM json_each(?)) ORDER BY instance_id').all(JSON.stringify(ids))
-    : db.prepare('SELECT * FROM timeline_scan_config WHERE enabled = 1 ORDER BY instance_id').all()) as (ConfigRow & { instance_id: string })[]
+    ? db.prepare(`${select} AND c.instance_id IN (SELECT value FROM json_each(?)) ORDER BY c.instance_id`).all(JSON.stringify(ids))
+    : db.prepare(`${select} ORDER BY c.instance_id`).all()) as (ConfigRow & { instance_id: string })[]
   return rows.map((r) => toConfig(r.instance_id, r, false))
 }
 
@@ -93,7 +99,8 @@ function toConfig(instanceId: string, row: ConfigRow | undefined, labelRaisedBy 
     enabled: row?.enabled === 1,
     enabled_by: row?.enabled_by ?? null,
     enabled_at: row?.enabled_at ?? null,
-    ephemeral_token_mode: row?.ephemeral_token_mode === 1,
+    ephemeral_token_mode: row ? row.ephemeral_token_mode === 1 : isEphemeralInstance(instanceId),
+    storage_notice: row?.storage_notice === 1,
     stream_status: row?.stream_status ?? null,
     stream_error: row?.stream_error ?? null,
     stream_updated_at: row?.stream_updated_at ?? null,
@@ -134,15 +141,14 @@ export function setTimelineScanReportLimit(instanceId: string, limit: number | n
     .run(limit, limit === null ? null : nowUnix() + RAISED_REPORT_LIMIT_HOURS * 3600, limit === null ? null : by, instanceId)
 }
 
+export function dismissTimelineScanStorageNotice(instanceId: string): void {
+  db.prepare('UPDATE timeline_scan_config SET storage_notice = 0 WHERE instance_id = ?').run(instanceId)
+}
+
 export function setTimelineScanEnabled(instanceId: string, enabled: boolean, by: string | null): void {
   ensureConfigRow(instanceId)
   db.prepare('UPDATE timeline_scan_config SET enabled = ?, enabled_by = ?, enabled_at = ? WHERE instance_id = ?')
     .run(enabled ? 1 : 0, by, nowUnix(), instanceId)
-}
-
-export function setTimelineScanEphemeral(instanceId: string, on: boolean): void {
-  ensureConfigRow(instanceId)
-  db.prepare('UPDATE timeline_scan_config SET ephemeral_token_mode = ? WHERE instance_id = ?').run(on ? 1 : 0, instanceId)
 }
 
 interface TokenRow { id: string; access_token: string; scope: string | null; username: string | null }
@@ -177,7 +183,7 @@ export type AccountState = 'ok' | 'no_account' | 'not_signed_in'
 const ACCOUNT_STATE_SQL = `
   SELECT x.*, p.username, t.scope, ${signedInSinceSql('x.token_id')} AS signed_in_since
   FROM (
-    SELECT c.instance_id, c.ephemeral_token_mode AS ephemeral, c.preferred_token_id,
+    SELECT c.instance_id, ${INSTANCE_EPHEMERAL} AS ephemeral, c.preferred_token_id,
       (c.preferred_token_id IS NOT NULL) AS chosen,
       (SELECT t.id FROM tokens t WHERE ${CHOSEN_TOKEN_WHERE}) AS token_id
     FROM timeline_scan_config c WHERE c.instance_id IN (SELECT value FROM json_each(@ids))
@@ -226,7 +232,7 @@ export interface TimelineScanStatusRow {
 // view shows of it, in one query however many there are.
 export function listTimelineScanStatus(now = nowUnix()): TimelineScanStatusRow[] {
   const rows = db.prepare(
-    `SELECT c.*, i.instance_url,
+    `SELECT c.*, ${INSTANCE_EPHEMERAL} AS ephemeral_token_mode, i.instance_url,
        (SELECT COUNT(*) FROM timeline_scan_posts p WHERE p.instance_id = c.instance_id AND ${FILTER_SQL.review}) AS _review_count,
        (SELECT COUNT(*) FROM timeline_scan_posts p WHERE p.instance_id = c.instance_id AND p.state != 'reported') AS _unreported,
        ${DAILY_STAT_FIELDS.map((f) => `COALESCE(d.${f}, 0) AS _d_${f}`).join(', ')}
@@ -270,11 +276,11 @@ export function getTimelineScanAccount(instanceId: string): TimelineScanAccount 
 }
 
 // Switched on with a rule that files reports, so its account needs write:reports.
-// Not in its own Ephemeral mode, which must never widen a stored token's scope.
+// Not in Ephemeral mode, which must never widen a token's scope.
 export function timelineScanNeedsReports(instanceId: string): boolean {
   return db.prepare(
     `SELECT 1 FROM timeline_scan_config c JOIN timeline_scan_rules r ON r.instance_id = c.instance_id
-     WHERE c.instance_id = ? AND c.enabled = 1 AND c.ephemeral_token_mode = 0 AND r.enabled = 1 AND r.mode = 'report' LIMIT 1`
+     WHERE c.instance_id = ? AND c.enabled = 1 AND ${INSTANCE_EPHEMERAL} = 0 AND r.enabled = 1 AND r.mode = 'report' LIMIT 1`
   ).get(instanceId) !== undefined
 }
 

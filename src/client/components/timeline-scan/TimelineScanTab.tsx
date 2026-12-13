@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { apiFetch, apiSend, alertApiError, parseApiError } from '../../lib/api.ts'
 import { AUTH_REFRESH_EVENT } from '../../lib/useAuthState.ts'
 import { setTabBadgeCount } from '../../lib/useTabBadges.ts'
@@ -16,6 +17,8 @@ import AccountPanel, { type Account } from './AccountPanel.tsx'
 interface Config {
   enabled: boolean
   ephemeral_token_mode: boolean
+  // Its own Ephemeral toggle was on when it was replaced by the instance setting.
+  storage_notice: boolean
   stream_status: string | null
   stream_error: string | null
   stream_updated_at: number | null
@@ -239,14 +242,14 @@ export default function TimelineScanTab() {
     refreshSidebarDot()
   }
 
+  const dismissStorageNotice = () => run(async () => {
+    await applySettings(await apiSend('/api/timeline-scan/storage-notice', { method: 'DELETE' }))
+  }, 'Could not dismiss the notice')
+
   const choose = (tokenId: string | null) => run(async () => {
     if (tokenId === null && !window.confirm('Stop using this account? Timeline scan switches off until you choose one.')) return
     await applySettings(await apiSend('/api/timeline-scan/account', { method: 'PUT', json: { token_id: tokenId } }))
   }, 'Could not change the account')
-
-  const setEphemeral = (on: boolean) => run(async () => {
-    await applySettings(await apiSend('/api/timeline-scan/ephemeral', { method: 'PUT', json: { on } }))
-  }, 'Could not change the token storage')
 
   const setEnabled = (enabled: boolean) => run(async () => {
     await applySettings(await apiSend('/api/timeline-scan/enabled', { method: 'PUT', json: { enabled } }))
@@ -431,8 +434,18 @@ export default function TimelineScanTab() {
           {removedNotice && (
             <div role="status" className="bg-green-50 border border-green-200 rounded-lg px-3 py-2 text-xs text-green-700">{removedNotice}</div>
           )}
-          <AccountPanel account={account} ephemeral={config.ephemeral_token_mode} busy={busy}
-            onChoose={choose} onSetEphemeral={setEphemeral} />
+          {config.storage_notice && !config.ephemeral_token_mode && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-start gap-3" data-testid="storage-notice">
+              <p className="flex-1">
+                Timeline scan&apos;s own Ephemeral setting, which you had on, has been replaced by one token storage setting
+                for the whole instance. This instance stores tokens, so timeline scan now keeps its account&apos;s token
+                after they sign out. To have every sign-out delete tokens again, choose Ephemeral in{' '}
+                <Link to="/settings" className="underline">Settings</Link>.
+              </p>
+              <button type="button" onClick={dismissStorageNotice} disabled={busy} className="shrink-0 font-medium hover:underline">Dismiss</button>
+            </div>
+          )}
+          <AccountPanel account={account} busy={busy} onChoose={choose} />
         </div>
       </div>
 
