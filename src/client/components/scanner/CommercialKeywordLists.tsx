@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
+import { useWordListText } from './useWordListText.ts'
 import { DEFAULT_COMMERCIAL_KEYWORD_LISTS } from '../../../shared/scanner-defaults.ts'
 import type { CommercialKeywordListConfig } from '../../../shared/scanner-defaults.ts'
 import { Toggle, ScoreInput } from './ScoringPrimitives.tsx'
@@ -22,20 +23,10 @@ export function KeywordListRow({
   const customWordsLocked = !!locked && isBuiltIn
   const wholeRowLocked = !!locked && !isBuiltIn
 
-  const [rawText, setRawText] = useState(() => (list.custom ?? []).join('\n'))
-  const rawTextRef = useRef(rawText)
-  // eslint-disable-next-line react-hooks/refs
-  rawTextRef.current = rawText
-
-  useEffect(() => {
-    const external = (list.custom ?? []).join('\n')
-    const parsed = rawTextRef.current.split('\n').map((s) => s.trim()).filter(Boolean).join('\n')
-    if (external !== parsed) setRawText(external)
-  }, [list.custom])
+  const [rawText, setRawText, parseWords] = useWordListText(list.custom)
 
   const commitText = (text: string) => {
-    const words = text.split('\n').map((s) => s.trim()).filter(Boolean)
-    onChange({ ...list, custom: words })
+    onChange({ ...list, custom: parseWords(text) })
   }
 
   return (

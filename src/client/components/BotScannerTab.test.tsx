@@ -3,8 +3,10 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { useEffect } from 'react'
 import BotScannerTab from './BotScannerTab.tsx'
 import type { ScannerConfig, ScanRunResult } from './scanner/types.ts'
+import { getScannerExtraSections, type ScannerExtraSectionProps } from '../lib/scannerExtraSections.tsx'
 import {
   DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS,
   DEFAULT_IPQS_EMAIL_SIGNALS, DEFAULT_IPQS_IP_SIGNALS, DEFAULT_MISC_SIGNALS,
@@ -278,6 +280,160 @@ describe('BotScannerTab — save settings', () => {
       const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/scanner/config' && (init as RequestInit)?.method === 'POST')
       expect(call).toBeDefined()
     })
+  })
+
+  const freezeToggle = () => screen.getByText('Freeze', { selector: 'label' }).previousElementSibling as HTMLElement
+  const postedConfig = (fetchMock: ReturnType<typeof vi.fn>) => {
+    const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/scanner/config' && (init as RequestInit)?.method === 'POST')
+    return call && JSON.parse((call[1] as RequestInit).body as string)
+  }
+
+  it('shows what the server stored once the save answers, with nothing left to save', async () => {
+    // The server moves silence clear of the now-off freeze step, as normalization can.
+    const stored = defaultConfig({ freeze_enabled: false, silence_threshold: 72 })
+    const fetchMock = defaultFetch({ 'POST /api/scanner/config': () => jsonResponse({ ok: true, config: stored }) })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => { MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>) })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.click(freezeToggle())
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    expect(await screen.findByText('Nothing to save - no changes made')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+    expect(postedConfig(fetchMock)).toMatchObject({ freeze_enabled: false, silence_threshold: 70 })
+    expect(freezeToggle().className).toContain('bg-gray-200')
+  })
+
+  it('shows the missing-permission banner when the save is refused, and keeps the edit', async () => {
+    await renderTab(defaultConfig(), {
+      handlers: {
+        'POST /api/scanner/config': () => ({
+          ok: false, status: 403, headers: new Headers(),
+          json: async () => ({ code: 'missing_admin_write_scope', error: 'The scanner account needs admin write access.' }),
+        }),
+      },
+    })
+    await userEvent.click(freezeToggle())
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    expect(await screen.findByText('The scanner account needs admin write access.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Grant write access/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+    expect(freezeToggle().className).toContain('bg-gray-200')
+  })
+
+  it('dry runs the unsaved changes when asked, posting what Save would', async () => {
+    const fetchMock = defaultFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => { MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>) })
+    await screen.findByText('Bot Scanner')
+
+    await userEvent.click(freezeToggle())
+    await userEvent.click(screen.getByRole('radio', { name: 'Unsaved changes' }))
+    await userEvent.click(screen.getByRole('button', { name: '🧪 Dry run' }))
+
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/scanner/preview?'))).toBe(true))
+    const [, init] = fetchMock.mock.calls.find(([url]) => String(url).startsWith('/api/scanner/preview?'))!
+    expect(JSON.parse((init as RequestInit).body as string)).toMatchObject({ freeze_enabled: false, silence_enabled: true })
+  })
+
+  it('keeps the edit when a scan update arrives mid-save and the save then fails', async () => {
+    let fail!: (err: Error) => void
+    await renderTab(defaultConfig(), { handlers: { 'POST /api/scanner/config': () => new Promise((_, reject) => { fail = reject }) } })
+    const freeze = () => screen.getByText('Freeze', { selector: 'label' }).previousElementSibling as HTMLElement
+    await userEvent.click(freeze())
+    expect(freeze().className).toContain('bg-gray-200')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify({ is_scanning: true }) } as MessageEvent<string>)
+    })
+    await act(async () => { fail(new TypeError('Failed to fetch')) })
+
+    expect(await screen.findByText(/Couldn't reach the server/)).toBeInTheDocument()
+    expect(freeze().className).toContain('bg-gray-200')
+  })
+
+  it('finishes saving when an extra section save throws', async () => {
+    function Extra({ register }: ScannerExtraSectionProps) {
+      useEffect(() => {
+        register({ isDirty: true, save: () => Promise.reject(new TypeError('Failed to fetch')) })
+        return () => register(null)
+      }, [register])
+      return null
+    }
+    const sections = getScannerExtraSections()
+    sections.push(Extra)
+    try {
+      await renderTab(defaultConfig(), { handlers: { 'POST /api/scanner/config': () => jsonResponse({}) } })
+      await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+      expect(await screen.findByText(/Some settings failed to save/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+    } finally {
+      sections.splice(sections.indexOf(Extra), 1)
+    }
+  })
+
+  it('stays loading until a full config arrives', async () => {
+    vi.stubGlobal('fetch', defaultFetch())
+    render(<MemoryRouter><BotScannerTab instanceUrl="https://mastodon.example" appRole="owner" /></MemoryRouter>)
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify({ is_scanning: true }) } as MessageEvent<string>)
+    })
+    expect(screen.getByText('Loading...')).toBeInTheDocument()
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify(defaultConfig()) } as MessageEvent<string>)
+    })
+    expect(await screen.findByText('Bot Scanner')).toBeInTheDocument()
+  })
+
+  it('says so when the save cannot reach the server, and keeps the edit', async () => {
+    await renderTab(defaultConfig(), { handlers: { 'POST /api/scanner/config': () => Promise.reject(new TypeError('Failed to fetch')) } })
+    const label = screen.getByText('Freeze', { selector: 'label' })
+    await userEvent.click(label.previousElementSibling as HTMLElement)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+
+    expect(await screen.findByText(/Couldn't reach the server/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+    // A later scanner update doesn't take the unsaved edit away.
+    act(() => {
+      MockEventSource.instances[0].onmessage!({ data: JSON.stringify({ is_scanning: true }) } as MessageEvent<string>)
+    })
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled()
+  })
+})
+
+describe('BotScannerTab — extra sections', () => {
+  it("joins a section's unsaved edits to the shared Save button, and saves them with it", async () => {
+    const save = vi.fn(async () => true)
+    let registers = 0
+    function Extra({ register }: ScannerExtraSectionProps) {
+      useEffect(() => {
+        registers++
+        register({ isDirty: true, save })
+        return () => register(null)
+      }, [register])
+      return <p>Extra section</p>
+    }
+    const sections = getScannerExtraSections()
+    sections.push(Extra)
+    try {
+      await renderTab(defaultConfig(), { handlers: { 'POST /api/scanner/config': () => jsonResponse({}) } })
+      expect(await screen.findByText('Extra section')).toBeInTheDocument()
+      const button = screen.getByRole('button', { name: 'Save settings' })
+      expect(button).toBeEnabled()
+
+      await userEvent.click(button)
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+      // `register` keeps its identity across re-renders, so the section registers once.
+      expect(registers).toBe(1)
+    } finally {
+      sections.splice(sections.indexOf(Extra), 1)
+    }
   })
 })
 

@@ -24,7 +24,7 @@ import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
 import { RejectWarningModal, ApproveWarningModal, RejectUnavailableModal } from './scanner/RejectWarningModal.tsx'
 import { registrationModeOf, type RegistrationMode } from '../../shared/registration-mode.ts'
 import { PendingRejectSlider } from './scanner/PendingRejectSlider.tsx'
-import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
+import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle, type ScannerExtraSectionProps } from '../lib/scannerExtraSections.tsx'
 import SharedSignalsStatus from './scanner/SharedSignalsStatus.tsx'
 import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
 import { validateRegexGroup, MAX_REGEX_LINES } from '../../shared/scanner-regex.ts'
@@ -36,7 +36,11 @@ const DEFAULT_SCAN_INTERVAL_OPTIONS = [5, 10, 15, 20, 30, 60, 90, 120]
 export default function BotScannerTab({ instanceUrl, appRole, currentUsername = null, entitlements }: { instanceUrl: string; appRole: 'owner' | 'admin' | 'user'; currentUsername?: string | null; entitlements?: ClientEntitlements }) {
   const scanIntervalFloor = entitlements?.scanIntervalFloorMinutes ?? 1
   const customListsLocked = entitlements?.customLists === false
-  const [config, setConfig] = useState<ScannerConfig | null>(null)
+  // Form state, and the saved config it was loaded from.
+  const form = useScannerFormState()
+  const { config, receiveConfig } = form
+  // The instance's setting (under Settings), so read from the config: a form with edits isn't reloaded.
+  const ephemeralTokenMode = config?.ephemeral_token_mode ?? false
   // Full choice set, including below-floor ones (IntervalSelect renders those
   // locked, not hidden). Always includes the floor and current value too, in
   // case either isn't a fixed option.
@@ -45,7 +49,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     ...DEFAULT_SCAN_INTERVAL_OPTIONS,
     ...(config ? [config.interval_minutes] : []),
   ])).sort((a, b) => a - b)
-  const [loadingConfig, setLoadingConfig] = useState(true)
+  const loadingConfig = config === null
   const [saving, setSaving] = useState(false)
   const [running, setRunning] = useState(false)
   const [runNowError, setRunNowError] = useState<string | null>(null)
@@ -158,8 +162,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   const ipqs = useApiKeyState('/api/scanner/ipqs-key')
   const abuseipdb = useApiKeyState('/api/scanner/abuseipdb-key')
 
-  // Form state
-  const form = useScannerFormState()
   const ladderEnabled = form.silenceEnabled || form.freezeEnabled || form.suspendEnabled
   const { rejectEnabled, approveEnabled } = form
   const pendingRulesOn = rejectEnabled || approveEnabled
@@ -169,10 +171,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     { on: form.freezeEnabled, score: form.freezeThreshold, label: 'frozen' },
     { on: form.suspendEnabled, score: form.suspendThreshold, label: 'suspended' },
   ].find((step) => step.on && step.score <= form.approveThreshold)
-  const syncFormRef = useRef(true)
-  const configRef = useRef<ScannerConfig | null>(null)
-  const formRef = useRef(form)
-  useEffect(() => { formRef.current = form })
 
   // fetchState is a stable useCallback; alias to plain identifiers so the mount
   // effect can depend on them without listing the whole ipqs/abuseipdb objects,
@@ -187,34 +185,32 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     fetchWebhookInfo()
     fetchTokenInfo()
 
+    // This connection's view of the scanner's chosen account, merged like the config.
+    let seenConfig = false
+    let scannerTokenId: string | null | undefined
     const es = new EventSource('/api/scanner/stream')
     es.onmessage = (e: MessageEvent<string>) => {
-      let data: ScannerConfig
+      let data: Partial<ScannerConfig>
       try {
-        const parsed = JSON.parse(e.data) as { _type?: string } & ScannerConfig
+        const parsed = JSON.parse(e.data) as { _type?: string } & Partial<ScannerConfig>
         if (parsed._type && parsed._type !== 'scanner_state') return
         data = parsed
       } catch (err) {
         console.warn('BotScanner SSE: malformed event payload', err)
         return
       }
-      const prevConfig = configRef.current
+      // Before a full config, a partial update has nothing to apply to (the reducer drops it too).
+      if (!seenConfig && !data.misc_signals) return
       // Switching the scanner on or running a scan can choose its account.
-      if (prevConfig && data.scanner_token_id !== undefined && data.scanner_token_id !== prevConfig.scanner_token_id) {
+      if (seenConfig && data.scanner_token_id !== undefined && data.scanner_token_id !== scannerTokenId) {
         fetchTokenInfo()
       }
-      const next = prevConfig ? { ...prevConfig, ...data } : data
-      configRef.current = next
-      setConfig(next)
-      const formWasClean = !prevConfig || !formRef.current.computeIsDirty(prevConfig)
-      if (syncFormRef.current || formWasClean) {
-        syncFormRef.current = false
-        formRef.current.syncForm(next)
-      }
-      setLoadingConfig(false)
+      if (data.scanner_token_id !== undefined) scannerTokenId = data.scanner_token_id
+      seenConfig = true
+      receiveConfig(data)
     }
     return () => es.close()
-  }, [fetchIpqsState, fetchAbuseipdbState, fetchWebhookInfo, fetchTokenInfo])
+  }, [fetchIpqsState, fetchAbuseipdbState, fetchWebhookInfo, fetchTokenInfo, receiveConfig])
 
   const clearOrphanTokens = async () => {
     await apiFetch('/api/scanner/clear-orphan-tokens', { method: 'POST' })
@@ -272,37 +268,40 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     }
     setSaving(true)
     setExtraSaveFailed(false)
-    // Arm the form re-sync before issuing the request. The server broadcasts
-    // the new config over SSE before sending the JSON response, and the two
-    // can arrive in either order at the client — if the SSE event wins the
-    // race, the handler still needs to see syncFormRef === true.
-    syncFormRef.current = true
-    // silent: this route renders its own inline scope-error banner with a
-    // "Grant write access" link — suppress apiFetch's confirm dialog so the
-    // user doesn't see both a modal AND the inline banner at once.
-    const res = await apiFetch('/api/scanner/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(form.buildPayload()),
-      silent: true,
-    })
-    if (res.ok) {
-      form.setScopeError(null)
-    } else {
-      syncFormRef.current = false
-      if (res.status === 400 || res.status === 403) {
+    try {
+      const sent = form.buildPayload()
+      // silent: this route renders its own inline scope-error banner with a
+      // "Grant write access" link — suppress apiFetch's confirm dialog so the
+      // user doesn't see both a modal AND the inline banner at once.
+      const res = await apiFetch('/api/scanner/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sent),
+        silent: true,
+      }).catch((err: unknown) => {
+        // fetch rejects with a TypeError when the request can't be sent; anything else is a bug.
+        if (err instanceof TypeError) return null
+        throw err
+      })
+      setSaveUnreachable(!res)
+      if (res?.ok) {
+        form.setScopeError(null)
+        const body = await res.json().catch(() => null) as { config?: Partial<ScannerConfig> } | null
+        form.saveSucceeded(sent, body?.config)
+      } else if (res && (res.status === 400 || res.status === 403)) {
         const body = await res.json().catch(() => ({}))
         if (body?.code === 'missing_admin_write_scope') {
           form.setScopeError(body.detail ?? body.error)
         }
       }
+      // Persist any registered extra sections (e.g. SaaS cross-instance
+      // signals) too — independent endpoints, independent of /config above.
+      // Surface a failure so the shared button doesn't silently succeed.
+      const extraResults = await Promise.all([...extraHandlesRef.current.values()].map((h) => h.save().catch(() => false)))
+      setExtraSaveFailed(extraResults.some((ok) => !ok))
+    } finally {
+      setSaving(false)
     }
-    // Persist any registered extra sections (e.g. SaaS cross-instance
-    // signals) too — independent endpoints, independent of /config above.
-    // Surface a failure so the shared button doesn't silently succeed.
-    const extraResults = await Promise.all([...extraHandlesRef.current.values()].map((h) => h.save()))
-    setExtraSaveFailed(extraResults.some((ok) => !ok))
-    setSaving(false)
   }
 
   const clearAlerts = async () => {
@@ -365,28 +364,16 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   // section's component identity (stable across renders) rather than array
   // position, so the wiring can't desync if the list ever changes.
   const extraHandlesRef = useRef<Map<ScannerExtraSection, ScannerExtraSectionHandle>>(new Map())
-  const extraRegisterRef = useRef<Map<ScannerExtraSection, (h: ScannerExtraSectionHandle | null) => void>>(new Map())
   const [extraDirty, setExtraDirty] = useState(false)
   const [extraSaveFailed, setExtraSaveFailed] = useState(false)
-  // Lazily builds a stable `register` callback per extra Section so
-  // children get a stable identity across renders. React Compiler's
-  // static analysis can't model this imperative handle registry (the ref
-  // bookkeeping is deferred to child callbacks, never executed during
-  // render) — the call site is annotated.
-  const makeExtraRegister = (Section: ScannerExtraSection) => {
-    let fn = extraRegisterRef.current.get(Section)
-    if (!fn) {
-      fn = (handle: ScannerExtraSectionHandle | null) => {
-        if (handle) extraHandlesRef.current.set(Section, handle)
-        else extraHandlesRef.current.delete(Section)
-        setExtraDirty([...extraHandlesRef.current.values()].some((h) => h.isDirty))
-      }
-      extraRegisterRef.current.set(Section, fn)
-    }
-    return fn
-  }
+  const [saveUnreachable, setSaveUnreachable] = useState(false)
+  const onExtraHandle = useCallback((Section: ScannerExtraSection, handle: ScannerExtraSectionHandle | null) => {
+    if (handle) extraHandlesRef.current.set(Section, handle)
+    else extraHandlesRef.current.delete(Section)
+    setExtraDirty([...extraHandlesRef.current.values()].some((h) => h.isDirty))
+  }, [setExtraDirty])
 
-  const isDirty = form.computeIsDirty(config) || extraDirty
+  const isDirty = form.isDirty || extraDirty
 
   useEffect(() => {
     if (!isDirty) setDryRunUseUnsaved(false)
@@ -424,12 +411,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
   const enableNotices = getScannerEnableNotices()
 
-  // Built here (not inline in JSX) so the ref-backed register cache has a clean
-  // statement to annotate: React Compiler can't model this imperative handle
-  // registry, but the ref use is deferred to child callbacks, never render.
-  // eslint-disable-next-line react-hooks/refs
   const extraSections = getScannerExtraSections().map((Section, i) => (
-    <Section key={i} instanceUrl={instanceUrl} appRole={appRole} register={makeExtraRegister(Section)} filterText={filterText} />
+    <ExtraSectionSlot key={i} Section={Section} onHandle={onExtraHandle} instanceUrl={instanceUrl} appRole={appRole} filterText={filterText} />
   ))
 
   // Checks outside ScoringTestsSection that the filter box also covers:
@@ -558,8 +541,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           <div className="flex items-center gap-3">
             <button
               onClick={toggleEnabled}
-              disabled={saving || form.ephemeralTokenMode}
-              title={form.ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
+              disabled={saving || ephemeralTokenMode}
+              title={ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
               className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                 config?.enabled ? 'bg-green-500' : 'bg-gray-200'
               }`}
@@ -582,7 +565,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
                     : ' Running now for the first time…'
                   : ' Currently stopped.'}
               </p>
-              {form.ephemeralTokenMode && (
+              {ephemeralTokenMode && (
                 <p className="text-xs text-indigo-700 mt-1">
                   Disabled while ephemeral mode is on — there's no long-lived token for a scheduler or webhook to use.
                   Trigger scans externally via the bot-scanner API instead.
@@ -614,7 +597,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
             onSetPreferred={setPreferredToken}
             open={tokenSectionOpen}
             onOpenChange={setTokenSectionOpen}
-            ephemeralTokenMode={form.ephemeralTokenMode}
+            ephemeralTokenMode={ephemeralTokenMode}
           />
         )}
 
@@ -628,7 +611,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           maxAccountAgeDays={form.maxAccountAgeDays} setMaxAccountAgeDays={form.setMaxAccountAgeDays}
           webhookActive={webhookInfo?.webhook_active ?? false}
           webhookScanningLocked={entitlements?.webhookScanning === false}
-          ephemeralTokenMode={form.ephemeralTokenMode}
+          ephemeralTokenMode={ephemeralTokenMode}
         />
 
         <div className="flex gap-4 pt-1 border-t border-gray-100" />
@@ -892,6 +875,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           saving={saving}
           isDirty={isDirty}
           extraSaveFailed={extraSaveFailed}
+          saveUnreachable={saveUnreachable}
           onSave={saveSettings}
           running={running}
           runNowError={runNowError}
@@ -977,4 +961,14 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
       )}
     </div>
   )
+}
+
+// Gives a deployment's extra section a stable `register` (see ScannerExtraSectionProps),
+// so its save handle joins the shared Save button.
+function ExtraSectionSlot({ Section, onHandle, ...props }: Omit<ScannerExtraSectionProps, 'register'> & {
+  Section: ScannerExtraSection
+  onHandle: (Section: ScannerExtraSection, handle: ScannerExtraSectionHandle | null) => void
+}) {
+  const register = useCallback((handle: ScannerExtraSectionHandle | null) => onHandle(Section, handle), [onHandle, Section])
+  return <Section {...props} register={register} />
 }

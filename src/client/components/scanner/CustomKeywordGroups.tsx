@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
+import { useWordListText } from './useWordListText.ts'
 import type { CustomKeywordGroupConfig, CustomKeywordGroupTargets } from '../../../shared/scanner-defaults.ts'
 import { CUSTOM_GROUP_SCORE_MIN } from '../../../shared/scanner-defaults.ts'
 import { validateRegexGroup, compileRegexGroup, checkBreadth, resolveBreadthFields, BENIGN_SAMPLES_BY_FIELD, MAX_REGEX_LINES } from '../../../shared/scanner-regex.ts'
@@ -353,20 +354,10 @@ export function CustomGroupRow({
   onChange: (updated: CustomKeywordGroupConfig) => void
   onRemove: () => void
 }) {
-  const [rawText, setRawText] = useState(() => group.words.join('\n'))
-  const rawTextRef = useRef(rawText)
-  // eslint-disable-next-line react-hooks/refs
-  rawTextRef.current = rawText
-
-  useEffect(() => {
-    const external = group.words.join('\n')
-    const parsed = rawTextRef.current.split('\n').map((s) => s.trim()).filter(Boolean).join('\n')
-    if (external !== parsed) setRawText(external)
-  }, [group.words])
+  const [rawText, setRawText, parseWords] = useWordListText(group.words)
 
   const commitText = (text: string) => {
-    const words = text.split('\n').map((s) => s.trim()).filter(Boolean)
-    onChange({ ...group, words })
+    onChange({ ...group, words: parseWords(text) })
   }
 
   const useRegex = group.useRegex ?? false

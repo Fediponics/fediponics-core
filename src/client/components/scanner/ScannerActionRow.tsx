@@ -12,6 +12,8 @@ interface Props {
   saving: boolean
   isDirty: boolean
   extraSaveFailed: boolean
+  // The settings request itself failed to send (network), so there's no error above to point to.
+  saveUnreachable?: boolean
   onSave: () => void
 
   running: boolean
@@ -45,6 +47,8 @@ export function ScannerActionRow(p: Props) {
   const [mode, setMode] = useState<DryRunMode>(() => p.handlesInput !== '' ? 'handles' : 'filters')
   const byHandles = advanced && mode === 'handles'
   const busy = p.dryRunning || p.handlesRunning
+  // Only while changes remain: a save whose answer was lost may still have landed.
+  const unreachable = !!p.saveUnreachable && p.isDirty && !p.saving
   // Handle lookups never take the scan lock, so only their own run blocks them.
   const blocked = byHandles
     ? p.handlesRunning || p.handlesInput.trim() === ''
@@ -74,7 +78,10 @@ export function ScannerActionRow(p: Props) {
         {!p.isDirty && !p.saving && !p.extraSaveFailed && (
           <span className="text-xs text-gray-400">Nothing to save - no changes made</span>
         )}
-        {p.extraSaveFailed && !p.saving && (
+        {unreachable && (
+          <span className="text-xs text-red-500">Couldn't reach the server, so your changes aren't saved. Try again.</span>
+        )}
+        {p.extraSaveFailed && !unreachable && !p.saving && (
           <span className="text-xs text-red-500">Some settings failed to save — see the error above.</span>
         )}
       </div>
