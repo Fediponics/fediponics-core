@@ -257,6 +257,8 @@ describe('runOnboardingTick', () => {
     const result = await sendOnboardingAsCaller(1 as unknown as string, TOKEN as never)
 
     expect(result).toEqual({ ok: true, sent: 0, warnings: ["Welcome posts weren't sent: the calling token lacks permission to post statuses (write:statuses)."] })
+    // The queue blames the caller's token, not the account chosen on the page.
+    expect(dbMocks.setSignupSkipReason).toHaveBeenCalledWith(expect.anything(), 1, expect.stringMatching(/token that last called the API lacks permission to post/))
     expect(dbMocks.setOnboardingLastSendWarning).not.toHaveBeenCalled()
     expect(dbMocks.setOnboardingBudgetWarning).not.toHaveBeenCalled()
   })
@@ -293,6 +295,7 @@ describe('runOnboardingTick', () => {
     expect(mastodonMocks.postStatus).toHaveBeenCalledWith('https://example.social', 'tok', 'Tips!', 'unlisted', 'onboarding-2-acct-1', [], undefined)
     expect(dbMocks.setOnboardingLastSendWarning).toHaveBeenCalledWith(1, expect.stringMatching(/lacks permission to upload images/))
     expect(dbMocks.setOnboardingLastSendWarning).not.toHaveBeenCalledWith(1, null)
+    expect(dbMocks.setSignupSkipReason).toHaveBeenCalledWith(expect.anything(), 1, expect.stringMatching(/the sending account lacks permission to upload images/))
   })
 
   it("keeps the refused-image warning while later accounts' text posts go out, trying no more uploads", async () => {
@@ -326,7 +329,9 @@ describe('runOnboardingTick', () => {
   })
 
   it.each([
-    ['refused', new MastodonHttpError('GET', '/api/v1/admin/accounts', 403, 'forbidden'), /refused or failed the request for new accounts/],
+    ['refused', new MastodonHttpError('GET', '/api/v1/admin/accounts', 403, 'forbidden'), /refused the request for new accounts \(the token needs admin:read:accounts\)/],
+    ['unreachable', Object.assign(new Error('timed out'), { name: 'TimeoutError' }), /couldn't be reached or failed the request for new accounts\. /],
+    ['failed', new MastodonHttpError('GET', '/api/v1/admin/accounts', 503, 'unavailable'), /^(?!.*admin:read).*couldn't be reached or failed/],
     ['rate limited', new RateLimitError(null), /hit its Mastodon API rate limit/],
   ])('tells an API caller when checking for new sign-ups was %s', async (_case, err, warning) => {
     const { sendOnboardingAsCaller } = await import('./onboarding-scanner.js')

@@ -199,7 +199,12 @@ async function reconcileSignups(instanceId: string, instance: Instance, token: T
     }
     console.error(`[onboarding:${instanceId}] Reconciliation failed:`, err)
     // An API caller's token is the only sender in Ephemeral mode, so say so rather than return nothing.
-    if (report.api) await report.send(`New sign-ups weren't checked: Mastodon refused or failed the request for new accounts (needs admin:read:accounts). Only accounts found earlier were considered.`)
+    if (report.api) {
+      const refused = err instanceof MastodonHttpError && (err.status === 401 || err.status === 403)
+      await report.send(refused
+        ? "New sign-ups weren't checked: Mastodon refused the request for new accounts (the token needs admin:read:accounts). Only accounts found earlier were considered."
+        : "New sign-ups weren't checked: Mastodon couldn't be reached or failed the request for new accounts. Only accounts found earlier were considered.")
+    }
   }
 }
 
@@ -213,6 +218,12 @@ function sendablePosts(token: Token, posts: OnboardingPost[]): OnboardingPost[] 
   return canUploadMedia(token) ? posts : posts.filter((p) => !p.has_media)
 }
 const IMAGE_POSTS_HELD_BACK_SKIP = 'Blocked: the sending account lacks permission to upload images.'
+const NO_STATUS_SCOPE_SKIP = 'Blocked: the sending account lacks permission to post statuses.'
+// An API send's token is the caller's, so the queue says so rather than blaming the chosen account.
+const CALLER_SKIP_REASONS: Record<string, string> = {
+  [IMAGE_POSTS_HELD_BACK_SKIP]: 'Blocked: the token that last called the API lacks permission to upload images.',
+  [NO_STATUS_SCOPE_SKIP]: 'Blocked: the token that last called the API lacks permission to post statuses.',
+}
 
 // The warning to show while that holds. Worked out when asked for, not stored.
 export function imagePostsHeldBackWarning(token: Pick<Token, 'scope'> | null, posts: Pick<OnboardingPost, 'has_media'>[]): string | null {
@@ -371,7 +382,7 @@ async function deliverOnboardingPosts(
         await report.send(report.api
           ? "Welcome posts weren't sent: the calling token lacks permission to post statuses (write:statuses)."
           : 'Onboarding posts are not sending: the selected account lacks permission to post statuses. Grant write access from Settings → Mastodon permissions, or pick a different account below.')
-        return { sent, skipReason: 'Blocked: the sending account lacks permission to post statuses.', halt: 'scope_error', mediaBlocked }
+        return { sent, skipReason: NO_STATUS_SCOPE_SKIP, halt: 'scope_error', mediaBlocked }
       }
       // A definite 4xx couldn't have created a status; retract the claim
       // so retry isn't blocked. Ambiguous failures (timeout/5xx) leave the
@@ -582,7 +593,8 @@ async function sendForInstance(
     // Refused image uploads won't work for the next account either, and its
     // text sends mustn't clear the warning saying so.
     if (result.mediaBlocked) mediaBlocked = true
-    setSignupSkipReason(entry.id, instanceId, result.skipReason)
+    const skipReason = report.api && result.skipReason ? CALLER_SKIP_REASONS[result.skipReason] ?? result.skipReason : result.skipReason
+    setSignupSkipReason(entry.id, instanceId, skipReason)
     if (result.halt === 'rate_limit') {
       await report.budget('Onboarding hit the sending token\'s API rate limit mid-send and paused for this cycle. It resumes automatically after the rate-limit window resets. To avoid this, assign a dedicated onboarding account in Settings.', RATE_LIMITED_API)
       return

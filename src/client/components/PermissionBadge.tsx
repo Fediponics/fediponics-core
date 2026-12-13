@@ -8,7 +8,7 @@ import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 export function PermissionBadge({ scope, onManage }: { scope: string; onManage: () => void }) {
   const hasWrite = tokenHasAnyWriteScope(scope)
 
-  const baseClasses = 'block w-full cursor-pointer px-3 py-1.5 mb-1 text-left text-xs font-medium text-amber-700 hover:text-amber-900 rounded-lg ring-1 ring-amber-700 hover:ring-amber-900 transition-colors'
+  const baseClasses = 'block w-full cursor-pointer px-3 py-1.5 mb-1 text-center text-xs font-medium text-amber-700 hover:text-amber-900 bg-white hover:bg-amber-50 rounded-lg ring-1 ring-amber-700 hover:ring-amber-900 shadow-sm transition-colors'
 
   return hasWrite ? (
     <button

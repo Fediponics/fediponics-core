@@ -43,7 +43,12 @@ async function loadApp() {
   const instanceId = globalThis.crypto.randomUUID()
   db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)')
     .run(instanceId, 'https://example.social', 'cid', 'csec')
-  return { app: buildTestApp(), api, instanceId }
+  const setEphemeral = (on: boolean) => {
+    db.ensureScannerConfigRow(instanceId)
+    db.default.prepare('UPDATE bot_scanner_config SET ephemeral_token_mode = ? WHERE instance_id = ?').run(on ? 1 : 0, instanceId)
+  }
+  setEphemeral(true)
+  return { app: buildTestApp(), api, instanceId, setEphemeral }
 }
 
 describe('POST /onboarding/send', () => {
@@ -108,6 +113,14 @@ describe('POST /onboarding/send', () => {
     onboardingMaxDelay.mockReturnValue(0)
     sendOnboardingAsCaller.mockResolvedValue({ ok: true, sent: 1, warnings: [] })
     expect((await send()).status).toBe(200)
+  })
+
+  it('refuses a Stored instance, whose chosen account already sends unattended', async () => {
+    env.setEphemeral(false)
+    const res = await send()
+    expect(res.status).toBe(409)
+    expect(res.body.error).toMatch(/already send automatically/)
+    expect(sendOnboardingAsCaller).not.toHaveBeenCalled()
   })
 
   it('allows one call a minute per instance', async () => {

@@ -1,6 +1,6 @@
 import { instanceFetch } from './ssrf.js'
 
-// Timeout for interactive Mastodon calls. Scanner runs allow longer; see scanner-constants.
+// Timeout for interactive Mastodon calls. Scanner runs use SCANNER_MASTODON_TIMEOUT_MS.
 export const MASTODON_TIMEOUT_MS = 10_000
 
 // The rel="next" URL from a Mastodon Link header, or null.

@@ -2,12 +2,15 @@
 // bot-scanner-routes.ts. In Ephemeral mode nothing sends welcome posts
 // unattended, so this is how they go out: each call finds new sign-ups and
 // sends what's due, from the caller's account. The token is never stored.
+// Ephemeral instances only: Stored ones send unattended from the chosen account.
 import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
 import { authenticateApiCaller, instanceRateLimit } from './bot-scanner-routes.js'
 import { sendOnboardingAsCaller, onboardingMaxDelay, WELCOME_POSTS_OFF } from './onboarding-scanner.js'
 import { getScannerEntitlements } from './entitlements-hooks.js'
-import type { Token } from './db/index.js'
+import { isEphemeralInstance, type Token } from './db/index.js'
+
+const SENDS_AUTOMATICALLY = 'This instance stores a token, so welcome posts already send automatically from the account chosen in Settings. This call is for Ephemeral mode.'
 
 const rateLimit = instanceRateLimit()
 export const __testing = rateLimit
@@ -30,6 +33,8 @@ router.post('/', async (req: Request, res: Response) => {
 
   // Before the rate limit, so a call while welcome posts are off doesn't use up the minute.
   if (onboardingMaxDelay(instance.id) === null) { res.status(409).json({ error: WELCOME_POSTS_OFF }); return }
+  // Stored mode already sends from the chosen account; a second sender would split who welcomes members.
+  if (!isEphemeralInstance(instance.id)) { res.status(409).json({ error: SENDS_AUTOMATICALLY }); return }
 
   const retryAfter = rateLimit.check(instance.id)
   if (retryAfter !== null) {

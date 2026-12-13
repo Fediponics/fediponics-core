@@ -17,7 +17,7 @@ import { approveHeldReason, approveHoldsFor, restrictedWhilePending, frozenByMod
 import { type AdminAccount, type Action, type LadderAction, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, skipForAssignedRole, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { accountsListingPath, isNarrowed, signupWindow, type DryRunFilter, type DryRunScope } from './scanner-dry-run.js'
-import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
+import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, SCANNER_MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { fetchActiveMonth } from './mastodon-instance.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { ScannerAction, ScannerActionTrigger } from '../shared/scanner-action-types.js'
@@ -185,7 +185,7 @@ export async function maybeRefreshActiveUsers(instanceId: string, instanceUrl: s
   const updatedAt = getInstanceActiveUsersUpdatedAt(instanceId)
   if (updatedAt != null && nowUnix() - updatedAt < ACTIVE_USERS_MAX_AGE_SECONDS) return
   try {
-    setInstanceActiveUsers(instanceId, await fetchActiveMonth(instanceUrl, { timeoutMs: MASTODON_TIMEOUT_MS }))
+    setInstanceActiveUsers(instanceId, await fetchActiveMonth(instanceUrl, { timeoutMs: SCANNER_MASTODON_TIMEOUT_MS }))
   } catch (err) {
     console.error(`[scanner:${instanceId}] active_users refresh failed:`, err)
   }

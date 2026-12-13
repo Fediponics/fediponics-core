@@ -69,5 +69,9 @@ describe('migration 045: timeline scan follows the instance Ephemeral mode', () 
     db.prepare("INSERT INTO timeline_scan_config (instance_id, ephemeral_token_mode) VALUES ('i', 1)").run()
     migrate(db, migrations, { targetVersion: 45 })
     expect(db.prepare("SELECT storage_notice FROM timeline_scan_config WHERE instance_id = 'i'").pluck().get()).toBe(0)
+
+    // With no notice to go by, a rollback takes the toggle from the instance's own mode.
+    migrate(db, migrations, { targetVersion: 44 })
+    expect(db.prepare("SELECT ephemeral_token_mode FROM timeline_scan_config WHERE instance_id = 'i'").pluck().get()).toBe(1)
   })
 })

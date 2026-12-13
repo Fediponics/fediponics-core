@@ -6,7 +6,7 @@ import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
 import { getInstanceIdByHostname, getOrCreateScannerConfig, countOrphanTokensForInstance } from './db/index.js'
 import { runScan, getScannerState, type RunScanOptions } from './scanner.js'
-import { MASTODON_TIMEOUT_MS } from './scanner-constants.js'
+import { SCANNER_MASTODON_TIMEOUT_MS } from './scanner-constants.js'
 import { recordRateLimitFromResponse } from './scanner-mastodon.js'
 import { assertPublicHostname, instanceFetch, isPrivateHost, SsrfBlockedError } from './ssrf.js'
 import { getScannerEntitlements } from './entitlements-hooks.js'
@@ -76,7 +76,7 @@ export async function verifyToken(
   try {
     verifyRes = await fetchImpl(`${instanceUrl}/api/v1/accounts/verify_credentials`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SCANNER_MASTODON_TIMEOUT_MS),
     })
   } catch {
     return { ok: false, status: 502, error: 'Failed to reach Mastodon instance' }
@@ -91,7 +91,7 @@ export async function verifyToken(
   try {
     probeRes = await fetchImpl(`${instanceUrl}/api/v1/admin/accounts?limit=1`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SCANNER_MASTODON_TIMEOUT_MS),
     })
   } catch {
     return { ok: false, status: 502, error: 'Failed to reach Mastodon admin endpoint' }

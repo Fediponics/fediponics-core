@@ -35,10 +35,14 @@ export const migration: IMigration = {
       ALTER TABLE timeline_scan_config DROP COLUMN ephemeral_token_mode;
     `)
   },
+  // Lossy: a dismissed notice no longer records the old toggle, so that
+  // instance's timeline scan comes back Stored. An Ephemeral instance comes back on.
   down(db: Database.Database) {
     db.exec(`
       ALTER TABLE timeline_scan_config ADD COLUMN ephemeral_token_mode INTEGER NOT NULL DEFAULT 0;
-      UPDATE timeline_scan_config SET ephemeral_token_mode = storage_notice;
+      UPDATE timeline_scan_config SET ephemeral_token_mode = CASE WHEN storage_notice = 1 OR EXISTS (
+        SELECT 1 FROM bot_scanner_config b WHERE b.instance_id = timeline_scan_config.instance_id AND b.ephemeral_token_mode = 1
+      ) THEN 1 ELSE 0 END;
       ALTER TABLE timeline_scan_config DROP COLUMN storage_notice;
     `)
   },
