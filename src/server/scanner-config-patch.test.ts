@@ -531,7 +531,8 @@ describe('mergeFlatSignalGroups — match tiers on other batch signals', () => {
   it('resets username tiers with null too', async () => {
     const { mergeFlatSignalGroups } = await import('./scanner-config-patch.js')
     const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
-    const base = { username_signals: { ...DEFAULT_USERNAME_SIGNALS, similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, matchTiers: [{ count: 1, score: 5 }] } } } as never
+    const similarUsername = { ...DEFAULT_USERNAME_SIGNALS.similarUsername, matchTiers: [{ count: 1, score: 5 }] }
+    const base = { username_signals: { ...DEFAULT_USERNAME_SIGNALS, similarUsername } } as never
     const out = mergeFlatSignalGroups(base, { username_signals: { similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, matchTiers: null } } })
     expect(out.username_signals!.similarUsername).not.toHaveProperty('matchTiers')
   })

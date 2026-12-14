@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach, type Mock } from 'vitest'
 import {
-  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isAccountWithoutUserError, isServerError, isInstanceUnavailableError,
+  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError,
+  isNotPermittedError, isAccountWithoutUserError, isServerError, isInstanceUnavailableError,
   mastodonFetch, mastodonRequest,
   postStatus, uploadMedia, resolveStatusIdFromUrl, resolveAdminAccountByUsername,
 } from './scanner-mastodon.js'

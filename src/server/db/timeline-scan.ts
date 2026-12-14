@@ -203,8 +203,10 @@ export function timelineScanAccountDetails(instanceIds: string[]): Map<string, A
   const none: AccountDetails = { state: 'no_account', username: null, can_report: false, signed_in_since: null }
   const result = new Map<string, AccountDetails>(instanceIds.map((id) => [id, none]))
   if (instanceIds.length === 0) return result
-  const rows = db.prepare(ACCOUNT_STATE_SQL).all({ ids: JSON.stringify(instanceIds), sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as
-    { instance_id: string; ephemeral: number; chosen: number; token_id: string | null; username: string | null; scope: string | null; signed_in_since: number | null }[]
+  const rows = db.prepare(ACCOUNT_STATE_SQL).all({ ids: JSON.stringify(instanceIds), sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as {
+    instance_id: string; ephemeral: number; chosen: number; token_id: string | null
+    username: string | null; scope: string | null; signed_in_since: number | null
+  }[]
   for (const r of rows) {
     if (!r.chosen) continue
     // A chosen account with no usable token signed out; it resumes at their next sign-in.

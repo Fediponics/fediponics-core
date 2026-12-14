@@ -20,5 +20,11 @@ export function createSignalTally() {
     note(reason: string): void {
       result.reasons.push(reason)
     },
+    // Another scorer's whole result, appended in order.
+    merge(other: SignalScore): void {
+      result.score += other.score
+      result.reasons.push(...other.reasons)
+      result.signals.push(...other.signals)
+    },
   }
 }

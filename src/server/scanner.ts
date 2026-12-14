@@ -47,7 +47,9 @@ function accessTokenFor(instanceId: string, options: RunScanOptions): string | n
 
 // Language and registration-mode signals from /api/v1/instance. Best-effort,
 // since they only feed a few signals, but a 429 is rethrown so the run stops.
-async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; registrationMode: RegistrationMode }> {
+async function fetchInstanceSignals(
+  instanceUrl: string, accessToken: string,
+): Promise<{ instanceLanguage: string | null; registrationMode: RegistrationMode }> {
   try {
     const { data } = await mastodonFetch(instanceUrl, accessToken, '/api/v1/instance')
     const info = data as InstanceInfo

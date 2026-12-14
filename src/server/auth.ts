@@ -96,6 +96,75 @@ async function strongerStoredToken(
   return token
 }
 
+// Every token row of this person (Mastodon usernames ignore case, so all rows
+// differing only in case). Best-effort: a failing hook is reported, not thrown.
+async function notifyStaffRoleLost(
+  onStaffRoleLost: NonNullable<AuthHooks['onStaffRoleLost']>, instanceId: string, username: string,
+): Promise<void> {
+  const previous = db.prepare('SELECT id, app_user_id FROM tokens WHERE instance_id = ? AND lower(username) = lower(?)')
+    .all(instanceId, username) as { id: string; app_user_id: string | null }[]
+  for (const row of previous) {
+    try {
+      await onStaffRoleLost({ tokenId: row.id, appUserId: row.app_user_id, instanceId })
+    } catch (err) {
+      console.error('[auth] onStaffRoleLost failed:', err)
+      Sentry.captureException(err)
+    }
+  }
+}
+
+// Why a sign-in with no account here yet may not create one, or null when it may.
+async function signupRefusal(
+  hooks: AuthHooks, state: string, username: string, instance: { id: string; instance_url: string },
+): Promise<'signup_closed' | 'invite_required' | null> {
+  const mode = anyUsersExist() ? getHomeSignupMode() : 'open'
+  if (mode === 'closed') return 'signup_closed'
+  if (mode !== 'open') {
+    const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`, instance.id)) ?? false
+    if (!valid) {
+      if (!hooks.validateSignup) console.warn(`[auth] signup blocked: unrecognized signup_mode '${mode}' with no validateSignup hook`)
+      return 'invite_required'
+    }
+  }
+  return null
+}
+
+// Owner only for the very first person to ever sign in, else 'user'.
+// isFirstAppUser (not just "no owner row") so that ownership going
+// missing later never hands it to the next signup.
+function assignFirstAppRole(appUserId: string): void {
+  const ownerExists = db.prepare("SELECT 1 FROM app_user_roles WHERE role = 'owner'").get()
+  const appRole = !ownerExists && isFirstAppUser(appUserId) ? 'owner' : 'user'
+  db.prepare(
+    'INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?) ON CONFLICT (app_user_id) DO NOTHING'
+  ).run(appUserId, appRole)
+}
+
+// Whether a sign-in by an account a tool has chosen must go on to ask for
+// write scopes: ones those tools need, or ones this person held before.
+function needsAutoElevation({ instanceId, intent, grantedScope, prevScope, isScannerAccount, isOnboardingAccount, isTimelineScanAccount }: {
+  instanceId: string
+  intent: ReturnType<typeof getScannerUserIntent>
+  grantedScope: string
+  prevScope: string | null
+  isScannerAccount: boolean
+  isOnboardingAccount: boolean
+  isTimelineScanAccount: boolean
+}): boolean {
+  const missingAdminWrite = isScannerAccount && intent.scanner_needs_admin_write && !tokenHasScope(grantedScope, 'admin:write')
+  const missingWriteStatuses = isOnboardingAccount && intent.scanner_needs_write_statuses && !tokenHasScope(grantedScope, 'write:statuses')
+  const missingWriteReports = isTimelineScanAccount && timelineScanNeedsReports(instanceId)
+    && getScannerEntitlements(instanceId).timelineScanEnabled && !tokenHasScope(grantedScope, 'write:reports')
+  // Also restore write scopes the user previously held, covering a
+  // normal logout where the feature requiring write is no longer
+  // flagged but intent was still to hold it. Not after /auth/downgrade:
+  // it clears the row's scope (so prevScope is null) and every tool's
+  // choice of them, so they reach here only if chosen again since.
+  const prevHadAdminWrite = prevScope != null && tokenHasScope(prevScope, 'admin:write') && !tokenHasScope(grantedScope, 'admin:write')
+  const prevHadWriteStatuses = prevScope != null && tokenHasScope(prevScope, 'write:statuses') && !tokenHasScope(grantedScope, 'write:statuses')
+  return missingAdminWrite || missingWriteStatuses || missingWriteReports || prevHadAdminWrite || prevHadWriteStatuses
+}
+
 export function createAuthRouter(hooks: AuthHooks = {}): Router {
   const router = Router()
   
@@ -591,19 +660,8 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
         return
       }
       // Someone who was staff here before and isn't now loses the instance.
-      // Best-effort: a failure is reported, and they still get the not_staff page.
       if (hasAdminRead && hooks.onStaffRoleLost && username.length > 0) {
-        // Mastodon usernames ignore case, so every row differing only in case is this person.
-        const previous = db.prepare('SELECT id, app_user_id FROM tokens WHERE instance_id = ? AND lower(username) = lower(?)')
-          .all(instance.id, username) as { id: string; app_user_id: string | null }[]
-        for (const row of previous) {
-          try {
-            await hooks.onStaffRoleLost({ tokenId: row.id, appUserId: row.app_user_id, instanceId: instance.id })
-          } catch (err) {
-            console.error('[auth] onStaffRoleLost failed:', err)
-            Sentry.captureException(err)
-          }
-        }
+        await notifyStaffRoleLost(hooks.onStaffRoleLost, instance.id, username)
       }
       const failCode = hasAdminRead ? 'not_staff' : 'insufficient_permissions'
       refuse(failCode, `${FRONTEND_URL}/signin?error=${failCode}`)
@@ -647,18 +705,10 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       ? db.prepare('SELECT role FROM app_user_roles WHERE app_user_id = ?').get(earlyAppUserId) as { role: string } | undefined
       : undefined
     if (!existingRole && !linking) {
-      const mode = anyUsersExist() ? getHomeSignupMode() : 'open'
-      if (mode === 'closed') {
-        refuse('signup_closed', `${FRONTEND_URL}/signin?error=signup_closed`)
+      const refusal = await signupRefusal(hooks, state, username, instance)
+      if (refusal) {
+        refuse(refusal, `${FRONTEND_URL}/signin?error=${refusal}`)
         return
-      }
-      if (mode !== 'open' && mode !== 'closed') {
-        const valid = (await hooks.validateSignup?.(state, `@${username}@${new URL(instance.instance_url).hostname}`, instance.id)) ?? false
-        if (!valid) {
-          if (!hooks.validateSignup) console.warn(`[auth] signup blocked: unrecognized signup_mode '${mode}' with no validateSignup hook`)
-          refuse('invite_required', `${FRONTEND_URL}/signin?error=invite_required`)
-          return
-        }
       }
     }
   
@@ -702,16 +752,7 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
       fetchAndCacheActiveUsers(instance.id, instance.instance_url)
     }
   
-    // Assign app role: owner only for the very first person to ever sign
-    // in, else 'user'. isFirstAppUser (not just "no owner row") so that
-    // ownership going missing later never hands it to the next signup.
-    if (!existingRole) {
-      const ownerExists = db.prepare("SELECT 1 FROM app_user_roles WHERE role = 'owner'").get()
-      const appRole = !ownerExists && isFirstAppUser(appUserId) ? 'owner' : 'user'
-      db.prepare(
-        'INSERT INTO app_user_roles (app_user_id, role) VALUES (?, ?) ON CONFLICT (app_user_id) DO NOTHING'
-      ).run(appUserId, appRole)
-    }
+    if (!existingRole) assignFirstAppRole(appUserId)
   
     if (firstSignIn && markInstanceActivated(instance.id, { linked: linking })) {
       // Awaited (it never throws) so the settings page can't load, and save, before it lands.
@@ -745,24 +786,14 @@ export function createAuthRouter(hooks: AuthHooks = {}): Router {
     // Auto-elevate is suppressed in ephemeral mode: the scanner holds no
     // long-lived credential by design, so widening the session's scope
     // would contradict why ephemeral mode is on.
-    if (pending.return_to == null && (isScannerAccount || isOnboardingAccount || isTimelineScanAccount) && !intent.ephemeral_token_mode) {
-      const missingAdminWrite = isScannerAccount && intent.scanner_needs_admin_write && !tokenHasScope(grantedScope, 'admin:write')
-      const missingWriteStatuses = isOnboardingAccount && intent.scanner_needs_write_statuses && !tokenHasScope(grantedScope, 'write:statuses')
-      const missingWriteReports = isTimelineScanAccount && timelineScanNeedsReports(instance.id)
-        && getScannerEntitlements(instance.id).timelineScanEnabled && !tokenHasScope(grantedScope, 'write:reports')
-      // Also restore write scopes the user previously held, covering a
-      // normal logout where the feature requiring write is no longer
-      // flagged but intent was still to hold it. Not after /auth/downgrade:
-      // it clears the row's scope (so prevScope is null) and every tool's
-      // choice of them, so they reach here only if chosen again since.
-      const prevScope = existingTokenEarly?.scope ?? null
-      const prevHadAdminWrite = prevScope != null && tokenHasScope(prevScope, 'admin:write') && !tokenHasScope(grantedScope, 'admin:write')
-      const prevHadWriteStatuses = prevScope != null && tokenHasScope(prevScope, 'write:statuses') && !tokenHasScope(grantedScope, 'write:statuses')
-      if (missingAdminWrite || missingWriteStatuses || missingWriteReports || prevHadAdminWrite || prevHadWriteStatuses) {
-        // Not via /auth/elevate: this navigation is cross-site, which it refuses.
-        res.redirect(startElevation(req, res, instance, dest))
-        return
-      }
+    if (pending.return_to == null && (isScannerAccount || isOnboardingAccount || isTimelineScanAccount) && !intent.ephemeral_token_mode
+        && needsAutoElevation({
+          instanceId: instance.id, intent, grantedScope, prevScope: existingTokenEarly?.scope ?? null,
+          isScannerAccount, isOnboardingAccount, isTimelineScanAccount,
+        })) {
+      // Not via /auth/elevate: this navigation is cross-site, which it refuses.
+      res.redirect(startElevation(req, res, instance, dest))
+      return
     }
   
     res.redirect(`${FRONTEND_URL}${dest}`)
