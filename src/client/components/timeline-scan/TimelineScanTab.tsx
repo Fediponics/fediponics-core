@@ -13,6 +13,7 @@ import {
 import RuleEditor, { emptyRule, type DryRunResult, type RuleDraft } from './RuleEditor.tsx'
 import PostList, { BADGE, describeGroups, type Post } from './PostList.tsx'
 import AccountPanel, { type Account } from './AccountPanel.tsx'
+import { InfoTooltip } from '../InfoTooltip.tsx'
 
 interface Config {
   enabled: boolean
@@ -118,16 +119,6 @@ function Toggle({ on, label, disabled, large, onClick }: { on: boolean; label: s
       <span className={`inline-block transform rounded-full bg-white shadow transition-transform ${
         large ? `h-5 w-5 ${on ? 'translate-x-6' : 'translate-x-1'}` : `h-3.5 w-3.5 ${on ? 'translate-x-3.5' : 'translate-x-0.5'}`}`} />
     </button>
-  )
-}
-
-// Small "?" whose native tooltip carries the text, as in the scanner's VendorReputationPanel.
-function InfoTooltip({ text }: { text: string }) {
-  return (
-    <span title={text} aria-label={text} tabIndex={0}
-      className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-gray-300 text-gray-400 text-[9px] font-semibold leading-none cursor-help">
-      ?
-    </span>
   )
 }
 

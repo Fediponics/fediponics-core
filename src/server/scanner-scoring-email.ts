@@ -3,8 +3,8 @@ import { DEFAULT_EMAIL_FRAUD_BANDS } from '../shared/scanner-defaults.js'
 import type { IpqsEmailResult } from './scanner-dns.js'
 import type { DomainDnsResult, ScoringOptions } from './scanner-types.js'
 import { effectiveMatchTiers, matchTierScore, type EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
-import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import type { SignalKey } from '../shared/scanner-signal-labels.js'
+import { createSignalTally, type SignalScore } from './scanner-signal-tally.js'
 
 const GMAIL_DOMAINS = new Set(['gmail.com', 'googlemail.com'])
 
@@ -79,15 +79,12 @@ export function scoreEmailSignals(params: {
   emailSignalConfig: EmailSignalsConfig
   // Counts over the scan batch, this account included; absent for a single-account check.
   batch?: EmailBatch
-}): { score: number; reasons: string[]; signals: ScoredSignal[] } {
+}): SignalScore {
   // Callers must pass a pre-normalized email (via normalizeEmail) so that
   // local-part heuristics, cache keys, and IPQS/SFS/Gravatar all operate on
   // the same canonical address.
   const { email, ipqsEmail, dnsResult, opts, emailSignalConfig, batch } = params
-  let score = 0
-  const reasons: string[] = []
-  const signals: ScoredSignal[] = []
-  const sig = (key: SignalKey, s: number, detail?: string) => signals.push({ key, score: s, detail })
+  const { result, add } = createSignalTally()
 
   const [localPart = '', domain = ''] = email.split('@')
   const domainLower = domain.toLowerCase()
@@ -98,9 +95,8 @@ export function scoreEmailSignals(params: {
   const customDisposable = opts.disposableCustomDomains
   const isAlias = isAliasProviderDomain(domainLower)
   if (emailSignalConfig.disposableAlias.enabled && isAlias) {
-    const pts = emailSignalConfig.disposableAlias.score; score += pts
-    sig('disposableAlias', pts, domainLower)
-    reasons.push(`Email alias/forwarding service: ${domainLower} (+${pts})`)
+    const pts = emailSignalConfig.disposableAlias.score
+    add('disposableAlias', pts, `Email alias/forwarding service: ${domainLower} (+${pts})`, domainLower)
   } else {
     // A domain can be present on more than one of these lists at once. Only the
     // single highest-scoring match counts, so enabling multiple overlapping
@@ -117,50 +113,41 @@ export function scoreEmailSignals(params: {
     }
     if (disposableMatches.length > 0) {
       const best = disposableMatches.reduce((a, b) => (b.score > a.score ? b : a))
-      score += best.score
-      sig(best.key, best.score, domainLower)
       const others = disposableMatches.length - 1
       const suffix = others > 0 ? ` — also on ${others} other blocklist${others > 1 ? 's' : ''}, highest score counted once` : ''
-      reasons.push(`${best.label}: ${domainLower} (+${best.score})${suffix}`)
+      add(best.key, best.score, `${best.label}: ${domainLower} (+${best.score})${suffix}`, domainLower)
     }
   }
 
   if (ipqsEmail) {
     const eOpts = opts.ipqsEmail
     if (eOpts?.honeypot.enabled !== false && ipqsEmail.honeypot) {
-      const pts = eOpts?.honeypot.score ?? 50; score += pts
-      sig('ipqsHoneypot', pts)
-      reasons.push(`Email is a honeypot/spam trap per IPQualityScore (+${pts})`)
+      const pts = eOpts?.honeypot.score ?? 50
+      add('ipqsHoneypot', pts, `Email is a honeypot/spam trap per IPQualityScore (+${pts})`)
     } else if (eOpts?.spamTrap.enabled !== false && ipqsEmail.spam_trap_score >= 75) {
-      const pts = eOpts?.spamTrap.score ?? 40; score += pts
-      sig('ipqsSpamTrap', pts, String(ipqsEmail.spam_trap_score))
-      reasons.push(`Email has very high spam trap score per IPQualityScore (${ipqsEmail.spam_trap_score}) (+${pts})`)
+      const pts = eOpts?.spamTrap.score ?? 40
+      add('ipqsSpamTrap', pts, `Email has very high spam trap score per IPQualityScore (${ipqsEmail.spam_trap_score}) (+${pts})`, String(ipqsEmail.spam_trap_score))
     }
     if (
       eOpts?.disposable.enabled !== false && ipqsEmail.disposable && !isDisposableDomain(domainLower)
       && !isAltDisposableDomain(domainLower) && !(customDisposable && isDomainInSet(domainLower, customDisposable))
     ) {
-      const pts = eOpts?.disposable.score ?? 35; score += pts
-      sig('ipqsDisposable', pts, domainLower)
-      reasons.push(`Email is a disposable address per IPQualityScore (+${pts})`)
+      const pts = eOpts?.disposable.score ?? 35
+      add('ipqsDisposable', pts, `Email is a disposable address per IPQualityScore (+${pts})`, domainLower)
     }
     if (eOpts?.fraudScore.enabled !== false) {
       const hit = (eOpts?.fraudScore.bands ?? DEFAULT_EMAIL_FRAUD_BANDS).find((b) => ipqsEmail.fraud_score >= b.threshold)
       if (hit) {
-        score += hit.score
-        sig('ipqsFraudScore', hit.score, String(ipqsEmail.fraud_score))
-        reasons.push(`Email fraud score ≥${hit.threshold} per IPQualityScore (${ipqsEmail.fraud_score}/100) (+${hit.score})`)
+        add('ipqsFraudScore', hit.score, `Email fraud score ≥${hit.threshold} per IPQualityScore (${ipqsEmail.fraud_score}/100) (+${hit.score})`, String(ipqsEmail.fraud_score))
       }
     }
     if (eOpts?.recentAbuse.enabled !== false && ipqsEmail.recent_abuse) {
-      const pts = eOpts?.recentAbuse.score ?? 20; score += pts
-      sig('ipqsRecentAbuse', pts)
-      reasons.push(`Email has recent abuse history per IPQualityScore (+${pts})`)
+      const pts = eOpts?.recentAbuse.score ?? 20
+      add('ipqsRecentAbuse', pts, `Email has recent abuse history per IPQualityScore (+${pts})`)
     }
     if (eOpts?.leaked.enabled !== false && ipqsEmail.leaked) {
-      const pts = eOpts?.leaked.score ?? 2; score += pts
-      sig('ipqsLeaked', pts)
-      reasons.push(`Email found in data breach per IPQualityScore (+${pts})`)
+      const pts = eOpts?.leaked.score ?? 2
+      add('ipqsLeaked', pts, `Email found in data breach per IPQualityScore (+${pts})`)
     }
   }
 
@@ -169,9 +156,7 @@ export function scoreEmailSignals(params: {
   const suspTldsSet = suspTldsOpts?.tlds ?? SUSPICIOUS_TLDS
   const suspTldsScore = suspTldsOpts?.score ?? 30
   if (suspTldsEnabled && suspTldsSet.has(tld)) {
-    const pts = suspTldsScore; score += pts
-    sig('suspiciousTld', pts, `.${tld}`)
-    reasons.push(`Suspicious email TLD: .${tld} (+${pts})`)
+    add('suspiciousTld', suspTldsScore, `Suspicious email TLD: .${tld} (+${suspTldsScore})`, `.${tld}`)
   } else {
     const commonTldsOpts = opts.commonTlds
     const commonTldsEnabled = commonTldsOpts?.enabled ?? true
@@ -179,18 +164,15 @@ export function scoreEmailSignals(params: {
     const commonTldsScore = commonTldsOpts?.score ?? 30
     const tldIsCommon = commonTldsSet.has(tld) || (tld2 !== '' && commonTldsSet.has(tld2))
     if (commonTldsEnabled && !tldIsCommon && !TOP_EMAIL_DOMAINS.has(domainLower)) {
-      const pts = commonTldsScore; score += pts
-      sig('uncommonTld', pts, `.${tld}`)
-      reasons.push(`Uncommon email TLD: .${tld} (+${pts})`)
+      add('uncommonTld', commonTldsScore, `Uncommon email TLD: .${tld} (+${commonTldsScore})`, `.${tld}`)
     }
   }
 
   const commonProviderSet = opts.notCommonProviderDomains ?? TOP_EMAIL_DOMAINS
   if (!commonProviderSet.has(domainLower)) {
     if (emailSignalConfig.notCommonProvider.enabled) {
-      const pts = emailSignalConfig.notCommonProvider.score; score += pts
-      sig('notCommonProvider', pts, domainLower)
-      reasons.push(`Email domain is not a common email provider for this server: ${domainLower} (+${pts})`)
+      const pts = emailSignalConfig.notCommonProvider.score
+      add('notCommonProvider', pts, `Email domain is not a common email provider for this server: ${domainLower} (+${pts})`, domainLower)
     }
     if (dnsResult) {
       const [domainReachable, { hasMx, delegatesToDisposable, records: mxRecords, spf, dmarc }, isInStopForumSpam, hasGravatar] = dnsResult
@@ -201,15 +183,13 @@ export function scoreEmailSignals(params: {
           && mxRecords.some((r) => isDomainInSet(r.exchange, customDisposable)))
       if (!hasMx) {
         if (emailSignalConfig.noMx.enabled) {
-          const pts = emailSignalConfig.noMx.score; score += pts
-          sig('noMx', pts, domainLower)
-          reasons.push(`Email domain has no MX records (cannot receive email): ${domainLower} (+${pts})`)
+          const pts = emailSignalConfig.noMx.score
+          add('noMx', pts, `Email domain has no MX records (cannot receive email): ${domainLower} (+${pts})`, domainLower)
         }
       } else if (mxDelegatesToDisposable) {
         if (emailSignalConfig.mxDisposable.enabled) {
-          const pts = emailSignalConfig.mxDisposable.score; score += pts
-          sig('mxDisposable', pts, domainLower)
-          reasons.push(`Email domain's MX delegates to a disposable provider: ${domainLower} (+${pts})`)
+          const pts = emailSignalConfig.mxDisposable.score
+          add('mxDisposable', pts, `Email domain's MX delegates to a disposable provider: ${domainLower} (+${pts})`, domainLower)
         }
       }
       const mxProviderCfg = opts.mxCustomProviders
@@ -220,9 +200,8 @@ export function scoreEmailSignals(params: {
           if (match && (!bestMatch || match.score > bestMatch.entry.score)) bestMatch = { entry: match, exchange: r.exchange }
         }
         if (bestMatch) {
-          const pts = bestMatch.entry.score; score += pts
-          sig('mxCustomProvider', pts, bestMatch.entry.host)
-          reasons.push(`Email domain's MX matches custom provider list entry "${bestMatch.entry.host}" (${bestMatch.exchange}) (+${pts})`)
+          const pts = bestMatch.entry.score
+          add('mxCustomProvider', pts, `Email domain's MX matches custom provider list entry "${bestMatch.entry.host}" (${bestMatch.exchange}) (+${pts})`, bestMatch.entry.host)
         }
       }
       // RDAP is skipped for top email domains and some registries omit the
@@ -233,52 +212,43 @@ export function scoreEmailSignals(params: {
         const ageDays = Math.floor((Date.now() - registeredAt) / 86_400_000)
         const hit = domainAgeCfg.bands.find((b) => ageDays < b.days)
         if (hit) {
-          score += hit.score
-          sig('domainAge', hit.score, `${ageDays}d`)
-          reasons.push(`Email domain registered ${ageDays} day${ageDays === 1 ? '' : 's'} ago (under ${hit.days}d): ${domainLower} (+${hit.score})`)
+          add('domainAge', hit.score, `Email domain registered ${ageDays} day${ageDays === 1 ? '' : 's'} ago (under ${hit.days}d): ${domainLower} (+${hit.score})`, `${ageDays}d`)
         }
       }
       const sfsListed = isInStopForumSpam > 0 && (isInStopForumSpam !== 255 || emailSignalConfig.stopForumSpam.useBlacklist)
       if (emailSignalConfig.stopForumSpam.enabled && sfsListed) {
-        const pts = emailSignalConfig.stopForumSpam.score; score += pts
-        sig('stopForumSpam', pts)
-        reasons.push(`Email found in Stop Forum Spam database (+${pts})`)
+        const pts = emailSignalConfig.stopForumSpam.score
+        add('stopForumSpam', pts, `Email found in Stop Forum Spam database (+${pts})`)
       }
       if (emailSignalConfig.gravatar.enabled && hasGravatar) {
-        const pts = emailSignalConfig.gravatar.score; score -= pts
-        sig('gravatar', -pts)
-        reasons.push(`Email has a Gravatar (real-person signal) (-${pts})`)
+        const pts = emailSignalConfig.gravatar.score
+        add('gravatar', -pts, `Email has a Gravatar (real-person signal) (-${pts})`)
       }
       if (spf === 'missing') {
         if (emailSignalConfig.spfMissing.enabled) {
-          const pts = emailSignalConfig.spfMissing.score; score += pts
-          sig('spfMissing', pts, domainLower)
-          reasons.push(`Email domain has no SPF record: ${domainLower} (+${pts})`)
+          const pts = emailSignalConfig.spfMissing.score
+          add('spfMissing', pts, `Email domain has no SPF record: ${domainLower} (+${pts})`, domainLower)
         }
       } else if (spf === 'permissive') {
         if (emailSignalConfig.spfPermissive.enabled) {
-          const pts = emailSignalConfig.spfPermissive.score; score += pts
-          sig('spfPermissive', pts, domainLower)
-          reasons.push(`Email domain SPF allows all senders (+all / ?all): ${domainLower} (+${pts})`)
+          const pts = emailSignalConfig.spfPermissive.score
+          add('spfPermissive', pts, `Email domain SPF allows all senders (+all / ?all): ${domainLower} (+${pts})`, domainLower)
         }
       }
       if (dmarc === 'missing') {
         if (emailSignalConfig.dmarcMissing.enabled) {
-          const pts = emailSignalConfig.dmarcMissing.score; score += pts
-          sig('dmarcMissing', pts, domainLower)
-          reasons.push(`Email domain has no DMARC policy: ${domainLower} (+${pts})`)
+          const pts = emailSignalConfig.dmarcMissing.score
+          add('dmarcMissing', pts, `Email domain has no DMARC policy: ${domainLower} (+${pts})`, domainLower)
         }
       } else if (dmarc === 'none') {
         if (emailSignalConfig.dmarcPolicyNone.enabled) {
-          const pts = emailSignalConfig.dmarcPolicyNone.score; score += pts
-          sig('dmarcPolicyNone', pts, domainLower)
-          reasons.push(`Email domain DMARC policy is p=none (monitoring only): ${domainLower} (+${pts})`)
+          const pts = emailSignalConfig.dmarcPolicyNone.score
+          add('dmarcPolicyNone', pts, `Email domain DMARC policy is p=none (monitoring only): ${domainLower} (+${pts})`, domainLower)
         }
       }
       if (emailSignalConfig.domainUnreachable.enabled && !domainReachable) {
-        const pts = emailSignalConfig.domainUnreachable.score; score += pts
-        sig('domainUnreachable', pts, domainLower)
-        reasons.push(`Email domain does not respond on HTTPS: ${domainLower} (+${pts})`)
+        const pts = emailSignalConfig.domainUnreachable.score
+        add('domainUnreachable', pts, `Email domain does not respond on HTTPS: ${domainLower} (+${pts})`, domainLower)
       }
     }
   }
@@ -292,24 +262,22 @@ export function scoreEmailSignals(params: {
   // the digits live in "123example", not "mail".
   const sld = domainLabels[sldIndex] ?? ''
   if (emailSignalConfig.domainNumbers.enabled && /\d{2,}/.test(sld)) {
-    const pts = emailSignalConfig.domainNumbers.score; score += pts
-    sig('domainNumbers', pts, domainLower)
-    reasons.push(`Email domain contains numbers (+${pts})`)
+    const pts = emailSignalConfig.domainNumbers.score
+    add('domainNumbers', pts, `Email domain contains numbers (+${pts})`, domainLower)
   }
   if ((subdomainOpts?.enabled ?? true) && subdomainCount > 0 && !TOP_EMAIL_DOMAINS.has(domainLower)) {
-    const pts = subdomainCount * (subdomainOpts?.score ?? 25); score += pts
-    sig('subdomain', pts, String(subdomainCount))
-    reasons.push(`Email domain has ${subdomainCount} subdomain${subdomainCount > 1 ? 's' : ''} (+${pts})`)
+    const pts = subdomainCount * (subdomainOpts?.score ?? 25)
+    add('subdomain', pts, `Email domain has ${subdomainCount} subdomain${subdomainCount > 1 ? 's' : ''} (+${pts})`, String(subdomainCount))
   }
 
   if (emailSignalConfig.localDigits.enabled) {
     const s = emailSignalConfig.localDigits.score
     if (/\d{6,}/.test(localPart)) {
-      score += s; sig('localDigits', s); reasons.push(`Email local part contains 6+ consecutive digits (+${s})`)
+      add('localDigits', s, `Email local part contains 6+ consecutive digits (+${s})`)
     } else if (/\d{4,}/.test(localPart)) {
-      const pts = Math.round(s * 0.67); score += pts; sig('localDigits', pts); reasons.push(`Email local part contains 4+ consecutive digits (+${pts})`)
+      const pts = Math.round(s * 0.67); add('localDigits', pts, `Email local part contains 4+ consecutive digits (+${pts})`)
     } else if (/\d{2,}/.test(localPart)) {
-      const pts = Math.round(s * 0.33); score += pts; sig('localDigits', pts); reasons.push(`Email local part contains consecutive digits (+${pts})`)
+      const pts = Math.round(s * 0.33); add('localDigits', pts, `Email local part contains consecutive digits (+${pts})`)
     }
   }
 
@@ -317,9 +285,8 @@ export function scoreEmailSignals(params: {
   if (emailSignalConfig.localVowelRatio.enabled && localLetters.length >= 6) {
     const localVowels = (localLetters.match(/[aeiou]/gi) ?? []).length
     if (localVowels / localLetters.length < 0.1) {
-      const pts = emailSignalConfig.localVowelRatio.score; score += pts
-      sig('localVowelRatio', pts)
-      reasons.push(`Email local part has very few vowels (+${pts})`)
+      const pts = emailSignalConfig.localVowelRatio.score
+      add('localVowelRatio', pts, `Email local part has very few vowels (+${pts})`)
     }
   }
 
@@ -329,16 +296,14 @@ export function scoreEmailSignals(params: {
     const inboxPts = emailSignalConfig.sharedMailbox?.enabled && sameInbox > 0
       ? matchTierScore(effectiveMatchTiers(emailSignalConfig.sharedMailbox, 'sharedMailbox'), sameInbox) : 0
     if (inboxPts > 0) {
-      score += inboxPts
-      sig('sharedMailbox', inboxPts, String(sameInbox))
-      reasons.push(`Email reaches the same inbox as ${otherAccounts(sameInbox)} in this scan batch (+${inboxPts})`)
+      add('sharedMailbox', inboxPts, `Email reaches the same inbox as ${otherAccounts(sameInbox)} in this scan batch (+${inboxPts})`, String(sameInbox))
     }
     // The built-in list too: a custom provider list missing gmail.com mustn't make every Gmail user "shared".
     const key = emailDomainKey(email)
     // A throwaway domain is shared by unrelated people, whether or not its own checks are on.
     const throwaway = isDisposableDomain(key ?? '') || isAltDisposableDomain(key ?? '')
       || (customDisposable != null && isDomainInSet(key ?? '', customDisposable))
-      || signals.some((s) => DISPOSABLE_SIGNALS.has(s.key))
+      || result.signals.some((s) => DISPOSABLE_SIGNALS.has(s.key))
     const sharable = key && !isAlias && !TOP_EMAIL_DOMAINS.has(key) && !commonProviderSet.has(key) && !throwaway
     // Other inboxes, not accounts: +tag variants of one inbox are one person, and sharedMailbox's.
     const inboxes = sharable ? batch.domains.get(key) : undefined
@@ -346,11 +311,9 @@ export function scoreEmailSignals(params: {
     const domainPts = emailSignalConfig.sharedEmailDomain?.enabled && sameDomain > 0
       ? matchTierScore(effectiveMatchTiers(emailSignalConfig.sharedEmailDomain, 'sharedEmailDomain'), sameDomain) : 0
     if (domainPts > 0) {
-      score += domainPts
-      sig('sharedEmailDomain', domainPts, String(sameDomain))
-      reasons.push(`Uncommon email domain ${key} used by ${otherInboxes(sameDomain)} in this scan batch (+${domainPts})`)
+      add('sharedEmailDomain', domainPts, `Uncommon email domain ${key} used by ${otherInboxes(sameDomain)} in this scan batch (+${domainPts})`, String(sameDomain))
     }
   }
 
-  return { score, reasons, signals }
+  return result
 }

@@ -4,8 +4,7 @@ import { matchKnownVpsHost, isHostingUsageType } from './scanner-constants.js'
 import type { IpqsIpResult } from './scanner-dns.js'
 import type { ScoringOptions } from './scanner-types.js'
 import { effectiveMatchTiers, matchTierScore, type IpSignalsConfig } from '../shared/scanner-signal-configs.js'
-import type { ScoredSignal } from '../shared/scanner-action-types.js'
-import type { SignalKey } from '../shared/scanner-signal-labels.js'
+import { createSignalTally, type SignalScore } from './scanner-signal-tally.js'
 
 // Group IPv6 addresses by /64 prefix (an ISP's per-customer allocation;
 // the lower 64 bits rotate per session). IPv4 and malformed input fall
@@ -156,20 +155,16 @@ export function scoreIpSignals(params: {
   // the scan batch's subnets and this account's id in it; absent for a single-account check
   seenSubnets?: SubnetBatch
   accountId?: string
-}): { score: number; reasons: string[]; signals: ScoredSignal[] } {
+}): SignalScore {
   const {
     ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts, ipSignalConfig, ipVendor, ipHistory = [], ipCountries = [], seenSubnets, accountId,
   } = params
   const vendorName = ipVendor === 'abuseipdb' ? 'AbuseIPDB' : 'IPQualityScore'
-  let score = 0
-  const reasons: string[] = []
-  const signals: ScoredSignal[] = []
-  const sig = (key: SignalKey, s: number, detail?: string) => signals.push({ key, score: s, detail })
+  const { result, add, note } = createSignalTally()
 
   if (isTorExit && ipSignalConfig.torExit.enabled) {
-    const pts = ipSignalConfig.torExit.score; score += pts
-    sig('torExit', pts)
-    reasons.push(`Signup IP is a known Tor exit node (+${pts})`)
+    const pts = ipSignalConfig.torExit.score
+    add('torExit', pts, `Signup IP is a known Tor exit node (+${pts})`)
   }
 
   // AbuseIPDB whitelists major vetted providers. Suppress the
@@ -177,28 +172,24 @@ export function scoreIpSignals(params: {
   // facts (hosting, geo, Tor-exit, shared-IP) still score.
   const whitelisted = ipqsIp?.is_whitelisted === true
   if (whitelisted) {
-    reasons.push(`Signup IP is ${vendorName}-whitelisted; reputation penalties suppressed`)
+    note(`Signup IP is ${vendorName}-whitelisted; reputation penalties suppressed`)
   }
 
   if (ip && ipqsIp && !whitelisted) {
     const iOpts = opts.ipqsIp
     if (iOpts?.bot.enabled !== false && ipqsIp.bot_status) {
-      const pts = iOpts?.bot.score ?? 35; score += pts
-      sig('ipqsBot', pts)
-      reasons.push(`IP is associated with bot activity per ${vendorName} (+${pts})`)
+      const pts = iOpts?.bot.score ?? 35
+      add('ipqsBot', pts, `IP is associated with bot activity per ${vendorName} (+${pts})`)
     }
     if (iOpts?.fraudScore.enabled !== false) {
       const hit = (iOpts?.fraudScore.bands ?? DEFAULT_IP_FRAUD_BANDS).find((b) => ipqsIp.fraud_score >= b.threshold)
       if (hit) {
-        score += hit.score
-        sig('ipqsIpFraudScore', hit.score, String(ipqsIp.fraud_score))
-        reasons.push(`IP fraud score ≥${hit.threshold} per ${vendorName} (${ipqsIp.fraud_score}/100) (+${hit.score})`)
+        add('ipqsIpFraudScore', hit.score, `IP fraud score ≥${hit.threshold} per ${vendorName} (${ipqsIp.fraud_score}/100) (+${hit.score})`, String(ipqsIp.fraud_score))
       }
     }
     if (iOpts?.proxy.enabled !== false && ipqsIp.proxy && !isTorExit) {
-      const pts = iOpts?.proxy.score ?? 15; score += pts
-      sig('ipqsProxy', pts)
-      reasons.push(`IP is a known proxy per ${vendorName} (+${pts})`)
+      const pts = iOpts?.proxy.score ?? 15
+      add('ipqsProxy', pts, `IP is a known proxy per ${vendorName} (+${pts})`)
     }
     if (iOpts?.vpn.enabled !== false && ipqsIp.vpn && !isTorExit) {
       // A known-passive VPN is weaker evidence than an active one, so
@@ -207,9 +198,9 @@ export function scoreIpSignals(params: {
       // Emit even at 0 pts, so an enabled "show but don't count" signal
       // still records its chip and reason.
       const pts = Math.round(full * (ipqsIp.active_vpn === false ? PASSIVE_ANON_DISCOUNT : 1))
-      score += pts
-      sig('ipqsVpn', pts, ipqsIp.active_vpn === true ? 'active' : ipqsIp.active_vpn === false ? 'passive' : undefined)
-      reasons.push(`IP is a known VPN per ${vendorName}${ipqsIp.active_vpn === true ? ' (active)' : ipqsIp.active_vpn === false ? ' (inactive)' : ''} (+${pts})`)
+      add('ipqsVpn', pts,
+        `IP is a known VPN per ${vendorName}${ipqsIp.active_vpn === true ? ' (active)' : ipqsIp.active_vpn === false ? ' (inactive)' : ''} (+${pts})`,
+        ipqsIp.active_vpn === true ? 'active' : ipqsIp.active_vpn === false ? 'passive' : undefined)
     }
     if (iOpts?.recentAbuse.enabled !== false && ipqsIp.recent_abuse) {
       // Scale by severity: IPQS reports an abuse_velocity bucket,
@@ -219,14 +210,12 @@ export function scoreIpSignals(params: {
       const weight = recentAbuseWeight(ipqsIp)
       // Emit even at 0 pts, so the abuse flag is never silently dropped.
       const pts = Math.round(full * weight)
-      score += pts
       const detail = ipqsIp.abuse_velocity
         ?? (ipqsIp.total_reports != null ? `${ipqsIp.total_reports} reports` : undefined)
-      sig('ipqsIpRecentAbuse', pts, detail)
       const qualifier = ipqsIp.abuse_velocity
         ? ` (${ipqsIp.abuse_velocity} velocity)`
         : (ipqsIp.total_reports != null ? ` (${ipqsIp.total_reports} reports from ${ipqsIp.distinct_reporters ?? '?'} users)` : '')
-      reasons.push(`IP has recent abuse history per ${vendorName}${qualifier} (+${pts})`)
+      add('ipqsIpRecentAbuse', pts, `IP has recent abuse history per ${vendorName}${qualifier} (+${pts})`, detail)
     }
   }
 
@@ -242,26 +231,21 @@ export function scoreIpSignals(params: {
       const kwMatch = matchKnownVpsHost(ipqsIp.isp, ipqsIp.domain, ipqsIp.hostnames, opts.knownVpsHostKeywords)
       const asnBlocked = ipqsIp.asn != null && (opts.asnBlocklist?.includes(ipqsIp.asn) ?? false)
       if (kwMatch) {
-        score += pts
-        sig('knownVpsHost', pts, ipqsIp.isp ?? ipqsIp.domain ?? kwMatch)
-        reasons.push(`Signup IP belongs to a known VPS/hosting provider (${ipqsIp.isp ?? ipqsIp.domain ?? kwMatch}) per ${vendorName} (+${pts})`)
+        const host = ipqsIp.isp ?? ipqsIp.domain ?? kwMatch
+        add('knownVpsHost', pts, `Signup IP belongs to a known VPS/hosting provider (${host}) per ${vendorName} (+${pts})`, host)
       } else if (isHostingUsageType(ipqsIp.usage_type)) {
-        score += pts
-        sig('knownVpsHost', pts, ipqsIp.usage_type ?? undefined)
-        reasons.push(`Signup IP is a datacenter/hosting address (${ipqsIp.usage_type}) per ${vendorName} (+${pts})`)
+        add('knownVpsHost', pts, `Signup IP is a datacenter/hosting address (${ipqsIp.usage_type}) per ${vendorName} (+${pts})`, ipqsIp.usage_type ?? undefined)
       } else if (asnBlocked) {
-        score += pts
-        sig('knownVpsHost', pts, `AS${ipqsIp.asn}`)
-        reasons.push(`Signup IP is on a blocklisted network (AS${ipqsIp.asn}) per ${vendorName} (+${pts})`)
+        add('knownVpsHost', pts, `Signup IP is on a blocklisted network (AS${ipqsIp.asn}) per ${vendorName} (+${pts})`, `AS${ipqsIp.asn}`)
       }
     }
     if (iOpts?.country.enabled && ipqsIp.country_code) {
       const entry = iOpts.country.entries.find((e) => e.code === ipqsIp.country_code)
       const countryScore = entry ? entry.score : iOpts.country.defaultScore
       if (countryScore != null) {
-        score += countryScore
-        sig('ipqsCountry', countryScore, ipqsIp.country_code)
-        reasons.push(`Signup IP country ${countryFlag(ipqsIp.country_code)} ${ipqsIp.country_code} per ${vendorName} (${formatSignedScore(countryScore)})`)
+        add('ipqsCountry', countryScore,
+          `Signup IP country ${countryFlag(ipqsIp.country_code)} ${ipqsIp.country_code} per ${vendorName} (${formatSignedScore(countryScore)})`,
+          ipqsIp.country_code)
       }
     }
     // Mobile carrier connections are expensive to automate, so they're
@@ -270,9 +254,7 @@ export function scoreIpSignals(params: {
     // unrelated reuse-count signal.
     if (ipSignalConfig.mobileNetwork.enabled && ipqsIp.mobile === true) {
       const pts = ipSignalConfig.mobileNetwork.score
-      score -= pts
-      sig('mobileNetwork', -pts)
-      reasons.push(`Signup IP is on a mobile network (real-person signal) (-${pts})`)
+      add('mobileNetwork', -pts, `Signup IP is on a mobile network (real-person signal) (-${pts})`)
     }
   }
 
@@ -291,13 +273,8 @@ export function scoreIpSignals(params: {
     }
     const pts = sharedIpScore(maxCount, ipSignalConfig.sharedIp.score)
     if (pts > 0) {
-      score += pts
-      sig('sharedIp', pts, maxBucket ?? undefined)
-      if (maxCount === 2) {
-        reasons.push(`IP shared with another account in this scan batch (${maxBucket}) (+${pts})`)
-      } else {
-        reasons.push(`IP shared with ${maxCount - 1} other accounts in this scan batch (${maxBucket}) (+${pts})`)
-      }
+      const who = maxCount === 2 ? 'another account' : `${maxCount - 1} other accounts`
+      add('sharedIp', pts, `IP shared with ${who} in this scan batch (${maxBucket}) (+${pts})`, maxBucket ?? undefined)
     }
   }
 
@@ -307,10 +284,8 @@ export function scoreIpSignals(params: {
   if (subnetHit) {
     const pts = matchTierScore(effectiveMatchTiers(ipSignalConfig.sharedSubnet, 'sharedSubnet'), subnetHit.others)
     if (pts > 0) {
-      score += pts
-      sig('sharedSubnet', pts, subnetHit.subnet)
       const who = subnetHit.others === 1 ? 'another account' : `${subnetHit.others} other accounts`
-      reasons.push(`IP subnet ${subnetHit.subnet} used by ${who} on a different IP in this scan batch (+${pts})`)
+      add('sharedSubnet', pts, `IP subnet ${subnetHit.subnet} used by ${who} on a different IP in this scan batch (+${pts})`, subnetHit.subnet)
     }
   }
 
@@ -326,9 +301,9 @@ export function scoreIpSignals(params: {
     }
     const hit = matchCountBand(multipleIps.bands, candidateBuckets.map((b) => ({ key: b, usedAt: lastUsed.get(b) ?? null })))
     if (hit) {
-      score += hit.band.score
-      sig('multipleIps', hit.band.score, `${hit.keys.length}${windowSuffix(hit.band)}`)
-      reasons.push(`Account has used ${hit.keys.length} different IPs${windowSuffix(hit.band)} (≥${hit.band.count}) (+${hit.band.score})`)
+      add('multipleIps', hit.band.score,
+        `Account has used ${hit.keys.length} different IPs${windowSuffix(hit.band)} (≥${hit.band.count}) (+${hit.band.score})`,
+        `${hit.keys.length}${windowSuffix(hit.band)}`)
     }
   }
 
@@ -336,14 +311,14 @@ export function scoreIpSignals(params: {
   if (multipleCountries?.enabled) {
     const hit = matchCountBand(multipleCountries.bands, ipCountries.map((c) => ({ key: c.country, usedAt: c.usedAt })))
     if (hit) {
-      score += hit.band.score
-      sig('multipleCountries', hit.band.score, hit.keys.join(', ') + windowSuffix(hit.band))
       const list = hit.keys.map((c) => `${countryFlag(c)} ${c}`).join(', ')
-      reasons.push(`Account IPs span ${hit.keys.length} countries${windowSuffix(hit.band)} (${list}) per ${vendorName} (+${hit.band.score})`)
+      add('multipleCountries', hit.band.score,
+        `Account IPs span ${hit.keys.length} countries${windowSuffix(hit.band)} (${list}) per ${vendorName} (+${hit.band.score})`,
+        hit.keys.join(', ') + windowSuffix(hit.band))
     }
   }
 
-  return { score, reasons, signals }
+  return result
 }
 
 // Continuous power law over accounts sharing an IP bucket: a household

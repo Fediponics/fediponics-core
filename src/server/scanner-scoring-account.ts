@@ -7,8 +7,7 @@ import { compileRegexGroup, type CompiledKeywordPattern } from '../shared/scanne
 import type { AdminAccount, MastodonStatus, ScoringOptions } from './scanner-types.js'
 import { effectiveMatchTiers, matchTierScore } from '../shared/scanner-signal-configs.js'
 import type { AccountSignalsConfig, ActivitySignalsConfig, PostSignalsConfig } from '../shared/scanner-signal-configs.js'
-import type { ScoredSignal } from '../shared/scanner-action-types.js'
-import type { SignalKey } from '../shared/scanner-signal-labels.js'
+import { createSignalTally, type SignalScore, type SignalTally } from './scanner-signal-tally.js'
 
 const HTML_ENTITIES: Record<string, string> = {
   '&quot;': '"', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&apos;': "'", '&nbsp;': ' ',
@@ -192,16 +191,13 @@ export function scoreAccountSignals(params: {
   firstFollowing: { acct: string } | null
   seenDisplayNames: Map<string, number>
   inviteBatch?: InviteRequestBatch
-}): { score: number; reasons: string[]; signals: ScoredSignal[] } {
+}): SignalScore {
   const {
     account, posts, instanceLanguage, timezone, opts,
     accountSignalConfig, activitySignalConfig, postSignalConfig, firstFollowing, seenDisplayNames,
     inviteBatch = EMPTY_INVITE_BATCH,
   } = params
-  let score = 0
-  const reasons: string[] = []
-  const signals: ScoredSignal[] = []
-  const sig = (key: SignalKey, s: number, detail?: string) => signals.push({ key, score: s, detail })
+  const { result, add } = createSignalTally()
   const homoglyphMatchingEnabled = opts.homoglyphMatching?.enabled ?? true
 
   const createdAt = new Date(account.created_at).getTime()
@@ -212,32 +208,28 @@ export function scoreAccountSignals(params: {
   const noAvatar = account.approved && !hasProfileImage(account.account.avatar)
   const noAvatarOpts = opts.noAvatar
   if ((noAvatarOpts?.enabled ?? true) && noAvatar && accountAgeMs > 24 * 60 * 60 * 1000) {
-    const pts = noAvatarOpts?.score ?? 10; score += pts
-    sig('noAvatar', pts)
-    reasons.push(`No profile picture after 24+ hours (+${pts})`)
+    const pts = noAvatarOpts?.score ?? 10
+    add('noAvatar', pts, `No profile picture after 24+ hours (+${pts})`)
   } else if ((noAvatarOpts?.enabled ?? true) && noAvatar && accountAgeMs > 20 * 60 * 1000) {
-    const pts = Math.round((noAvatarOpts?.score ?? 10) / 2); score += pts
-    sig('noAvatar', pts)
-    reasons.push(`No profile picture after 20+ min (+${pts})`)
+    const pts = Math.round((noAvatarOpts?.score ?? 10) / 2)
+    add('noAvatar', pts, `No profile picture after 20+ min (+${pts})`)
   }
 
   // Bots come pre-configured
   if (accountSignalConfig.earlyAvatar.enabled && hasProfileImage(account.account.avatar) && accountAgeMs < 60_000) {
-    const pts = accountSignalConfig.earlyAvatar.score; score += pts
-    sig('earlyAvatar', pts)
-    reasons.push(`Avatar set within 1 min of account creation (+${pts})`)
+    const pts = accountSignalConfig.earlyAvatar.score
+    add('earlyAvatar', pts, `Avatar set within 1 min of account creation (+${pts})`)
   }
 
   if (accountSignalConfig.earlyLinks.enabled && account.account.fields.length >= 2) {
     const s = accountSignalConfig.earlyLinks.score
+    const n = account.account.fields.length
     if (accountAgeMs < 60_000) {
-      const pts = s * account.account.fields.length; score += pts
-      sig('earlyLinks', pts, String(account.account.fields.length))
-      reasons.push(`${account.account.fields.length} profile links added within 1 min of account creation (+${pts})`)
+      const pts = s * n
+      add('earlyLinks', pts, `${n} profile links added within 1 min of account creation (+${pts})`, String(n))
     } else if (accountAgeMs < 4 * 60_000) {
-      const pts = Math.round(s * 0.42 * account.account.fields.length); score += pts
-      sig('earlyLinks', pts, String(account.account.fields.length))
-      reasons.push(`${account.account.fields.length} profile links added within 4 mins of account creation (+${pts})`)
+      const pts = Math.round(s * 0.42 * n)
+      add('earlyLinks', pts, `${n} profile links added within 4 mins of account creation (+${pts})`, String(n))
     }
   }
 
@@ -245,27 +237,23 @@ export function scoreAccountSignals(params: {
   if (bio.length === 0) {
     const emptyBioOpts = opts.emptyBio
     if ((emptyBioOpts?.enabled ?? true) && account.approved && accountAgeMs > 20 * 60 * 1000) {
-      const pts = emptyBioOpts?.score ?? 8; score += pts
-      sig('emptyBio', pts)
-      reasons.push(`Empty bio after 20+ min (+${pts})`)
+      const pts = emptyBioOpts?.score ?? 8
+      add('emptyBio', pts, `Empty bio after 20+ min (+${pts})`)
     }
   } else {
     if (accountSignalConfig.earlyBio.enabled && accountAgeMs < 60_000) {
-      const pts = accountSignalConfig.earlyBio.score; score += pts
-      sig('earlyBio', pts)
-      reasons.push(`Bio added within 1 min of account creation (+${pts})`)
+      const pts = accountSignalConfig.earlyBio.score
+      add('earlyBio', pts, `Bio added within 1 min of account creation (+${pts})`)
     }
     const bioLetters = bio.replace(/[^a-z]/gi, '')
     if (bioLetters.length >= 8) {
       const bioVowels = (bioLetters.match(/[aeiou]/gi) ?? []).length
       if (accountSignalConfig.bioRandomChars.enabled && bioVowels / bioLetters.length < 0.1) {
-        const pts = accountSignalConfig.bioRandomChars.score; score += pts
-        sig('bioRandomChars', pts)
-        reasons.push(`Bio looks like random characters (very few vowels) (+${pts})`)
+        const pts = accountSignalConfig.bioRandomChars.score
+        add('bioRandomChars', pts, `Bio looks like random characters (very few vowels) (+${pts})`)
       } else if (accountSignalConfig.bioConsonantRun.enabled && /[bcdfghjklmnpqrstvwxyz]{6,}/i.test(bio)) {
-        const pts = accountSignalConfig.bioConsonantRun.score; score += pts
-        sig('bioConsonantRun', pts)
-        reasons.push(`Bio contains long consonant run (looks randomly generated) (+${pts})`)
+        const pts = accountSignalConfig.bioConsonantRun.score
+        add('bioConsonantRun', pts, `Bio contains long consonant run (looks randomly generated) (+${pts})`)
       }
     }
   }
@@ -280,9 +268,7 @@ export function scoreAccountSignals(params: {
       const detected = ISO6393_TO_6391[detected639_3] ?? null
       const pts = opts.languageCheck?.score ?? accountSignalConfig.languageMismatch.score
       if (detected && detected !== instanceLanguage) {
-        score += pts
-        sig('languageMismatch', pts, detected)
-        reasons.push(`Bio/reason language (${detected}) doesn't match instance language (${instanceLanguage}) (+${pts})`)
+        add('languageMismatch', pts, `Bio/reason language (${detected}) doesn't match instance language (${instanceLanguage}) (+${pts})`, detected)
       }
     }
   }
@@ -297,24 +283,21 @@ export function scoreAccountSignals(params: {
     if (BIO_EMAIL_RE.test(bio)) contactTypes++
     if (PHONE_RE.test(bio)) contactTypes++
     if (contactTypes >= 2) {
-      const pts = accountSignalConfig.bioContactInfo.score; score += pts
-      sig('bioContactInfo', pts, String(contactTypes))
-      reasons.push(`Bio bundles ${contactTypes} contact methods (website/email/phone) (+${pts})`)
+      const pts = accountSignalConfig.bioContactInfo.score
+      add('bioContactInfo', pts, `Bio bundles ${contactTypes} contact methods (website/email/phone) (+${pts})`, String(contactTypes))
     }
   }
 
   if (accountSignalConfig.botSelfReport.enabled && account.account.bot) {
-    const pts = accountSignalConfig.botSelfReport.score; score += pts
-    sig('botSelfReport', pts)
-    reasons.push(`Account self-identifies as a bot (+${pts})`)
+    const pts = accountSignalConfig.botSelfReport.score
+    add('botSelfReport', pts, `Account self-identifies as a bot (+${pts})`)
   }
 
   const noHeader = account.approved && !hasProfileImage(account.account.header)
   const noHeaderOpts = opts.noHeader
   if ((noHeaderOpts?.enabled ?? true) && noHeader && accountAgeMs > 24 * 60 * 60 * 1000) {
-    const pts = noHeaderOpts?.score ?? 5; score += pts
-    sig('noHeader', pts)
-    reasons.push(`No header/banner image after 24+ hours (+${pts})`)
+    const pts = noHeaderOpts?.score ?? 5
+    add('noHeader', pts, `No header/banner image after 24+ hours (+${pts})`)
   }
 
   const displayName = account.account.display_name ?? ''
@@ -326,9 +309,8 @@ export function scoreAccountSignals(params: {
     if (accountSignalConfig.displayNameUrl.enabled) {
       const r = displayNameMatcher.test(/https?:\/\/\S+/)
       if (r.matched) {
-        const pts = accountSignalConfig.displayNameUrl.score; score += pts
-        sig('displayNameUrl', pts)
-        reasons.push(`Display name contains a URL${marker(r.homoglyph)} (+${pts})`)
+        const pts = accountSignalConfig.displayNameUrl.score
+        add('displayNameUrl', pts, `Display name contains a URL${marker(r.homoglyph)} (+${pts})`)
       }
     }
     if (accountSignalConfig.displayNameCaps.enabled) {
@@ -336,16 +318,14 @@ export function scoreAccountSignals(params: {
       // lowercasing, so all-caps detection still works against `ＡＡＡＡ` or `АААА`.
       const dnLetters = normalizeKeepCase(displayName).replace(/[^a-zA-Z]/g, '')
       if (dnLetters.length >= 4 && dnLetters === dnLetters.toUpperCase()) {
-        const pts = accountSignalConfig.displayNameCaps.score; score += pts
-        sig('displayNameCaps', pts)
-        reasons.push(`Display name is all-caps (+${pts})`)
+        const pts = accountSignalConfig.displayNameCaps.score
+        add('displayNameCaps', pts, `Display name is all-caps (+${pts})`)
       }
     }
     const emojiMatches = displayName.match(/\p{Emoji_Presentation}|\p{Extended_Pictographic}/gu) ?? []
     if (accountSignalConfig.displayNameEmoji.enabled && emojiMatches.length > 4) {
-      const pts = accountSignalConfig.displayNameEmoji.score; score += pts
-      sig('displayNameEmoji', pts, String(emojiMatches.length))
-      reasons.push(`Display name has excessive emoji (${emojiMatches.length}) (+${pts})`)
+      const pts = accountSignalConfig.displayNameEmoji.score
+      add('displayNameEmoji', pts, `Display name has excessive emoji (${emojiMatches.length}) (+${pts})`, String(emojiMatches.length))
     }
   }
 
@@ -373,18 +353,16 @@ export function scoreAccountSignals(params: {
     if (paymentEnabled) {
       const r = fieldsMatcher.test(paymentRe!)
       if (r.matched) {
-        const pts = paymentOpts?.score ?? 20; score += pts
-        sig('fieldsPaymentLink', pts)
-        reasons.push(`Profile fields contain payment/fundraising platform link${marker(r.homoglyph)} (+${pts})`)
+        const pts = paymentOpts?.score ?? 20
+        add('fieldsPaymentLink', pts, `Profile fields contain payment/fundraising platform link${marker(r.homoglyph)} (+${pts})`)
         fired = true
       }
     }
     if (!fired && commercialEnabled) {
       const r = fieldsMatcher.test(commercialRe!)
       if (r.matched) {
-        const pts = commercialOpts?.score ?? 8; score += pts
-        sig('fieldsCommercialLink', pts)
-        reasons.push(`Profile fields contain commercial platform link${marker(r.homoglyph)} (+${pts})`)
+        const pts = commercialOpts?.score ?? 8
+        add('fieldsCommercialLink', pts, `Profile fields contain commercial platform link${marker(r.homoglyph)} (+${pts})`)
       }
     }
   }
@@ -393,16 +371,16 @@ export function scoreAccountSignals(params: {
   if (activitySignalConfig.followingFast.enabled) {
     const s = activitySignalConfig.followingFast.score
     if (accountAgeMs < 60 * 60 * 1000 && following_count >= 40) {
-      score += s; sig('followingFast', s, String(following_count)); reasons.push(`Following ${following_count} accounts within first hour of registration (+${s})`)
+      add('followingFast', s, `Following ${following_count} accounts within first hour of registration (+${s})`, String(following_count))
     } else if (accountAgeMs < 24 * 60 * 60 * 1000 && following_count > 300) {
-      const pts = Math.round(s * 0.75); score += pts; sig('followingFast', pts, String(following_count)); reasons.push(`Following ${following_count} accounts within first 24 hours (+${pts})`)
+      const pts = Math.round(s * 0.75)
+      add('followingFast', pts, `Following ${following_count} accounts within first 24 hours (+${pts})`, String(following_count))
     }
   }
 
   if (activitySignalConfig.firstFollowBskyBridgy.enabled && firstFollowing?.acct === 'bsky.brid.gy@bsky.brid.gy') {
-    const pts = activitySignalConfig.firstFollowBskyBridgy.score; score += pts
-    sig('firstFollowBskyBridgy', pts)
-    reasons.push(`First account followed is the Bluesky bridge bot (@bsky.brid.gy@bsky.brid.gy) (+${pts})`)
+    const pts = activitySignalConfig.firstFollowBskyBridgy.score
+    add('firstFollowBskyBridgy', pts, `First account followed is the Bluesky bridge bot (@bsky.brid.gy@bsky.brid.gy) (+${pts})`)
   }
 
   // ── Business/commercial signals ───────────────────────────────────────────
@@ -430,12 +408,11 @@ export function scoreAccountSignals(params: {
     const plain = displayNameMatcher.test(BUSINESS_PLAIN)
     const dotted = displayNameMatcher.test(BUSINESS_DOTTED)
     if (plain.matched || dotted.matched) {
-      const pts = accountSignalConfig.displayNameBusiness.score; score += pts
-      sig('displayNameBusiness', pts)
+      const pts = accountSignalConfig.displayNameBusiness.score
       const homoglyphOnly = !(
         (plain.matched && !plain.homoglyph) || (dotted.matched && !dotted.homoglyph)
       )
-      reasons.push(`Display name contains business entity suffix (Ltd, LLC, GmbH, etc.)${marker(homoglyphOnly)} (+${pts})`)
+      add('displayNameBusiness', pts, `Display name contains business entity suffix (Ltd, LLC, GmbH, etc.)${marker(homoglyphOnly)} (+${pts})`)
     }
   }
 
@@ -445,22 +422,16 @@ export function scoreAccountSignals(params: {
     // `count` includes this account; tiers count the others.
     const pts = matchTierScore(effectiveMatchTiers(accountSignalConfig.sharedDisplayName, 'sharedDisplayName'), count - 1)
     if (pts > 0) {
-      score += pts
-      sig('sharedDisplayName', pts)
-      if (count === 2) {
-        reasons.push(`Display name shared with another account in this scan batch ("${displayName}") (+${pts})`)
-      } else {
-        reasons.push(`Display name shared with ${count - 1} other accounts in this scan batch ("${displayName}") (+${pts})`)
-      }
+      const who = count === 2 ? 'another account' : `${count - 1} other accounts`
+      add('sharedDisplayName', pts, `Display name shared with ${who} in this scan batch ("${displayName}") (+${pts})`)
     }
   }
 
   if (accountSignalConfig.profilePrice.enabled) {
     const r = contentPlusFieldsMatcher.test(/[$€£¥₹₩₺₽]\s*\d+|\d+\s*[$€£¥₹₩₺₽]/)
     if (r.matched) {
-      const pts = accountSignalConfig.profilePrice.score; score += pts
-      sig('profilePrice', pts)
-      reasons.push(`Profile/post contains price/currency pattern${marker(r.homoglyph)} (+${pts})`)
+      const pts = accountSignalConfig.profilePrice.score
+      add('profilePrice', pts, `Profile/post contains price/currency pattern${marker(r.homoglyph)} (+${pts})`)
     }
   }
 
@@ -471,9 +442,8 @@ export function scoreAccountSignals(params: {
   if (accountSignalConfig.profilePhone.enabled) {
     const r = contentMatcher.test(PHONE_RE)
     if (r.matched) {
-      const pts = accountSignalConfig.profilePhone.score; score += pts
-      sig('profilePhone', pts)
-      reasons.push(`Profile/post contains phone number${marker(r.homoglyph)} (+${pts})`)
+      const pts = accountSignalConfig.profilePhone.score
+      add('profilePhone', pts, `Profile/post contains phone number${marker(r.homoglyph)} (+${pts})`)
     }
   }
 
@@ -481,18 +451,16 @@ export function scoreAccountSignals(params: {
   if (accountSignalConfig.profileBusinessEmoji.enabled) {
     const r = contentPlusFieldsMatcher.test(/[\u{1F4B0}\u{1F4B8}\u{1F6D2}\u{1F6CD}\u{1F4E6}\u{1F4C8}\u{1F4CA}\u{1F4BC}\u{1F3EA}\u{1F3EC}\u{1F3E2}]/u)
     if (r.matched) {
-      const pts = accountSignalConfig.profileBusinessEmoji.score; score += pts
-      sig('profileBusinessEmoji', pts)
-      reasons.push(`Profile/post contains commercial/business emoji (+${pts})`)
+      const pts = accountSignalConfig.profileBusinessEmoji.score
+      add('profileBusinessEmoji', pts, `Profile/post contains commercial/business emoji (+${pts})`)
     }
   }
 
   if (commercialEnabled && accountSignalConfig.commercialPromo.enabled) {
     const r = contentMatcher.test(commercialRe!)
     if (r.matched) {
-      const pts = accountSignalConfig.commercialPromo.score; score += pts
-      sig('commercialPromo', pts)
-      reasons.push(`Profile/post contains cross-platform promotion link (Shopify, etc.)${marker(r.homoglyph)} (+${pts})`)
+      const pts = accountSignalConfig.commercialPromo.score
+      add('commercialPromo', pts, `Profile/post contains cross-platform promotion link (Shopify, etc.)${marker(r.homoglyph)} (+${pts})`)
     }
   }
 
@@ -503,9 +471,8 @@ export function scoreAccountSignals(params: {
   if (paymentEnabled && accountSignalConfig.profilePaymentLink.enabled) {
     const r = contentMatcher.test(paymentRe!)
     if (r.matched) {
-      const pts = accountSignalConfig.profilePaymentLink.score; score += pts
-      sig('profilePaymentLink', pts)
-      reasons.push(`Profile/post contains payment/fundraising platform link${marker(r.homoglyph)} (+${pts})`)
+      const pts = accountSignalConfig.profilePaymentLink.score
+      add('profilePaymentLink', pts, `Profile/post contains payment/fundraising platform link${marker(r.homoglyph)} (+${pts})`)
     }
   }
 
@@ -514,11 +481,10 @@ export function scoreAccountSignals(params: {
     // tell wherever they appear, and neither the invite-request nor the fields* signals look for them.
     const invMatches = contentPlusFieldsTextRaw.match(INVISIBLE_CHARS_DETECT_RE)
     if (invMatches && invMatches.length > 0) {
-      const pts = accountSignalConfig.invisibleChars.score; score += pts
-      const codepoints = [...new Set(invMatches.map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`))]
+      const pts = accountSignalConfig.invisibleChars.score
+      const codepoints = [...new Set(invMatches.map((c) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`))].join(', ')
       const plural = invMatches.length > 1 ? 's' : ''
-      sig('invisibleChars', pts, codepoints.join(', '))
-      reasons.push(`Profile/post contains ${invMatches.length} invisible/zero-width character${plural} (${codepoints.join(', ')}) (+${pts})`)
+      add('invisibleChars', pts, `Profile/post contains ${invMatches.length} invisible/zero-width character${plural} (${codepoints}) (+${pts})`, codepoints)
     }
   }
 
@@ -545,9 +511,9 @@ export function scoreAccountSignals(params: {
       .filter((s): s is typeof s & { hit: { threshold: number; score: number } } => s.hit !== undefined)
     if (scored.length > 0) {
       const best = scored.reduce((a, b) => (b.hit.score > a.hit.score ? b : a))
-      score += best.hit.score
-      sig('decorativeScript', best.hit.score, `${best.pct}%`)
-      reasons.push(`${best.where} is ${best.pct}% decorative/stylized Unicode letters (e.g. ${best.stats.samples.join('')}) (+${best.hit.score})`)
+      add('decorativeScript', best.hit.score,
+        `${best.where} is ${best.pct}% decorative/stylized Unicode letters (e.g. ${best.stats.samples.join('')}) (+${best.hit.score})`,
+        `${best.pct}%`)
     }
   }
 
@@ -564,14 +530,14 @@ export function scoreAccountSignals(params: {
     const r = pattern.kind === 'native' ? matcher.match(pattern.value) : matcher.matchRe2(pattern.value)
     if (!r.matches.length) return
     const pts = scorePerMatch * r.matches.length
-    score += pts
     const uniqueArr = [...new Set(r.matches.map((m) => m.toLowerCase()))]
     // pattern.kind is only ever 're2' for a regex-mode custom group; commercial
     // lists always compile to a native RegExp, so this can't fire for those.
     const regexNote = pattern.kind === 're2' ? ' (with regex)' : ''
     const phrase = kind === 'commercial' ? `${label} commercial keywords` : `"${label}"${regexNote} keywords`
-    sig(kind === 'commercial' ? 'commercialKeyword' : 'customKeyword', pts, label)
-    reasons.push(`Profile/post contains ${phrase} x${r.matches.length}: ${uniqueArr.join(', ')}${marker(r.homoglyph)} (${pts < 0 ? pts : `+${pts}`})`)
+    add(kind === 'commercial' ? 'commercialKeyword' : 'customKeyword', pts,
+      `Profile/post contains ${phrase} x${r.matches.length}: ${uniqueArr.join(', ')}${marker(r.homoglyph)} (${pts < 0 ? pts : `+${pts}`})`,
+      label)
   }
 
   // Builds (and caches by targets combo) a matcher scoped to the fields a custom
@@ -636,16 +602,14 @@ export function scoreAccountSignals(params: {
   }
 
   if (accountSignalConfig.noDisplayName.enabled && account.approved && !displayName.trim()) {
-    const pts = accountSignalConfig.noDisplayName.score; score += pts
-    sig('noDisplayName', pts)
-    reasons.push(`No display name set (+${pts})`)
+    const pts = accountSignalConfig.noDisplayName.score
+    add('noDisplayName', pts, `No display name set (+${pts})`)
   }
 
   const noPostsOpts = opts.noPosts
   if (account.account.statuses_count === 0 && (noPostsOpts?.enabled ?? true) && accountAgeMs > 20 * 60 * 1000) {
-    const pts = noPostsOpts?.score ?? 5; score += pts
-    sig('noPosts', pts)
-    reasons.push(`Zero posts after 20+ min (+${pts})`)
+    const pts = noPostsOpts?.score ?? 5
+    add('noPosts', pts, `Zero posts after 20+ min (+${pts})`)
   }
 
   // ── Activity timing signals ───────────────────────────────────────────────
@@ -657,9 +621,8 @@ export function scoreAccountSignals(params: {
       const hour = parseInt(parts.find((p) => p.type === 'hour')?.value ?? '12', 10)
       const nightOpts = opts.nightSignup
       if ((nightOpts?.enabled ?? true) && hour >= 1 && hour <= 6) {
-        const pts = nightOpts?.score ?? 35; score += pts
-        sig('nightSignup', pts, String(hour))
-        reasons.push(`Account created in the middle of the night (${hour}:xx in ${timezone}) (+${pts})`)
+        const pts = nightOpts?.score ?? 35
+        add('nightSignup', pts, `Account created in the middle of the night (${hour}:xx in ${timezone}) (+${pts})`, String(hour))
       }
     } catch {
       // Invalid timezone — skip
@@ -677,9 +640,10 @@ export function scoreAccountSignals(params: {
     const firstPostMs = new Date(oldestPost.created_at).getTime() - createdAt
     const firstPostMinutes = firstPostMs / (1000 * 60)
     if (firstPostMinutes < 2) {
-      score += s; sig('earlyPost', s); reasons.push(`Posted within ${Math.round(firstPostMinutes)} min of registration (scripted behaviour) (+${s})`)
+      add('earlyPost', s, `Posted within ${Math.round(firstPostMinutes)} min of registration (scripted behaviour) (+${s})`)
     } else if (firstPostMinutes < 10) {
-      const pts = Math.round(s * 0.48); score += pts; sig('earlyPost', pts); reasons.push(`Posted within ${Math.round(firstPostMinutes)} min of registration (+${pts})`)
+      const pts = Math.round(s * 0.48)
+      add('earlyPost', pts, `Posted within ${Math.round(firstPostMinutes)} min of registration (+${pts})`)
     }
   }
 
@@ -688,23 +652,57 @@ export function scoreAccountSignals(params: {
     const s = activitySignalConfig.postRate.score
     if (accountAgeHours > 0) {
       const postsPerHour = statuses_count / accountAgeHours
+      const rate = postsPerHour.toFixed(1)
       if (postsPerHour > 20) {
-        const pts = Math.round(s * 0.71); score += pts; sig('postRate', pts, postsPerHour.toFixed(1)); reasons.push(`Very high post rate: ${postsPerHour.toFixed(1)} posts/hr (+${pts})`)
+        const pts = Math.round(s * 0.71)
+        add('postRate', pts, `Very high post rate: ${rate} posts/hr (+${pts})`, rate)
       } else if (postsPerHour > 10) {
-        const pts = Math.round(s * 0.34); score += pts; sig('postRate', pts, postsPerHour.toFixed(1)); reasons.push(`High post rate: ${postsPerHour.toFixed(1)} posts/hr (+${pts})`)
+        const pts = Math.round(s * 0.34)
+        add('postRate', pts, `High post rate: ${rate} posts/hr (+${pts})`, rate)
       }
     } else if (statuses_count > 10) {
-      score += s; sig('postRate', s, String(statuses_count)); reasons.push(`${statuses_count} posts within first hour of registration (+${s})`)
+      add('postRate', s, `${statuses_count} posts within first hour of registration (+${s})`, String(statuses_count))
     }
   }
 
+  scoreInviteRequestSignals(account, activitySignalConfig, inviteBatch, add)
+
+  // Real users rarely click a confirmation link that fast; bots often bypass it
+  const ageSeconds = (Date.now() - createdAt) / 1000
+  if (activitySignalConfig.fastConfirmation.enabled && account.confirmed && ageSeconds < 60) {
+    const s = activitySignalConfig.fastConfirmation.score
+    const pts = ageSeconds < 5 ? s : ageSeconds < 15 ? Math.round(s * 0.48) : ageSeconds < 30 ? Math.round(s * 0.24) : Math.max(1, Math.round(s * 0.08))
+    add('fastConfirmation', pts, `Email confirmed within ${Math.round(ageSeconds)}s of account creation (+${pts})`)
+  }
+
+  const unconfirmedEmailOpts = opts.unconfirmedEmail
+  if (unconfirmedEmailOpts?.enabled && !account.confirmed) {
+    // Bands are sorted by hours descending (see buildScoringOptions), so the
+    // first match is the highest tier the account's age has crossed.
+    const hit = unconfirmedEmailOpts.bands.find((b) => accountAgeHours >= b.hours)
+    if (hit) {
+      add('unconfirmedEmail', hit.score, `Email still unconfirmed after ${formatHoursPeriod(hit.hours)}+ (+${hit.score})`)
+    }
+  }
+
+  scorePostSignals({ posts, postSignalConfig, following_count, username, paymentEnabled, paymentRe, homoglyphMatchingEnabled }, add)
+
+  return result
+}
+
+// Signup-reason signals, including the cross-account ones that need the whole scan batch.
+function scoreInviteRequestSignals(
+  account: AdminAccount,
+  activitySignalConfig: ActivitySignalsConfig,
+  inviteBatch: InviteRequestBatch,
+  add: SignalTally['add'],
+): void {
   if (!account.invite_request?.trim()) {
     // Only suspicious when the instance actually asked for a reason — on
     // open-registration instances every account legitimately has none.
     if (activitySignalConfig.inviteRequestEmpty.enabled && inviteBatch.registrationMode === 'approval') {
-      const pts = activitySignalConfig.inviteRequestEmpty.score; score += pts
-      sig('inviteRequestEmpty', pts)
-      reasons.push(`No reason given on an approval-required signup (+${pts})`)
+      const pts = activitySignalConfig.inviteRequestEmpty.score
+      add('inviteRequestEmpty', pts, `No reason given on an approval-required signup (+${pts})`)
     }
   } else {
     // Open/closed-mode web signups have no reason field, so any reason came via the API.
@@ -712,44 +710,39 @@ export function scoreAccountSignals(params: {
     const mode = inviteBatch.registrationMode
     const noField = activitySignalConfig.inviteRequestNoField.enabled && (mode === 'open' || mode === 'closed') && account.approved
     if (noField) {
-      const pts = activitySignalConfig.inviteRequestNoField.score; score += pts
-      sig('inviteRequestNoField', pts, mode)
-      reasons.push(`Reason given on a signup with no reason field (registrations: ${mode}) (+${pts})`)
+      const pts = activitySignalConfig.inviteRequestNoField.score
+      add('inviteRequestNoField', pts, `Reason given on a signup with no reason field (registrations: ${mode}) (+${pts})`, mode)
     }
-    const req = normalizeForMatching(account.invite_request)
+    // No nested quantifiers below, and Mastodon caps the reason at 420 characters.
+    const req = normalizeForMatching(account.invite_request)  // nosemgrep: ajinabraham.njsscan.dos.regex_dos.regex_dos
     // Edge case: NFKD can expand ligatures (ﬃ → ffi), so a 9-char request
     // containing them may normalize past the threshold and miss the "short"
     // signal. Tradeoff accepted; nobody types ligatures into invite requests.
     // Low-effort checks are skipped when noField fired: one bot reason shouldn't score twice.
     if (!noField) {
       if (activitySignalConfig.inviteRequestShort.enabled && req.length < 10) {
-        const pts = activitySignalConfig.inviteRequestShort.score; score += pts
-        sig('inviteRequestShort', pts)
-        reasons.push(`Very short invite request text (+${pts})`)
+        const pts = activitySignalConfig.inviteRequestShort.score
+        add('inviteRequestShort', pts, `Very short invite request text (+${pts})`)
       } else if (activitySignalConfig.inviteRequestTooShort.enabled && req.length < 25) {
-        const pts = activitySignalConfig.inviteRequestTooShort.score; score += pts
-        sig('inviteRequestTooShort', pts)
-        reasons.push(`Short, low-effort invite request text (+${pts})`)
+        const pts = activitySignalConfig.inviteRequestTooShort.score
+        add('inviteRequestTooShort', pts, `Short, low-effort invite request text (+${pts})`)
       }
     }
     if (!noField && activitySignalConfig.inviteRequestRepeats.enabled && /(.)\1{3,}/.test(req)) {
-      const pts = activitySignalConfig.inviteRequestRepeats.score; score += pts
-      sig('inviteRequestRepeats', pts)
-      reasons.push(`Repeated characters in invite request (+${pts})`)
+      const pts = activitySignalConfig.inviteRequestRepeats.score
+      add('inviteRequestRepeats', pts, `Repeated characters in invite request (+${pts})`)
     }
     if (!noField && activitySignalConfig.inviteRequestEqualsUsername.enabled && req.trim() === normalizeForMatching(account.username)) {
-      const pts = activitySignalConfig.inviteRequestEqualsUsername.score; score += pts
-      sig('inviteRequestEqualsUsername', pts)
-      reasons.push(`Invite request text matches the username (+${pts})`)
+      const pts = activitySignalConfig.inviteRequestEqualsUsername.score
+      add('inviteRequestEqualsUsername', pts, `Invite request text matches the username (+${pts})`)
     }
     if (activitySignalConfig.inviteRequestPromoKeywords.enabled) {
       const kw = req.match(INVITE_PROMO_RE)
       const hasUrl = INVITE_URL_RE.test(req)
       if (kw || hasUrl) {
-        const pts = activitySignalConfig.inviteRequestPromoKeywords.score; score += pts
+        const pts = activitySignalConfig.inviteRequestPromoKeywords.score
         const what = kw ? `promotional keyword ("${kw[0]}")` : 'a link'
-        sig('inviteRequestPromoKeywords', pts, kw ? kw[0] : 'link')
-        reasons.push(`Invite request contains ${what} (+${pts})`)
+        add('inviteRequestPromoKeywords', pts, `Invite request contains ${what} (+${pts})`, kw ? kw[0] : 'link')
       }
     }
 
@@ -770,54 +763,41 @@ export function scoreAccountSignals(params: {
         ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestNearDuplicate, 'inviteRequestNearDuplicate'), nearCount - 1) : 0
       // Identical text shares a skeleton too, so only the higher of the two counts.
       if (exactPts > 0 && exactPts >= nearPts) {
-        score += exactPts
-        sig('inviteRequestDuplicate', exactPts, String(exactCount))
-        reasons.push(exactCount >= 3
+        add('inviteRequestDuplicate', exactPts, exactCount >= 3
           ? `Identical invite request reused by ${exactCount} accounts in this scan batch (+${exactPts})`
-          : `Identical invite request shared with another account in this scan batch (+${exactPts})`)
+          : `Identical invite request shared with another account in this scan batch (+${exactPts})`,
+        String(exactCount))
       } else if (nearPts > 0) {
-        score += nearPts
-        sig('inviteRequestNearDuplicate', nearPts, String(nearCount))
         // The near-duplicate tiers can outscore exact ones, so say when some matches are identical.
         const identical = exactCount >= 2 ? `, ${exactCount - 1} of them identical` : ''
-        reasons.push(nearCount >= 3
+        add('inviteRequestNearDuplicate', nearPts, nearCount >= 3
           ? `Near-identical invite request to ${nearCount - 1} other accounts in this scan batch${identical} (+${nearPts})`
-          : `Near-identical invite request to another account in this scan batch${identical ? ' (identical)' : ''} (+${nearPts})`)
+          : `Near-identical invite request to another account in this scan batch${identical ? ' (identical)' : ''} (+${nearPts})`,
+        String(nearCount))
       }
       if (activitySignalConfig.inviteRequestBurst.enabled && cluster && exactCount >= 3
           && cluster.maxTime - cluster.minTime <= INVITE_BURST_WINDOW_MS) {
-        const pts = activitySignalConfig.inviteRequestBurst.score; score += pts
+        const pts = activitySignalConfig.inviteRequestBurst.score
         const mins = Math.round((cluster.maxTime - cluster.minTime) / 60000)
-        sig('inviteRequestBurst', pts, String(exactCount))
-        reasons.push(`Reused invite request from a signup burst (${exactCount} accounts within ${mins} min) (+${pts})`)
+        add('inviteRequestBurst', pts, `Reused invite request from a signup burst (${exactCount} accounts within ${mins} min) (+${pts})`, String(exactCount))
       }
     }
   }
+}
 
-  // Real users rarely click a confirmation link that fast; bots often bypass it
-  const ageSeconds = (Date.now() - createdAt) / 1000
-  if (activitySignalConfig.fastConfirmation.enabled && account.confirmed && ageSeconds < 60) {
-    const s = activitySignalConfig.fastConfirmation.score
-    const pts = ageSeconds < 5 ? s : ageSeconds < 15 ? Math.round(s * 0.48) : ageSeconds < 30 ? Math.round(s * 0.24) : Math.max(1, Math.round(s * 0.08))
-    score += pts
-    sig('fastConfirmation', pts)
-    reasons.push(`Email confirmed within ${Math.round(ageSeconds)}s of account creation (+${pts})`)
-  }
-
-  const unconfirmedEmailOpts = opts.unconfirmedEmail
-  if (unconfirmedEmailOpts?.enabled && !account.confirmed) {
-    // Bands are sorted by hours descending (see buildScoringOptions), so the
-    // first match is the highest tier the account's age has crossed.
-    const hit = unconfirmedEmailOpts.bands.find((b) => accountAgeHours >= b.hours)
-    if (hit) {
-      score += hit.score
-      sig('unconfirmedEmail', hit.score)
-      reasons.push(`Email still unconfirmed after ${formatHoursPeriod(hit.hours)}+ (+${hit.score})`)
-    }
-  }
-
-  // ── Post content signals ──────────────────────────────────────────────────
-
+// Signals from the sampled recent posts (up to 20).
+function scorePostSignals(
+  { posts, postSignalConfig, following_count, username, paymentEnabled, paymentRe, homoglyphMatchingEnabled }: {
+    posts: MastodonStatus[]
+    postSignalConfig: PostSignalsConfig
+    following_count: number
+    username: string
+    paymentEnabled: boolean
+    paymentRe: RegExp | null
+    homoglyphMatchingEnabled: boolean
+  },
+  add: SignalTally['add'],
+): void {
   if (posts.length > 0) {
     try {
       const cleaned = posts.map((p) => cleanHtml(p.content))
@@ -828,49 +808,50 @@ export function scoreAccountSignals(params: {
       // slip through. Below a handful of posts, any exact repeat is already unusual.
       const smallSampleRepeat = texts.length <= 5 && unique.size < texts.length
       if (postSignalConfig.duplicatePosts.enabled && (unique.size < texts.length * 0.5 || smallSampleRepeat)) {
-        const pts = postSignalConfig.duplicatePosts.score; score += pts
+        const pts = postSignalConfig.duplicatePosts.score
         // If normalization collapsed more posts than simple lowercasing did, the
         // dedup signal was strengthened by catching homoglyph-rotated reposts.
         const uniqueSimple = new Set(cleaned.map((c) => c.toLowerCase()))
         const homoglyph = unique.size < uniqueSimple.size
-        sig('duplicatePosts', pts)
-        reasons.push(`${texts.length - unique.size} duplicate posts out of ${texts.length} sampled${marker(homoglyph)} (+${pts})`)
+        add('duplicatePosts', pts, `${texts.length - unique.size} duplicate posts out of ${texts.length} sampled${marker(homoglyph)} (+${pts})`)
       }
 
       const avgTags = posts.reduce((sum, p) => sum + p.tags.length, 0) / posts.length
       if (postSignalConfig.hashtagSpam.enabled) {
         const s = postSignalConfig.hashtagSpam.score
+        const avg = avgTags.toFixed(1)
         if (avgTags > 10) {
-          score += s; sig('hashtagSpam', s, avgTags.toFixed(1)); reasons.push(`Excessive hashtag use: avg ${avgTags.toFixed(1)} tags/post (+${s})`)
+          add('hashtagSpam', s, `Excessive hashtag use: avg ${avg} tags/post (+${s})`, avg)
         } else if (avgTags > 5) {
-          const pts = Math.round(s * 0.48); score += pts; sig('hashtagSpam', pts, avgTags.toFixed(1)); reasons.push(`High hashtag use: avg ${avgTags.toFixed(1)} tags/post (+${pts})`)
+          const pts = Math.round(s * 0.48)
+          add('hashtagSpam', pts, `High hashtag use: avg ${avg} tags/post (+${pts})`, avg)
         }
       }
 
       const avgMentions = posts.reduce((sum, p) => sum + p.mentions.length, 0) / posts.length
       if (postSignalConfig.mentionSpam.enabled) {
         const s = postSignalConfig.mentionSpam.score
+        const avg = avgMentions.toFixed(1)
         if (avgMentions > 5) {
-          score += s; sig('mentionSpam', s, avgMentions.toFixed(1)); reasons.push(`Excessive mentions: avg ${avgMentions.toFixed(1)} mentions/post (+${s})`)
+          add('mentionSpam', s, `Excessive mentions: avg ${avg} mentions/post (+${s})`, avg)
         } else if (avgMentions > 2) {
-          const pts = Math.round(s * 0.48); score += pts; sig('mentionSpam', pts, avgMentions.toFixed(1)); reasons.push(`High mention rate: avg ${avgMentions.toFixed(1)} mentions/post (+${pts})`)
+          const pts = Math.round(s * 0.48)
+          add('mentionSpam', pts, `High mention rate: avg ${avg} mentions/post (+${pts})`, avg)
         }
       }
 
       if (postSignalConfig.paymentLink.enabled && paymentEnabled) {
         const r = makeDualMatcher(cleaned.join(' '), { homoglyphMatchingEnabled }).match(paymentRe!)
         if (r.matches.length) {
-          const pts = postSignalConfig.paymentLink.score; score += pts
-          sig('paymentLink', pts)
-          reasons.push(`Post contains payment/fundraising platform link (${r.matches[0].trim()})${marker(r.homoglyph)} (+${pts})`)
+          const pts = postSignalConfig.paymentLink.score
+          add('paymentLink', pts, `Post contains payment/fundraising platform link (${r.matches[0].trim()})${marker(r.homoglyph)} (+${pts})`)
         }
       }
 
       const urlOnlyCount = texts.filter((t) => /^https?:\/\/\S+$/.test(t)).length
       if (postSignalConfig.urlOnly.enabled && urlOnlyCount > posts.length * 0.7) {
-        const pts = postSignalConfig.urlOnly.score; score += pts
-        sig('urlOnly', pts, `${urlOnlyCount}/${posts.length}`)
-        reasons.push(`${urlOnlyCount}/${posts.length} sampled posts contain only a URL (+${pts})`)
+        const pts = postSignalConfig.urlOnly.score
+        add('urlOnly', pts, `${urlOnlyCount}/${posts.length} sampled posts contain only a URL (+${pts})`, `${urlOnlyCount}/${posts.length}`)
       }
 
       if (postSignalConfig.burstPosting.enabled && posts.length >= 5) {
@@ -879,9 +860,10 @@ export function scoreAccountSignals(params: {
         const windowMs = Math.max(...timestamps) - Math.min(...timestamps)
         const windowMinutes = windowMs / (1000 * 60)
         if (windowMinutes < 2) {
-          score += s; sig('burstPosting', s); reasons.push(`${posts.length} posts sent within ${windowMinutes.toFixed(1)} min (burst posting) (+${s})`)
+          add('burstPosting', s, `${posts.length} posts sent within ${windowMinutes.toFixed(1)} min (burst posting) (+${s})`)
         } else if (windowMinutes < 10) {
-          const pts = Math.round(s * 0.48); score += pts; sig('burstPosting', pts); reasons.push(`${posts.length} posts sent within ${windowMinutes.toFixed(1)} min (+${pts})`)
+          const pts = Math.round(s * 0.48)
+          add('burstPosting', pts, `${posts.length} posts sent within ${windowMinutes.toFixed(1)} min (+${pts})`)
         }
       }
 
@@ -900,11 +882,14 @@ export function scoreAccountSignals(params: {
           const s = postSignalConfig.strangerReplies.score
           const replyRatio = replyCount / posts.length
           if (replyRatio === 1) {
-            score += s; sig('strangerReplies', s, String(replyCount))
-            reasons.push(`All ${replyCount} sampled posts are replies to ${replyTargets.size} different accounts despite following zero accounts (+${s})`)
+            add('strangerReplies', s,
+              `All ${replyCount} sampled posts are replies to ${replyTargets.size} different accounts despite following zero accounts (+${s})`,
+              String(replyCount))
           } else if (replyRatio >= 0.5) {
-            const pts = Math.round(s * 0.5); score += pts; sig('strangerReplies', pts, String(replyCount))
-            reasons.push(`${replyCount}/${posts.length} sampled posts are replies to ${replyTargets.size} different accounts despite following zero accounts (+${pts})`)
+            const pts = Math.round(s * 0.5)
+            add('strangerReplies', pts,
+              `${replyCount}/${posts.length} sampled posts are replies to ${replyTargets.size} different accounts despite following zero accounts (+${pts})`,
+              String(replyCount))
           }
         }
       }
@@ -916,15 +901,12 @@ export function scoreAccountSignals(params: {
           ? posts.find((p) => p.application?.name && appNameKey(p.application.name) === userKey)?.application
           : undefined
         if (app) {
-          const pts = postSignalConfig.appNamedAfterUsername.score; score += pts
-          sig('appNamedAfterUsername', pts, app.name)
-          reasons.push(`Posts from an app named after the username ("${app.name}") (+${pts})`)
+          const pts = postSignalConfig.appNamedAfterUsername.score
+          add('appNamedAfterUsername', pts, `Posts from an app named after the username ("${app.name}") (+${pts})`, app.name)
         }
       }
     } catch {
       // Ignore — posts unavailable
     }
   }
-
-  return { score, reasons, signals }
 }
