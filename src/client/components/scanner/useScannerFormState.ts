@@ -166,3 +166,5 @@ export function useScannerFormState() {
     buildPayload: () => payloadFromForm(form),
   }
 }
+
+export type ScannerFormHandle = ReturnType<typeof useScannerFormState>
