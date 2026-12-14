@@ -301,6 +301,99 @@ async function moderatorSuspensions(
   return { upserts, unsuspended }
 }
 
+// Mastodon requests a scan of `toScore` may make, plus the interactive reserve.
+function scanRequestBudget(
+  toScore: AdminAccount[],
+  { firstFollowEnabled, inviteChainEnabled, dryRun, realRunListingBudget }:
+    { firstFollowEnabled: boolean; inviteChainEnabled: boolean; dryRun: boolean; realRunListingBudget: number },
+): number {
+  // Reserve 100 requests for the interactive session. The scoring pass makes
+  // up to 2 Mastodon requests per account (statuses + first-following) —
+  // counted below by mirroring scoreAccount's fetch conditions — and a real
+  // run may add 1 action POST per account.
+  const scoringFetches = toScore.reduce((n, a) =>
+    n +
+    (a.account.statuses_count > 0 ? 1 : 0) +
+    (firstFollowEnabled && a.account.following_count > 0 ? 1 : 0), 0)
+  const inviteChainBudget = inviteChainEnabled ? toScore.length : 0
+  const actionBudget = dryRun ? 0 : toScore.length
+  return scoringFetches + actionBudget + INTERACTIVE_RESERVE + inviteChainBudget + realRunListingBudget
+}
+
+type RealRunSignals = ReturnType<typeof batchFrequencies> & { inviteBatch: ReturnType<typeof buildInviteRequestBatch> }
+
+// An account a real run wouldn't list is scored as if it had joined that batch.
+function batchSignalsFor(realRunSignals: RealRunSignals, realRunIds: Set<string>, a: AdminAccount): RealRunSignals {
+  if (realRunIds.has(a.id)) return realRunSignals
+  const freq = {
+    seenIps: new Map(realRunSignals.seenIps),
+    seenDisplayNames: new Map(realRunSignals.seenDisplayNames),
+    batchUsernames: [...realRunSignals.batchUsernames],
+    emailBatch: copyEmailBatch(realRunSignals.emailBatch),
+    seenSubnets: copySubnetBatch(realRunSignals.seenSubnets),
+  }
+  addFrequencies(freq, a)
+  return { ...freq, inviteBatch: withInviteRequest(realRunSignals.inviteBatch, a) }
+}
+
+interface ScannedAccountOutcome {
+  ipqs_api_calls: number
+  ipqs_cache_hits: number
+  service_errors?: string[]
+  scopeError: boolean
+  didAction: boolean
+  action: Action
+  previewEntry: DryRunEntry
+}
+
+function tallyScanResults(scanResults: ScannedAccountOutcome[]) {
+  let actioned = 0, silenced = 0, frozen = 0, suspended = 0, rejected = 0, approved = 0
+  let ipqsApiCalls = 0
+  let ipqsCacheHits = 0
+  const allServiceErrors = new Set<string>()
+  const preview: DryRunEntry[] = []
+  let scopeErrorSeen = false
+  for (const r of scanResults) {
+    ipqsApiCalls += r.ipqs_api_calls
+    ipqsCacheHits += r.ipqs_cache_hits
+    r.service_errors?.forEach((e) => allServiceErrors.add(e))
+    if (r.scopeError) scopeErrorSeen = true
+    if (r.didAction && r.action === 'approved') approved++
+    else if (r.didAction) {
+      actioned++
+      if (r.action === 'silenced') silenced++
+      else if (r.action === 'frozen') frozen++
+      else if (r.action === 'suspended') suspended++
+      else if (r.action === 'rejected') rejected++
+    }
+    preview.push(r.previewEntry)
+  }
+  const serviceErrors = allServiceErrors.size > 0 ? [...allServiceErrors] : undefined
+  return { actioned, silenced, frozen, suspended, rejected, approved, ipqsApiCalls, ipqsCacheHits, serviceErrors, preview, scopeErrorSeen }
+}
+
+// Logs or reports a failed full scan, and returns the message shown for it.
+function scanErrorMessage(instanceId: string, err: unknown): string {
+  if (err instanceof RateLimitError) {
+    noteRateLimited(instanceId, err)
+    return `Mastodon returned 429 (rate limited). Scanner paused — resumes after window reset.`
+  }
+  if (err instanceof Error && err.name === 'TimeoutError') {
+    console.warn(`[scanner:${instanceId}] ${err.message}`)
+    return `${err.message}. Will retry on next run.`
+  }
+  if (isInstanceUnavailableError(err)) {
+    console.warn(`[scanner:${instanceId}] ${(err as Error).message}`)
+    return `${(err as Error).message} (instance unavailable). Will retry on next run.`
+  }
+  console.error(`[scanner:${instanceId}] Scan error:`, err)
+  Sentry.withScope(scope => {
+    scope.setTag('instanceId', String(instanceId))
+    Sentry.captureException(err)
+  })
+  return err instanceof Error ? err.message : 'Unknown error'
+}
+
 export async function runScan(instanceId: string, dryRun = false, options: RunScanOptions = {}): Promise<ScanRunResult> {
   const state = getState(instanceId)
   const empty: ScanRunResult = { checked: 0, actioned: 0, dry_run: dryRun, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0 }
@@ -396,20 +489,14 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
 
-    // Reserve 100 requests for the interactive session. The scoring pass makes
-    // up to 2 Mastodon requests per account (statuses + first-following) —
-    // counted below by mirroring scoreAccount's fetch conditions — and a real
-    // run may add 1 action POST per account.
-    const firstFollowEnabled = (scoringOptions.activitySignals ?? DEFAULT_ACTIVITY_SIGNALS).firstFollowBskyBridgy.enabled
-    const scoringFetches = toScore.reduce((n, a) =>
-      n +
-      (a.account.statuses_count > 0 ? 1 : 0) +
-      (firstFollowEnabled && a.account.following_count > 0 ? 1 : 0), 0)
-    const inviteChainBudget = config.misc_signals.inviteChain.enabled ? toScore.length : 0
-    const actionBudget = dryRun ? 0 : toScore.length
     // Narrowed dry runs also fetch the real-run listing, unless it's the same request.
     const realRunListingBudget = narrowedListing && toScore.length > 0 && listingPath !== realRunListingPath ? 1 : 0
-    const needed = scoringFetches + actionBudget + INTERACTIVE_RESERVE + inviteChainBudget + realRunListingBudget
+    const needed = scanRequestBudget(toScore, {
+      firstFollowEnabled: (scoringOptions.activitySignals ?? DEFAULT_ACTIVITY_SIGNALS).firstFollowBskyBridgy.enabled,
+      inviteChainEnabled: config.misc_signals.inviteChain.enabled,
+      dryRun,
+      realRunListingBudget,
+    })
     const rl = getRateLimitForToken(access_token)
     if (rl && rl.remaining < needed) {
       state.rateLimitedUntil = new Date(rl.reset)
@@ -435,19 +522,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const realRunBatch = realRunListing ? realRunListing.filter(isRealRunCandidate) : toScan
     const realRunSignals = { ...batchFrequencies(realRunBatch), inviteBatch: buildInviteRequestBatch(realRunBatch, registrationMode) }
     const realRunIds = new Set(realRunBatch.map((a) => a.id))
-    // An account a real run wouldn't list is scored as if it had joined that batch.
-    const signalsFor = (a: AdminAccount) => {
-      if (realRunIds.has(a.id)) return realRunSignals
-      const freq = {
-        seenIps: new Map(realRunSignals.seenIps),
-        seenDisplayNames: new Map(realRunSignals.seenDisplayNames),
-        batchUsernames: [...realRunSignals.batchUsernames],
-        emailBatch: copyEmailBatch(realRunSignals.emailBatch),
-        seenSubnets: copySubnetBatch(realRunSignals.seenSubnets),
-      }
-      addFrequencies(freq, a)
-      return { ...freq, inviteBatch: withInviteRequest(realRunSignals.inviteBatch, a) }
-    }
     await resolveInviteChain(scoringOptions, instanceId, toScore, instance_url, access_token)
 
     // Unique id per non-dry run so per-account upserts tag rows with this
@@ -472,7 +546,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // So recordReinstatement doesn't log the same unsuspension again.
     for (const id of unsuspended) allLatestActionsByAccount.set(id, { action: 'unsuspended', source: 'admin' })
     const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
-      const { seenIps, seenDisplayNames, batchUsernames, emailBatch, seenSubnets, inviteBatch } = signalsFor(account)
+      const { seenIps, seenDisplayNames, batchUsernames, emailBatch, seenSubnets, inviteBatch } = batchSignalsFor(realRunSignals, realRunIds, account)
       const {
         net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
         service_errors, ip_country_code, dns, ip_reputation, email_reputation,
@@ -610,28 +684,10 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       await retractReversals(instanceId, instance_url, accounts, listedAfterId)
     }
 
-    let actioned = 0, silenced = 0, frozen = 0, suspended = 0, rejected = 0, approved = 0
-    let ipqsApiCalls = 0
-    let ipqsCacheHits = 0
-    const allServiceErrors = new Set<string>()
-    const preview: import('./scanner-types.js').DryRunEntry[] = []
-    let scopeErrorSeen = false
-    for (const r of scanResults) {
-      ipqsApiCalls += r.ipqs_api_calls
-      ipqsCacheHits += r.ipqs_cache_hits
-      r.service_errors?.forEach((e) => allServiceErrors.add(e))
-      if (r.scopeError) scopeErrorSeen = true
-      if (r.didAction && r.action === 'approved') approved++
-      else if (r.didAction) {
-        actioned++
-        if (r.action === 'silenced') silenced++
-        else if (r.action === 'frozen') frozen++
-        else if (r.action === 'suspended') suspended++
-        else if (r.action === 'rejected') rejected++
-      }
-      preview.push(r.previewEntry)
-    }
-    const serviceErrors = allServiceErrors.size > 0 ? [...allServiceErrors] : undefined
+    const {
+      actioned, silenced, frozen, suspended, rejected, approved,
+      ipqsApiCalls, ipqsCacheHits, serviceErrors, preview, scopeErrorSeen,
+    } = tallyScanResults(scanResults)
     // Dry runs never attempt actions, so skip — a dry run in between two
     // real runs must not reset the streak.
     if (!dryRun) {
@@ -664,24 +720,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       warnings: warnings.length > 0 ? warnings : undefined,
     }
   } catch (err) {
-    let errorMsg: string
-    if (err instanceof RateLimitError) {
-      noteRateLimited(instanceId, err)
-      errorMsg = `Mastodon returned 429 (rate limited). Scanner paused — resumes after window reset.`
-    } else if (err instanceof Error && err.name === 'TimeoutError') {
-      errorMsg = `${err.message}. Will retry on next run.`
-      console.warn(`[scanner:${instanceId}] ${err.message}`)
-    } else if (isInstanceUnavailableError(err)) {
-      errorMsg = `${(err as Error).message} (instance unavailable). Will retry on next run.`
-      console.warn(`[scanner:${instanceId}] ${(err as Error).message}`)
-    } else {
-      errorMsg = err instanceof Error ? err.message : 'Unknown error'
-      console.error(`[scanner:${instanceId}] Scan error:`, err)
-      Sentry.withScope(scope => {
-        scope.setTag('instanceId', String(instanceId))
-        Sentry.captureException(err)
-      })
-    }
+    const errorMsg = scanErrorMessage(instanceId, err)
     state.lastRunError = errorMsg
     return { ...empty, error: errorMsg }
   } finally {

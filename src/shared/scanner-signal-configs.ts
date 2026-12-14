@@ -502,29 +502,32 @@ export function changedChecks(prev: object, next: object): Record<string, unknow
   return Object.keys(out).length > 0 ? out : null
 }
 
-// Builds a sanitized {enabled?, score?} object, keeping the two
-// independent rather than requiring both valid before either is kept.
-// The 1-100 bound matches applyIntInRange from before this consolidation
-// — without it, an out-of-range score would skew the total risk score.
-function sanitizeSignalCheck(v: unknown): Record<string, unknown> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+type FieldCheck = (v: unknown) => boolean
+
+// Builds a sanitized {enabled?, ...fields} object, keeping each sub-field on
+// its own rather than requiring all valid before any is kept: a corrupt
+// bands array shouldn't also discard a valid enabled/disabled customization.
+function sanitizeCheckFields(v: unknown, fields: Record<string, FieldCheck>): Record<string, unknown> {
+  if (!isPlainObject(v)) return {}
   const out: Record<string, unknown> = {}
-  if ('enabled' in o && typeof o.enabled === 'boolean') out.enabled = o.enabled
-  if ('score' in o && typeof o.score === 'number' && o.score >= 1 && o.score <= 100) out.score = o.score
+  if ('enabled' in v && typeof v.enabled === 'boolean') out.enabled = v.enabled
+  for (const [key, isValid] of Object.entries(fields)) {
+    if (key in v && isValid(v[key])) out[key] = v[key]
+  }
   return out
 }
 
-// Same independence for banded checks: a corrupt bands array shouldn't
-// also discard a valid enabled/disabled customization, or vice versa.
-function sanitizeBandedCheck(v: unknown): Record<string, unknown> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
-  const out: Record<string, unknown> = {}
-  if ('enabled' in o && typeof o.enabled === 'boolean') out.enabled = o.enabled
-  if ('bands' in o && isFraudBandArray(o.bands)) out.bands = o.bands
-  return out
-}
+// The 1-100 bound matches applyIntInRange from before this consolidation
+// — without it, an out-of-range score would skew the total risk score.
+const isCheckScore: FieldCheck = (v) => typeof v === 'number' && v >= 1 && v <= 100
+const isCountryDefaultScore: FieldCheck = (v) =>
+  v === null || (typeof v === 'number' && v >= COUNTRY_SCORE_MIN && v <= COUNTRY_SCORE_MAX)
+
+const sanitizeSignalCheck = (v: unknown) => sanitizeCheckFields(v, { score: isCheckScore })
+const sanitizeBandedCheck = (v: unknown) => sanitizeCheckFields(v, { bands: isFraudBandArray })
 
 // These three build a *sanitized* partial object, keeping only sub-fields
 // that pass their own shape/range check. Deliberately field-level rather
@@ -534,9 +537,8 @@ function includeIfNonEmpty(out: Record<string, unknown>, key: string, sanitized:
   if (Object.keys(sanitized).length > 0) out[key] = sanitized
 }
 
-export function sanitizeIpqsEmailSignals(v: unknown): Partial<IpqsEmailSignalsConfig> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+export function sanitizeIpqsEmailSignals(o: unknown): Partial<IpqsEmailSignalsConfig> {
+  if (!isPlainObject(o)) return {}
   const out: Record<string, unknown> = {}
   for (const key of ['honeypot', 'spamTrap', 'disposable', 'recentAbuse', 'leaked'] as const) {
     if (key in o) includeIfNonEmpty(out, key, sanitizeSignalCheck(o[key]))
@@ -545,80 +547,44 @@ export function sanitizeIpqsEmailSignals(v: unknown): Partial<IpqsEmailSignalsCo
   return out as Partial<IpqsEmailSignalsConfig>
 }
 
-export function sanitizeIpqsIpSignals(v: unknown): Partial<IpqsIpSignalsConfig> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+export function sanitizeIpqsIpSignals(o: unknown): Partial<IpqsIpSignalsConfig> {
+  if (!isPlainObject(o)) return {}
   const out: Record<string, unknown> = {}
   for (const key of ['bot', 'proxy', 'vpn', 'recentAbuse'] as const) {
     if (key in o) includeIfNonEmpty(out, key, sanitizeSignalCheck(o[key]))
   }
   if ('fraudScore' in o) includeIfNonEmpty(out, 'fraudScore', sanitizeBandedCheck(o.fraudScore))
-  if ('country' in o && typeof o.country === 'object' && o.country !== null && !Array.isArray(o.country)) {
-    const co = o.country as Record<string, unknown>
-    const country: Record<string, unknown> = {}
-    if ('enabled' in co && typeof co.enabled === 'boolean') country.enabled = co.enabled
-    if ('entries' in co && isCountryEntryArray(co.entries)) country.entries = co.entries
-    if ('defaultScore' in co && (co.defaultScore === null || (typeof co.defaultScore === 'number' && co.defaultScore >= COUNTRY_SCORE_MIN && co.defaultScore <= COUNTRY_SCORE_MAX))) {
-      country.defaultScore = co.defaultScore
-    }
-    includeIfNonEmpty(out, 'country', country)
+  if ('country' in o) {
+    includeIfNonEmpty(out, 'country', sanitizeCheckFields(o.country, { entries: isCountryEntryArray, defaultScore: isCountryDefaultScore }))
   }
   return out as Partial<IpqsIpSignalsConfig>
 }
 
+// Misc checks with an {enabled, score} shape.
+const MISC_SCORED_CHECKS = [
+  'suspiciousTlds', 'commonTlds', 'subdomain', 'nightSignup', 'languageCheck',
+  'noAvatar', 'emptyBio', 'noHeader', 'noPosts', 'paymentDomains', 'commercialDomains', 'inviteChain',
+] as const satisfies readonly (keyof MiscSignalsConfig)[]
+
+// The other misc checks, with the fields each keeps beside `enabled`.
+const MISC_STRUCTURED_CHECKS = {
+  homoglyphMatching: {},
+  unconfirmedEmail: { bands: isUnconfirmedEmailBandArray },
+  decorativeScript: { bands: isDecorativeBandArray },
+  domainAge: { bands: isDomainAgeBandArray },
+  multipleIps: { bands: isIpCountBandArray },
+  multipleCountries: { bands: isIpCountBandArray },
+  mxCustomProviders: { entries: isMxProviderEntryArray },
+} satisfies Partial<Record<keyof MiscSignalsConfig, Record<string, FieldCheck>>>
+
 export function sanitizeMiscSignals(v: unknown): Partial<MiscSignalsConfig> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+  if (!isPlainObject(v)) return {}
   const out: Record<string, unknown> = {}
-  const plainKeys = [
-    'suspiciousTlds', 'commonTlds', 'subdomain', 'nightSignup', 'languageCheck',
-    'noAvatar', 'emptyBio', 'noHeader', 'noPosts', 'paymentDomains', 'commercialDomains', 'inviteChain',
-  ] as const
-  for (const key of plainKeys) {
-    if (key in o) includeIfNonEmpty(out, key, sanitizeSignalCheck(o[key]))
+  for (const key of MISC_SCORED_CHECKS) {
+    if (key in v) includeIfNonEmpty(out, key, sanitizeSignalCheck(v[key]))
   }
-  if ('homoglyphMatching' in o && typeof o.homoglyphMatching === 'object' && o.homoglyphMatching !== null && !Array.isArray(o.homoglyphMatching)) {
-    const ho = o.homoglyphMatching as Record<string, unknown>
-    const homoglyphMatching: Record<string, unknown> = {}
-    if ('enabled' in ho && typeof ho.enabled === 'boolean') homoglyphMatching.enabled = ho.enabled
-    includeIfNonEmpty(out, 'homoglyphMatching', homoglyphMatching)
-  }
-  if ('unconfirmedEmail' in o && typeof o.unconfirmedEmail === 'object' && o.unconfirmedEmail !== null && !Array.isArray(o.unconfirmedEmail)) {
-    const uo = o.unconfirmedEmail as Record<string, unknown>
-    const unconfirmedEmail: Record<string, unknown> = {}
-    if ('enabled' in uo && typeof uo.enabled === 'boolean') unconfirmedEmail.enabled = uo.enabled
-    if ('bands' in uo && isUnconfirmedEmailBandArray(uo.bands)) unconfirmedEmail.bands = uo.bands
-    includeIfNonEmpty(out, 'unconfirmedEmail', unconfirmedEmail)
-  }
-  if ('decorativeScript' in o && typeof o.decorativeScript === 'object' && o.decorativeScript !== null && !Array.isArray(o.decorativeScript)) {
-    const do_ = o.decorativeScript as Record<string, unknown>
-    const decorativeScript: Record<string, unknown> = {}
-    if ('enabled' in do_ && typeof do_.enabled === 'boolean') decorativeScript.enabled = do_.enabled
-    if ('bands' in do_ && isDecorativeBandArray(do_.bands)) decorativeScript.bands = do_.bands
-    includeIfNonEmpty(out, 'decorativeScript', decorativeScript)
-  }
-  if ('domainAge' in o && typeof o.domainAge === 'object' && o.domainAge !== null && !Array.isArray(o.domainAge)) {
-    const dao = o.domainAge as Record<string, unknown>
-    const domainAge: Record<string, unknown> = {}
-    if ('enabled' in dao && typeof dao.enabled === 'boolean') domainAge.enabled = dao.enabled
-    if ('bands' in dao && isDomainAgeBandArray(dao.bands)) domainAge.bands = dao.bands
-    includeIfNonEmpty(out, 'domainAge', domainAge)
-  }
-  for (const key of ['multipleIps', 'multipleCountries'] as const) {
-    const raw = o[key]
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
-    const io = raw as Record<string, unknown>
-    const check: Record<string, unknown> = {}
-    if ('enabled' in io && typeof io.enabled === 'boolean') check.enabled = io.enabled
-    if ('bands' in io && isIpCountBandArray(io.bands)) check.bands = io.bands
-    includeIfNonEmpty(out, key, check)
-  }
-  if ('mxCustomProviders' in o && typeof o.mxCustomProviders === 'object' && o.mxCustomProviders !== null && !Array.isArray(o.mxCustomProviders)) {
-    const mo = o.mxCustomProviders as Record<string, unknown>
-    const mxCustomProviders: Record<string, unknown> = {}
-    if ('enabled' in mo && typeof mo.enabled === 'boolean') mxCustomProviders.enabled = mo.enabled
-    if ('entries' in mo && isMxProviderEntryArray(mo.entries)) mxCustomProviders.entries = mo.entries
-    includeIfNonEmpty(out, 'mxCustomProviders', mxCustomProviders)
+  for (const [key, fields] of Object.entries(MISC_STRUCTURED_CHECKS)) {
+    if (key in v) includeIfNonEmpty(out, key, sanitizeCheckFields(v[key], fields))
   }
   return out as Partial<MiscSignalsConfig>
 }

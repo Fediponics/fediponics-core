@@ -198,13 +198,145 @@ export function scoreAccountSignals(params: {
     inviteBatch = EMPTY_INVITE_BATCH,
   } = params
   const { result, add } = createSignalTally()
-  const homoglyphMatchingEnabled = opts.homoglyphMatching?.enabled ?? true
-
   const createdAt = new Date(account.created_at).getTime()
-  const accountAgeMs = Date.now() - createdAt
+  const ctx: AccountCheckContext = {
+    account, opts, accountSignalConfig, activitySignalConfig, createdAt,
+    accountAgeMs: Date.now() - createdAt,
+    homoglyphMatchingEnabled: opts.homoglyphMatching?.enabled ?? true,
+    add,
+  }
+  const text = buildProfileText(account, posts, ctx.homoglyphMatchingEnabled)
+  const links = resolveLinkPatterns(opts)
 
-  // ── Account property signals ──────────────────────────────────────────────
+  // Called in this order so signals and reasons keep their order.
+  scoreProfileSetupSignals(ctx)
+  scoreBioSignals(ctx, text.bio, instanceLanguage)
 
+  if (accountSignalConfig.botSelfReport.enabled && account.account.bot) {
+    const pts = accountSignalConfig.botSelfReport.score
+    add('botSelfReport', pts, `Account self-identifies as a bot (+${pts})`)
+  }
+
+  const noHeader = account.approved && !hasProfileImage(account.account.header)
+  const noHeaderOpts = opts.noHeader
+  if ((noHeaderOpts?.enabled ?? true) && noHeader && ctx.accountAgeMs > 24 * 60 * 60 * 1000) {
+    const pts = noHeaderOpts?.score ?? 5
+    add('noHeader', pts, `No header/banner image after 24+ hours (+${pts})`)
+  }
+
+  scoreDisplayNameSignals(ctx, text)
+  scoreFieldLinkSignals(ctx, text.fieldsText, links)
+  scoreFollowSignals(ctx, firstFollowing)
+  scoreDisplayNameIdentitySignals(ctx, text, seenDisplayNames)
+  scoreCommercialContentSignals(ctx, text, links)
+  scoreDecorativeScriptSignal(ctx, text)
+  scoreKeywordSignals(ctx, text)
+  scoreMissingContentSignals(ctx, text.displayName)
+  scoreActivityTimingSignals(ctx, timezone, posts)
+  scoreInviteRequestSignals(account, activitySignalConfig, inviteBatch, add)
+  scoreConfirmationSignals(ctx)
+  scorePostSignals({
+    posts, postSignalConfig,
+    following_count: account.account.following_count,
+    username: text.username,
+    paymentEnabled: links.paymentEnabled,
+    paymentRe: links.paymentRe,
+    homoglyphMatchingEnabled: ctx.homoglyphMatchingEnabled,
+  }, add)
+
+  return result
+}
+
+interface AccountCheckContext {
+  account: AdminAccount
+  opts: ScoringOptions
+  accountSignalConfig: AccountSignalsConfig
+  activitySignalConfig: ActivitySignalsConfig
+  createdAt: number
+  accountAgeMs: number
+  homoglyphMatchingEnabled: boolean
+  add: SignalTally['add']
+}
+
+type DualMatcher = ReturnType<typeof makeDualMatcher>
+
+// Profile text in the shapes the checks match against, built once per account.
+interface ProfileText {
+  bio: string
+  displayName: string
+  displayNameMatcher: DualMatcher
+  postsText: string
+  username: string
+  email: string
+  inviteRequestText: string
+  fieldsText: string
+  profileTextRaw: string
+  profileMatcher: DualMatcher
+  contentMatcher: DualMatcher
+  contentPlusFieldsTextRaw: string
+  contentPlusFieldsMatcher: DualMatcher
+}
+
+function buildProfileText(account: AdminAccount, posts: MastodonStatus[], homoglyphMatchingEnabled: boolean): ProfileText {
+  const bio = cleanHtml(account.account.note)
+  const displayName = account.account.display_name ?? ''
+  // Built unconditionally because both the display-name checks (URL) and the business-suffix
+  // check need it; for an empty display name, every regex match returns null
+  // so there's no risk of false positives — only a tiny amount of wasted work.
+  const displayNameMatcher = makeDualMatcher(displayName, { homoglyphMatchingEnabled })
+  // Flattened "name value" text of the structured profile fields (metadata rows),
+  // reused by the fixed fields* signals and by custom keyword groups that
+  // target the profile fields.
+  const fieldsText = account.account.fields.map((f) => `${cleanHtml(f.name)} ${cleanHtml(f.value)}`).join(' ')
+  const postsText = posts.map(p => cleanHtml(p.content)).join(' ')
+  const username = account.username ?? ''
+  const email = account.email ?? ''
+  const inviteRequestText = account.invite_request ?? ''
+  const profileTextRaw = `${bio} ${displayName} ${postsText}`
+  const profileMatcher = makeDualMatcher(profileTextRaw, { homoglyphMatchingEnabled })
+  // The fixed commercial/content signals (price, phone, business emoji, commercial
+  // promo/keywords, invisible chars) also scan the signup reason. Custom keyword
+  // groups instead opt in per-group via the `inviteRequest` target, so they keep
+  // using profileMatcher as their base. Reuse profileMatcher when there's no reason.
+  const contentTextRaw = inviteRequestText ? `${profileTextRaw} ${inviteRequestText}` : profileTextRaw
+  const contentMatcher = inviteRequestText ? makeDualMatcher(contentTextRaw, { homoglyphMatchingEnabled }) : profileMatcher
+  // Like contentMatcher, but also scans structured profile fields. Used
+  // only where field content is a strong, not-already-covered tell
+  // (invisible chars, prices, emoji, keyword lists) — payment/commercial
+  // *domains* stay on contentMatcher to avoid double-coverage with fields*.
+  const contentPlusFieldsTextRaw = fieldsText ? `${contentTextRaw} ${fieldsText}` : contentTextRaw
+  const contentPlusFieldsMatcher = fieldsText ? makeDualMatcher(contentPlusFieldsTextRaw, { homoglyphMatchingEnabled }) : contentMatcher
+  return {
+    bio, displayName, displayNameMatcher, postsText, username, email, inviteRequestText, fieldsText,
+    profileTextRaw, profileMatcher, contentMatcher, contentPlusFieldsTextRaw, contentPlusFieldsMatcher,
+  }
+}
+
+interface LinkPatterns {
+  paymentRe: RegExp | null
+  commercialRe: RegExp | null
+  paymentEnabled: boolean
+  commercialEnabled: boolean
+}
+
+function resolveLinkPatterns(opts: ScoringOptions): LinkPatterns {
+  const paymentOpts = opts.paymentDomains
+  const paymentRe = opts.compiledRegexes
+    ? opts.compiledRegexes.paymentRe
+    : (paymentOpts?.domains ? buildDomainRegex([...paymentOpts.domains]) : PAYMENT_DOMAINS_RE)
+  const commercialOpts = opts.commercialDomains
+  const commercialRe = opts.compiledRegexes
+    ? opts.compiledRegexes.commercialRe
+    : (commercialOpts?.domains ? buildDomainRegex([...commercialOpts.domains]) : COMMERCIAL_DOMAINS_RE)
+
+  const paymentEnabled = (paymentOpts?.enabled ?? true) && paymentRe !== null
+  const commercialEnabled = (commercialOpts?.enabled ?? true) && commercialRe !== null
+  return { paymentRe, commercialRe, paymentEnabled, commercialEnabled }
+}
+
+// Avatar and profile links, including ones set suspiciously fast after signup.
+function scoreProfileSetupSignals(ctx: AccountCheckContext): void {
+  const { account, opts, accountSignalConfig, accountAgeMs, add } = ctx
   const noAvatar = account.approved && !hasProfileImage(account.account.avatar)
   const noAvatarOpts = opts.noAvatar
   if ((noAvatarOpts?.enabled ?? true) && noAvatar && accountAgeMs > 24 * 60 * 60 * 1000) {
@@ -232,8 +364,10 @@ export function scoreAccountSignals(params: {
       add('earlyLinks', pts, `${n} profile links added within 4 mins of account creation (+${pts})`, String(n))
     }
   }
+}
 
-  const bio = cleanHtml(account.account.note)
+function scoreBioSignals(ctx: AccountCheckContext, bio: string, instanceLanguage: string | null): void {
+  const { account, opts, accountSignalConfig, accountAgeMs, add } = ctx
   if (bio.length === 0) {
     const emptyBioOpts = opts.emptyBio
     if ((emptyBioOpts?.enabled ?? true) && account.approved && accountAgeMs > 20 * 60 * 1000) {
@@ -287,24 +421,10 @@ export function scoreAccountSignals(params: {
       add('bioContactInfo', pts, `Bio bundles ${contactTypes} contact methods (website/email/phone) (+${pts})`, String(contactTypes))
     }
   }
+}
 
-  if (accountSignalConfig.botSelfReport.enabled && account.account.bot) {
-    const pts = accountSignalConfig.botSelfReport.score
-    add('botSelfReport', pts, `Account self-identifies as a bot (+${pts})`)
-  }
-
-  const noHeader = account.approved && !hasProfileImage(account.account.header)
-  const noHeaderOpts = opts.noHeader
-  if ((noHeaderOpts?.enabled ?? true) && noHeader && accountAgeMs > 24 * 60 * 60 * 1000) {
-    const pts = noHeaderOpts?.score ?? 5
-    add('noHeader', pts, `No header/banner image after 24+ hours (+${pts})`)
-  }
-
-  const displayName = account.account.display_name ?? ''
-  // Built unconditionally because both this block (URL check) and the business-suffix
-  // check below need it; for an empty display name, every regex match returns null
-  // so there's no risk of false positives — only a tiny amount of wasted work.
-  const displayNameMatcher = makeDualMatcher(displayName, { homoglyphMatchingEnabled })
+function scoreDisplayNameSignals(ctx: AccountCheckContext, { displayName, displayNameMatcher }: ProfileText): void {
+  const { accountSignalConfig, add } = ctx
   if (displayName.length > 0) {
     if (accountSignalConfig.displayNameUrl.enabled) {
       const r = displayNameMatcher.test(/https?:\/\/\S+/)
@@ -328,24 +448,16 @@ export function scoreAccountSignals(params: {
       add('displayNameEmoji', pts, `Display name has excessive emoji (${emojiMatches.length}) (+${pts})`, String(emojiMatches.length))
     }
   }
+}
 
+function scoreFieldLinkSignals(
+  ctx: AccountCheckContext,
+  fieldsText: string,
+  { paymentRe, commercialRe, paymentEnabled, commercialEnabled }: LinkPatterns,
+): void {
+  const { account, opts, homoglyphMatchingEnabled, add } = ctx
   const paymentOpts = opts.paymentDomains
-  const paymentRe = opts.compiledRegexes
-    ? opts.compiledRegexes.paymentRe
-    : (paymentOpts?.domains ? buildDomainRegex([...paymentOpts.domains]) : PAYMENT_DOMAINS_RE)
   const commercialOpts = opts.commercialDomains
-  const commercialRe = opts.compiledRegexes
-    ? opts.compiledRegexes.commercialRe
-    : (commercialOpts?.domains ? buildDomainRegex([...commercialOpts.domains]) : COMMERCIAL_DOMAINS_RE)
-
-  const paymentEnabled = (paymentOpts?.enabled ?? true) && paymentRe !== null
-  const commercialEnabled = (commercialOpts?.enabled ?? true) && commercialRe !== null
-
-  // Flattened "name value" text of the structured profile fields (metadata rows),
-  // reused by the fixed fields* signals below and by custom keyword groups that
-  // target the profile fields.
-  const fieldsText = account.account.fields.map((f) => `${cleanHtml(f.name)} ${cleanHtml(f.value)}`).join(' ')
-
   if (account.account.fields.length > 0 && (paymentEnabled || commercialEnabled)) {
     const fieldsMatcher = makeDualMatcher(fieldsText, { homoglyphMatchingEnabled })
     // Payment is checked first; commercial is the fallback for the same field text.
@@ -366,7 +478,10 @@ export function scoreAccountSignals(params: {
       }
     }
   }
+}
 
+function scoreFollowSignals(ctx: AccountCheckContext, firstFollowing: { acct: string } | null): void {
+  const { account, activitySignalConfig, accountAgeMs, add } = ctx
   const { following_count } = account.account
   if (activitySignalConfig.followingFast.enabled) {
     const s = activitySignalConfig.followingFast.score
@@ -382,28 +497,15 @@ export function scoreAccountSignals(params: {
     const pts = activitySignalConfig.firstFollowBskyBridgy.score
     add('firstFollowBskyBridgy', pts, `First account followed is the Bluesky bridge bot (@bsky.brid.gy@bsky.brid.gy) (+${pts})`)
   }
+}
 
-  // ── Business/commercial signals ───────────────────────────────────────────
-
-  const postsText = posts.map(p => cleanHtml(p.content)).join(' ')
-  const username = account.username ?? ''
-  const email = account.email ?? ''
-  const inviteRequestText = account.invite_request ?? ''
-  const profileTextRaw = `${bio} ${displayName} ${postsText}`
-  const profileMatcher = makeDualMatcher(profileTextRaw, { homoglyphMatchingEnabled })
-  // The fixed commercial/content signals (price, phone, business emoji, commercial
-  // promo/keywords, invisible chars) also scan the signup reason. Custom keyword
-  // groups instead opt in per-group via the `inviteRequest` target, so they keep
-  // using profileMatcher as their base. Reuse profileMatcher when there's no reason.
-  const contentTextRaw = inviteRequestText ? `${profileTextRaw} ${inviteRequestText}` : profileTextRaw
-  const contentMatcher = inviteRequestText ? makeDualMatcher(contentTextRaw, { homoglyphMatchingEnabled }) : profileMatcher
-  // Like contentMatcher, but also scans structured profile fields. Used
-  // only where field content is a strong, not-already-covered tell
-  // (invisible chars, prices, emoji, keyword lists) — payment/commercial
-  // *domains* stay on contentMatcher to avoid double-coverage with fields*.
-  const contentPlusFieldsTextRaw = fieldsText ? `${contentTextRaw} ${fieldsText}` : contentTextRaw
-  const contentPlusFieldsMatcher = fieldsText ? makeDualMatcher(contentPlusFieldsTextRaw, { homoglyphMatchingEnabled }) : contentMatcher
-
+// Business suffix in the display name, and the same name reused across the scan batch.
+function scoreDisplayNameIdentitySignals(
+  ctx: AccountCheckContext,
+  { displayName, displayNameMatcher }: ProfileText,
+  seenDisplayNames: Map<string, number>,
+): void {
+  const { accountSignalConfig, add } = ctx
   if (accountSignalConfig.displayNameBusiness.enabled) {
     const plain = displayNameMatcher.test(BUSINESS_PLAIN)
     const dotted = displayNameMatcher.test(BUSINESS_DOTTED)
@@ -426,7 +528,15 @@ export function scoreAccountSignals(params: {
       add('sharedDisplayName', pts, `Display name shared with ${who} in this scan batch ("${displayName}") (+${pts})`)
     }
   }
+}
 
+// Commercial and evasion tells anywhere in the profile, posts or signup reason.
+function scoreCommercialContentSignals(
+  ctx: AccountCheckContext,
+  { contentMatcher, contentPlusFieldsMatcher, contentPlusFieldsTextRaw }: ProfileText,
+  { paymentRe, commercialRe, paymentEnabled, commercialEnabled }: LinkPatterns,
+): void {
+  const { accountSignalConfig, add } = ctx
   if (accountSignalConfig.profilePrice.enabled) {
     const r = contentPlusFieldsMatcher.test(/[$€£¥₹₩₺₽]\s*\d+|\d+\s*[$€£¥₹₩₺₽]/)
     if (r.matched) {
@@ -487,7 +597,10 @@ export function scoreAccountSignals(params: {
       add('invisibleChars', pts, `Profile/post contains ${invMatches.length} invisible/zero-width character${plural} (${codepoints}) (+${pts})`, codepoints)
     }
   }
+}
 
+function scoreDecorativeScriptSignal(ctx: AccountCheckContext, { displayName, bio, postsText }: ProfileText): void {
+  const { account, opts, add } = ctx
   const decorativeOpts = opts.decorativeScript
   if (decorativeOpts?.enabled) {
     // Evaluate the display name and the bio+posts separately so a decorative
@@ -516,7 +629,15 @@ export function scoreAccountSignals(params: {
         `${best.pct}%`)
     }
   }
+}
 
+// Commercial keyword lists and custom keyword groups.
+function scoreKeywordSignals(ctx: AccountCheckContext, text: ProfileText): void {
+  const { opts, homoglyphMatchingEnabled, add } = ctx
+  const {
+    bio, displayName, postsText, username, email, inviteRequestText, fieldsText,
+    profileTextRaw, profileMatcher, contentPlusFieldsMatcher,
+  } = text
   // Both branches (compiled / inline-fallback) report keyword matches the same way.
   // The only difference is wording: commercial-list matches read "<lang> commercial
   // keywords", custom-group matches read '"<label>" keywords'.
@@ -600,7 +721,10 @@ export function scoreAccountSignals(params: {
       pushKwReason(getTargetMatcher(t), pattern, group.label, group.score, 'custom')
     }
   }
+}
 
+function scoreMissingContentSignals(ctx: AccountCheckContext, displayName: string): void {
+  const { account, opts, accountSignalConfig, accountAgeMs, add } = ctx
   if (accountSignalConfig.noDisplayName.enabled && account.approved && !displayName.trim()) {
     const pts = accountSignalConfig.noDisplayName.score
     add('noDisplayName', pts, `No display name set (+${pts})`)
@@ -611,9 +735,11 @@ export function scoreAccountSignals(params: {
     const pts = noPostsOpts?.score ?? 5
     add('noPosts', pts, `Zero posts after 20+ min (+${pts})`)
   }
+}
 
-  // ── Activity timing signals ───────────────────────────────────────────────
-
+// Signup hour, time to first post, and post rate.
+function scoreActivityTimingSignals(ctx: AccountCheckContext, timezone: string | null, posts: MastodonStatus[]): void {
+  const { account, opts, activitySignalConfig, createdAt, accountAgeMs, add } = ctx
   if (timezone) {
     try {
       const signupDate = new Date(account.created_at)
@@ -664,11 +790,13 @@ export function scoreAccountSignals(params: {
       add('postRate', s, `${statuses_count} posts within first hour of registration (+${s})`, String(statuses_count))
     }
   }
+}
 
-  scoreInviteRequestSignals(account, activitySignalConfig, inviteBatch, add)
-
+function scoreConfirmationSignals(ctx: AccountCheckContext): void {
+  const { account, opts, activitySignalConfig, accountAgeMs, add } = ctx
+  const accountAgeHours = accountAgeMs / (1000 * 60 * 60)
   // Real users rarely click a confirmation link that fast; bots often bypass it
-  const ageSeconds = (Date.now() - createdAt) / 1000
+  const ageSeconds = accountAgeMs / 1000
   if (activitySignalConfig.fastConfirmation.enabled && account.confirmed && ageSeconds < 60) {
     const s = activitySignalConfig.fastConfirmation.score
     const pts = ageSeconds < 5 ? s : ageSeconds < 15 ? Math.round(s * 0.48) : ageSeconds < 30 ? Math.round(s * 0.24) : Math.max(1, Math.round(s * 0.08))
@@ -684,10 +812,6 @@ export function scoreAccountSignals(params: {
       add('unconfirmedEmail', hit.score, `Email still unconfirmed after ${formatHoursPeriod(hit.hours)}+ (+${hit.score})`)
     }
   }
-
-  scorePostSignals({ posts, postSignalConfig, following_count, username, paymentEnabled, paymentRe, homoglyphMatchingEnabled }, add)
-
-  return result
 }
 
 // Signup-reason signals, including the cross-account ones that need the whole scan batch.
@@ -746,42 +870,50 @@ function scoreInviteRequestSignals(
       }
     }
 
-    // ── Cross-account invite-request signals (need the whole scan batch) ──
-    // Reuse the already-normalized `req` rather than normalizing a third
-    // time. Short/generic reasons aren't aggregated into the batch, so
-    // their lookups miss and nothing fires — the substance gate lives in
-    // buildInviteRequestBatch.
-    const keys = inviteRequestKeysFromNormalized(req)
-    if (keys) {
-      const cluster = inviteBatch.exact.get(keys.exact)
-      const exactCount = cluster?.count ?? 0
-      // Counts include this account; tiers count the others.
-      const exactPts = activitySignalConfig.inviteRequestDuplicate.enabled && exactCount >= 2
-        ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestDuplicate, 'inviteRequestDuplicate'), exactCount - 1) : 0
-      const nearCount = keys.skeleton ? inviteBatch.skeleton.get(keys.skeleton) ?? 0 : 0
-      const nearPts = activitySignalConfig.inviteRequestNearDuplicate.enabled && nearCount >= 2
-        ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestNearDuplicate, 'inviteRequestNearDuplicate'), nearCount - 1) : 0
-      // Identical text shares a skeleton too, so only the higher of the two counts.
-      if (exactPts > 0 && exactPts >= nearPts) {
-        add('inviteRequestDuplicate', exactPts, exactCount >= 3
-          ? `Identical invite request reused by ${exactCount} accounts in this scan batch (+${exactPts})`
-          : `Identical invite request shared with another account in this scan batch (+${exactPts})`,
-        String(exactCount))
-      } else if (nearPts > 0) {
-        // The near-duplicate tiers can outscore exact ones, so say when some matches are identical.
-        const identical = exactCount >= 2 ? `, ${exactCount - 1} of them identical` : ''
-        add('inviteRequestNearDuplicate', nearPts, nearCount >= 3
-          ? `Near-identical invite request to ${nearCount - 1} other accounts in this scan batch${identical} (+${nearPts})`
-          : `Near-identical invite request to another account in this scan batch${identical ? ' (identical)' : ''} (+${nearPts})`,
-        String(nearCount))
-      }
-      if (activitySignalConfig.inviteRequestBurst.enabled && cluster && exactCount >= 3
-          && cluster.maxTime - cluster.minTime <= INVITE_BURST_WINDOW_MS) {
-        const pts = activitySignalConfig.inviteRequestBurst.score
-        const mins = Math.round((cluster.maxTime - cluster.minTime) / 60000)
-        add('inviteRequestBurst', pts, `Reused invite request from a signup burst (${exactCount} accounts within ${mins} min) (+${pts})`, String(exactCount))
-      }
-    }
+    scoreInviteRequestBatchSignals(req, activitySignalConfig, inviteBatch, add)
+  }
+}
+
+// Cross-account invite-request signals, which need the whole scan batch.
+function scoreInviteRequestBatchSignals(
+  req: string,
+  activitySignalConfig: ActivitySignalsConfig,
+  inviteBatch: InviteRequestBatch,
+  add: SignalTally['add'],
+): void {
+  // Reuse the already-normalized `req` rather than normalizing a third
+  // time. Short/generic reasons aren't aggregated into the batch, so
+  // their lookups miss and nothing fires — the substance gate lives in
+  // buildInviteRequestBatch.
+  const keys = inviteRequestKeysFromNormalized(req)
+  if (!keys) return
+  const cluster = inviteBatch.exact.get(keys.exact)
+  const exactCount = cluster?.count ?? 0
+  // Counts include this account; tiers count the others.
+  const exactPts = activitySignalConfig.inviteRequestDuplicate.enabled && exactCount >= 2
+    ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestDuplicate, 'inviteRequestDuplicate'), exactCount - 1) : 0
+  const nearCount = keys.skeleton ? inviteBatch.skeleton.get(keys.skeleton) ?? 0 : 0
+  const nearPts = activitySignalConfig.inviteRequestNearDuplicate.enabled && nearCount >= 2
+    ? matchTierScore(effectiveMatchTiers(activitySignalConfig.inviteRequestNearDuplicate, 'inviteRequestNearDuplicate'), nearCount - 1) : 0
+  // Identical text shares a skeleton too, so only the higher of the two counts.
+  if (exactPts > 0 && exactPts >= nearPts) {
+    add('inviteRequestDuplicate', exactPts, exactCount >= 3
+      ? `Identical invite request reused by ${exactCount} accounts in this scan batch (+${exactPts})`
+      : `Identical invite request shared with another account in this scan batch (+${exactPts})`,
+    String(exactCount))
+  } else if (nearPts > 0) {
+    // The near-duplicate tiers can outscore exact ones, so say when some matches are identical.
+    const identical = exactCount >= 2 ? `, ${exactCount - 1} of them identical` : ''
+    add('inviteRequestNearDuplicate', nearPts, nearCount >= 3
+      ? `Near-identical invite request to ${nearCount - 1} other accounts in this scan batch${identical} (+${nearPts})`
+      : `Near-identical invite request to another account in this scan batch${identical ? ' (identical)' : ''} (+${nearPts})`,
+    String(nearCount))
+  }
+  if (activitySignalConfig.inviteRequestBurst.enabled && cluster && exactCount >= 3
+      && cluster.maxTime - cluster.minTime <= INVITE_BURST_WINDOW_MS) {
+    const pts = activitySignalConfig.inviteRequestBurst.score
+    const mins = Math.round((cluster.maxTime - cluster.minTime) / 60000)
+    add('inviteRequestBurst', pts, `Reused invite request from a signup burst (${exactCount} accounts within ${mins} min) (+${pts})`, String(exactCount))
   }
 }
 
