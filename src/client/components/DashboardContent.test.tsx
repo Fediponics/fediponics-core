@@ -20,7 +20,7 @@ vi.mock('saas_else_core/components/OverviewBillboard', () => ({ default: () => n
 vi.mock('./timeline-scan/TimelineScanTab.tsx', () => ({ default: () => <p>timeline scan page</p> }))
 vi.mock('saas_else_core/components/FeatureUpsell', () => ({ default: ({ feature }: { feature: string }) => <p>upsell:{feature}</p> }))
 
-import DashboardContent from './DashboardContent.tsx'
+import DashboardContent, { CORE_TABS } from './DashboardContent.tsx'
 
 const auth = (instance_url: string): AuthStatus =>
   ({ authenticated: true, instance_url, username: 'alice', scope: 'read', app_role: 'user' })
@@ -58,6 +58,30 @@ describe('DashboardContent on an instance switch', () => {
     const { rerender } = render(content(auth('https://a.social')))
     rerender(content({ ...auth('https://a.social'), username: 'alice2' }))
     expect(mounts.appTab).toBe(1)
+  })
+})
+
+describe('DashboardContent tab routing', () => {
+  beforeEach(() => { mounts.appTab = 0 })
+
+  it('renders exactly these tabs in core, leaving the rest to renderAppTab', () => {
+    expect(Object.keys(CORE_TABS).sort()).toEqual([
+      'account', 'accounts', 'app_settings', 'app_stats', 'app_users', 'blocks', 'bot_scanner', 'cache', 'onboarding',
+      'onboarding_activity', 'overview', 'reports', 'review_log', 'scanner_actions', 'scanner_stats', 'settings',
+      'timeline_scan', 'warning_presets',
+    ])
+  })
+
+  // The tab id comes from the URL, so inherited object keys must not count as core tabs.
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('sends "%s" to renderAppTab', (tab) => {
+    render(content(auth('https://a.social'), tab))
+    expect(mounts.appTab).toBe(1)
+  })
+
+  it('remounts the page when the tab changes', () => {
+    const { rerender } = render(content(auth('https://a.social'), 'pricing'))
+    rerender(content(auth('https://a.social'), 'billing'))
+    expect(mounts.appTab).toBe(2)
   })
 })
 
