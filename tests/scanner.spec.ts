@@ -642,7 +642,7 @@ test.describe('Bot scanner', () => {
 
       await expect(page).toHaveURL(/\/bot-scanner-api$/)
       await expect(
-        page.getByRole('heading', { name: 'Bot scanner API access' })
+        page.getByRole('heading', { name: 'API access' })
       ).toBeVisible({ timeout: 5_000 })
 
       // Back link returns to the main bot scanner page
