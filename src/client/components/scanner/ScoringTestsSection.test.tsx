@@ -26,6 +26,18 @@ function toggleFor(labelText: string): HTMLElement {
   return within(row as HTMLElement).getAllByRole('button')[0]
 }
 
+// [on, off] from each section header's "N on, M off" summary.
+function sectionCounts(container: HTMLElement): [number, number][] {
+  return [...container.querySelectorAll('[title$=" off"]')].map((el) => {
+    const [, on, off] = /^(\d+) on, (\d+) off$/.exec(el.getAttribute('title')!)!
+    return [Number(on), Number(off)]
+  })
+}
+function headerCount(title: string): [number, number] {
+  const header = screen.getByRole('button', { name: new RegExp(title) })
+  return sectionCounts(header)[0]
+}
+
 function expandSection(title: string) {
   return userEvent.click(screen.getByRole('button', { name: new RegExp(title) }))
 }
@@ -33,9 +45,35 @@ function expandSection(title: string) {
 describe('ScoringTestsSection — header and filter', () => {
   it('shows a total equal to the section counts plus the vendor checks', () => {
     const { container } = renderSection(12)
-    const [total, ...sections] = [...container.querySelectorAll('span.text-gray-300.normal-case')].map((s) => Number(s.textContent))
-    expect(sections.length).toBeGreaterThan(5)
+    const total = Number(container.querySelector('span.text-gray-300.normal-case')!.textContent)
+    const sections = sectionCounts(container).map(([on, off]) => on + off)
+    expect(sections).toHaveLength(11)
     expect(total).toBe(sections.reduce((a, b) => a + b, 0) + 12)
+  })
+
+  // Flips one check and back: the header moves one between on and off, then returns.
+  async function expectToggleMovesCount(section: string, label: string) {
+    const [on, off] = headerCount(section)
+    await userEvent.click(toggleFor(label))
+    const [on2, off2] = headerCount(section)
+    expect(Math.abs(on2 - on)).toBe(1)
+    expect(on2 + off2).toBe(on + off)
+    await userEvent.click(toggleFor(label))
+    expect(headerCount(section)).toEqual([on, off])
+  }
+
+  it.each([
+    ['Email TLD & subdomain', 'Suspicious email TLD'],
+    ['Account & signup checks', 'Empty bio'],
+    ['Username pattern signals', 'Trailing digits'],
+    ['Account & profile signals', 'Decorative Unicode font'],
+    ['Activity & timing signals', 'Following fast'],
+    ['Post content signals', 'Hashtag spam'],
+    ['IP signals', 'Tor exit node'],
+  ])('updates the %s on/off split when "%s" is toggled', async (section, label) => {
+    renderSection()
+    await expandSection(section)
+    await expectToggleMovesCount(section, label)
   })
 
   it('shows a helper hint when the filter is empty', () => {

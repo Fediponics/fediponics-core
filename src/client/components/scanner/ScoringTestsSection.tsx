@@ -19,7 +19,7 @@ import { sectionMatchesFilter } from './scoringFilter.ts'
 import {
   HOMOGLYPH_SIG, DECORATIVE_SIG, MX_CUSTOM_PROVIDERS_SIG, EMAIL_TLD_SIGS, ACCOUNT_SIGNUP_SIGS, COMMERCIAL_STATIC_SIGS,
   USERNAME_SIGS, DISPOSABLE_EMAIL_SIGS, EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG, ACCOUNT_PROFILE_SIGS,
-  ACTIVITY_SIGS, POST_SIGS, IP_SECTION_SIGS, SECTION_TITLES, ALL_STATIC_SIGS,
+  ACTIVITY_SIGS, POST_SIGS, IP_SIGS, IP_SECTION_SIGS, SECTION_TITLES, ALL_STATIC_SIGS,
 } from './scoring-signal-defs.ts'
 
 interface Props {
@@ -137,6 +137,25 @@ export function ScoringTestsSection(p: Props) {
     p.customKeywordGroups.length + USERNAME_SIGS.length + (DISPOSABLE_EMAIL_SIGS.length + 1) + (EMAIL_DOMAIN_SIGS.length + 1) +
     (ACCOUNT_PROFILE_SIGS.length + 1) + ACTIVITY_SIGS.length + POST_SIGS.length + IP_SECTION_SIGS.length + p.ipqsCount
 
+  // How many checks in each section are on, for the section headers.
+  const onCount = (...flags: boolean[]) => flags.filter(Boolean).length
+  const keysOn = <T extends object>(cfg: T, defs: { key: keyof T }[]) =>
+    defs.filter((d) => (cfg[d.key] as { enabled: boolean }).enabled).length
+  const on = {
+    emailTld: onCount(p.suspiciousTldsEnabled, p.commonTldsEnabled, p.subdomainEnabled),
+    accountSignup: onCount(p.nightSignupEnabled, p.languageCheckEnabled, p.noAvatarEnabled, p.emptyBioEnabled,
+      p.noHeaderEnabled, p.noPostsEnabled, p.inviteChainEnabled, p.unconfirmedEmailEnabled),
+    commercial: onCount(p.paymentDomainsEnabled, p.commercialDomainsEnabled, ...p.keywordLists.map((l) => l.enabled)),
+    customGroups: onCount(...p.customKeywordGroups.map((g) => g.enabled)),
+    username: keysOn(p.usernameSignals, USERNAME_SIGS),
+    disposable: keysOn(p.emailSignals, DISPOSABLE_EMAIL_SIGS) + onCount(p.mxCustomProvidersEnabled),
+    emailDomain: keysOn(p.emailSignals, EMAIL_DOMAIN_SIGS) + onCount(p.domainAgeEnabled),
+    accountProfile: keysOn(p.accountSignals, ACCOUNT_PROFILE_SIGS) + onCount(p.decorativeScriptEnabled),
+    activity: keysOn(p.activitySignals, ACTIVITY_SIGS),
+    post: keysOn(p.postSignals, POST_SIGS),
+    ip: keysOn(p.ipSignals, IP_SIGS) + onCount(p.multipleIpsEnabled, p.multipleCountriesEnabled),
+  }
+
   return (
     <div className="pt-3 border-t border-gray-100">
       <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">
@@ -184,7 +203,7 @@ export function ScoringTestsSection(p: Props) {
       </div>
 
       {/* Email TLD & subdomain */}
-      <CollapsibleSection title="Email TLD & subdomain" count={EMAIL_TLD_SIGS.length} filterText={filterText} signals={EMAIL_TLD_SIGS}>
+      <CollapsibleSection title="Email TLD & subdomain" count={EMAIL_TLD_SIGS.length} on={on.emailTld} filterText={filterText} signals={EMAIL_TLD_SIGS}>
         <EmailTldSection
           suspiciousTldsEnabled={p.suspiciousTldsEnabled} setSuspiciousTldsEnabled={p.setSuspiciousTldsEnabled}
           suspiciousTldsScore={p.suspiciousTldsScore} setSuspiciousTldsScore={p.setSuspiciousTldsScore}
@@ -202,7 +221,7 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Account & signup checks */}
-      <CollapsibleSection title="Account & signup checks" count={ACCOUNT_SIGNUP_SIGS.length} filterText={filterText} signals={ACCOUNT_SIGNUP_SIGS}>
+      <CollapsibleSection title="Account & signup checks" count={ACCOUNT_SIGNUP_SIGS.length} on={on.accountSignup} filterText={filterText} signals={ACCOUNT_SIGNUP_SIGS}>
         <AccountSignupSection
           nightSignupEnabled={p.nightSignupEnabled} setNightSignupEnabled={p.setNightSignupEnabled}
           nightSignupScore={p.nightSignupScore} setNightSignupScore={p.setNightSignupScore}
@@ -229,6 +248,7 @@ export function ScoringTestsSection(p: Props) {
       <CollapsibleSection
         title="Commercial & spam filters"
         count={2 + p.keywordLists.length}
+        on={on.commercial}
         filterText={filterText}
         signals={[...COMMERCIAL_STATIC_SIGS, ...p.keywordLists.map(l => ({ label: l.label, desc: '' }))]}
       >
@@ -251,6 +271,7 @@ export function ScoringTestsSection(p: Props) {
       <CollapsibleSection
         title="Custom keyword groups"
         count={p.customKeywordGroups.length}
+        on={on.customGroups}
         filterText={filterText}
         signals={p.customKeywordGroups.map(g => ({ label: g.label }))}
       >
@@ -275,7 +296,7 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Username pattern signals */}
-      <CollapsibleSection title="Username pattern signals" count={USERNAME_SIGS.length} filterText={filterText} signals={USERNAME_SIGS}>
+      <CollapsibleSection title="Username pattern signals" count={USERNAME_SIGS.length} on={on.username} filterText={filterText} signals={USERNAME_SIGS}>
         {USERNAME_SIGS.map(def => def.key === 'similarUsername' ? (
           <div key={def.key}>
             <MatchTierRow
@@ -310,7 +331,7 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Disposable email (MX_CUSTOM_PROVIDERS_SIG is rendered here via MxProviderListRow, so include it in the section's search/count) */}
-      <CollapsibleSection title="Disposable email" count={DISPOSABLE_EMAIL_SIGS.length + 1} filterText={filterText} signals={[...DISPOSABLE_EMAIL_SIGS, MX_CUSTOM_PROVIDERS_SIG]}>
+      <CollapsibleSection title="Disposable email" count={DISPOSABLE_EMAIL_SIGS.length + 1} on={on.disposable} filterText={filterText} signals={[...DISPOSABLE_EMAIL_SIGS, MX_CUSTOM_PROVIDERS_SIG]}>
         <DisposableEmailSection
           emailSignals={p.emailSignals} setEmailSignals={p.setEmailSignals}
           customDisposableListText={p.customDisposableListText} setCustomDisposableListText={p.setCustomDisposableListText}
@@ -322,7 +343,7 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Email domain signals */}
-      <CollapsibleSection title="Email domain signals" count={EMAIL_DOMAIN_SIGS.length + 1} filterText={filterText} signals={[...EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG]}>
+      <CollapsibleSection title="Email domain signals" count={EMAIL_DOMAIN_SIGS.length + 1} on={on.emailDomain} filterText={filterText} signals={[...EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG]}>
         <EmailDomainSection
           emailSignals={p.emailSignals} setEmailSignals={p.setEmailSignals}
           useCustomCommonProviders={p.useCustomCommonProviders} setUseCustomCommonProviders={p.setUseCustomCommonProviders}
@@ -336,7 +357,7 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Account & profile signals (DECORATIVE_SIG is rendered here via DecorativeScriptRow, so include it in the section's search/count) */}
-      <CollapsibleSection title="Account & profile signals" count={ACCOUNT_PROFILE_SIGS.length + 1} filterText={filterText} signals={[...ACCOUNT_PROFILE_SIGS, DECORATIVE_SIG]}>
+      <CollapsibleSection title="Account & profile signals" count={ACCOUNT_PROFILE_SIGS.length + 1} on={on.accountProfile} filterText={filterText} signals={[...ACCOUNT_PROFILE_SIGS, DECORATIVE_SIG]}>
         {ACCOUNT_PROFILE_SIGS.map(def => def.key === 'sharedDisplayName' ? (
           <MatchTierRow
             key={def.key} signalKey="sharedDisplayName" label={def.label} desc={def.desc} filterText={filterText}
@@ -354,7 +375,7 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Activity & timing signals */}
-      <CollapsibleSection title="Activity & timing signals" count={ACTIVITY_SIGS.length} filterText={filterText} signals={ACTIVITY_SIGS}>
+      <CollapsibleSection title="Activity & timing signals" count={ACTIVITY_SIGS.length} on={on.activity} filterText={filterText} signals={ACTIVITY_SIGS}>
         {ACTIVITY_SIGS.map(def => def.key === 'inviteRequestDuplicate' || def.key === 'inviteRequestNearDuplicate' ? (
           <MatchTierRow
             key={def.key} signalKey={def.key} label={def.label} desc={def.desc} filterText={filterText}
@@ -367,14 +388,14 @@ export function ScoringTestsSection(p: Props) {
       </CollapsibleSection>
 
       {/* Post content signals */}
-      <CollapsibleSection title="Post content signals" count={POST_SIGS.length} filterText={filterText} signals={POST_SIGS}>
+      <CollapsibleSection title="Post content signals" count={POST_SIGS.length} on={on.post} filterText={filterText} signals={POST_SIGS}>
         {POST_SIGS.map(def => (
           <SignalRow key={def.key} label={def.label} desc={def.desc} subtract={def.subtract} {...postSig(def.key)} filterText={filterText} />
         ))}
       </CollapsibleSection>
 
       {/* IP signals */}
-      <CollapsibleSection title="IP signals" count={IP_SECTION_SIGS.length} filterText={filterText} signals={IP_SECTION_SIGS}>
+      <CollapsibleSection title="IP signals" count={IP_SECTION_SIGS.length} on={on.ip} filterText={filterText} signals={IP_SECTION_SIGS}>
         <IpSignalsSection
           ipSignals={p.ipSignals} setIpSignals={p.setIpSignals}
           useCustomVpsHostKeywords={p.useCustomVpsHostKeywords} setUseCustomVpsHostKeywords={p.setUseCustomVpsHostKeywords}

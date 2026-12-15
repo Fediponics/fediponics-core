@@ -122,6 +122,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   crossBio: 'Bio text reused across instances',
   crossProfileFields: 'Profile fields reused across instances',
   crossLinkDomain: 'Link domain reused across instances',
+  crossLinkTarget: 'Link target reused across instances',
   crossUsername: 'Username reused across instances',
 }
 
