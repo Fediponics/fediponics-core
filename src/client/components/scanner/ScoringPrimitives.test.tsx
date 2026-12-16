@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Highlight, Toggle, ScoreInput, SignalRow, signalAccessor, CollapsibleSection } from './ScoringPrimitives.tsx'
+import { Highlight, Toggle, ScoreInput, SignalRow, signalAccessor, CollapsibleSection, OnOffCount } from './ScoringPrimitives.tsx'
 import type { SignalCheck } from '../../../shared/scanner-signal-configs.ts'
 
 // ScoreInput is a controlled <input>; simulating typing against a fixed
@@ -221,6 +221,37 @@ describe('CollapsibleSection', () => {
     render(<CollapsibleSection title="Username checks" count={5}><div>child content</div></CollapsibleSection>)
     expect(screen.getByText('5')).toBeInTheDocument()
     expect(screen.queryByText('child content')).not.toBeInTheDocument()
+  })
+
+  it('shows an on/off split instead of the bare count when told how many are on', () => {
+    render(<CollapsibleSection title="Username checks" count={5} on={3}><div>child content</div></CollapsibleSection>)
+    expect(screen.getByText('3 on')).toBeInTheDocument()
+    expect(screen.getByText('2 off')).toBeInTheDocument()
+    expect(screen.getByTitle('3 on, 2 off')).toBeInTheDocument()
+    expect(screen.queryByText('5')).not.toBeInTheDocument()
+  })
+
+  it('stays grey until the header is hovered, then colours on indigo and off red', () => {
+    render(<OnOffCount on={3} total={5} />)
+    const on = screen.getByText('3 on'), off = screen.getByText('2 off')
+    expect(on).toHaveClass('text-gray-400', 'group-hover:text-indigo-600')
+    expect(off).toHaveClass('text-gray-400', 'group-hover:text-red-400')
+    expect(on.className).not.toMatch(/(^|\s)text-indigo/)
+    expect(off.className).not.toMatch(/(^|\s)text-red/)
+  })
+
+  it('mutes the side of the split that is zero, even on hover', () => {
+    const { rerender } = render(<OnOffCount on={0} total={4} />)
+    expect(screen.getByText('0 on')).toHaveClass('text-gray-300')
+    expect(screen.getByText('0 on').className).not.toMatch(/group-hover/)
+    rerender(<OnOffCount on={4} total={4} />)
+    expect(screen.getByText('0 off')).toHaveClass('text-gray-300')
+    expect(screen.getByText('0 off').className).not.toMatch(/group-hover/)
+  })
+
+  it('sits inside the header button, whose `group` class drives the hover colours', () => {
+    render(<CollapsibleSection title="Username checks" count={5} on={3}><div /></CollapsibleSection>)
+    expect(screen.getByTitle('3 on, 2 off').closest('button')).toHaveClass('group')
   })
 
   it('expands on click to reveal children', async () => {

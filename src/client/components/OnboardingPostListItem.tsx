@@ -13,13 +13,14 @@ interface Props {
   onToggleEnabled: (post: OnboardingPost) => void
   onRemove: (post: OnboardingPost) => void
   onRemoveExistingImage: (postId: number) => void
+  onTestSent?: () => void
 }
 
 // A single onboarding post: either the in-place edit form, or the read-only
 // view with its status badges, media preview, and edit/delete controls.
 export function OnboardingPostListItem({
   post, isEditing, editForm, busyId,
-  onStartEdit, onSubmitEdit, onCancelEdit, onToggleEnabled, onRemove, onRemoveExistingImage,
+  onStartEdit, onSubmitEdit, onCancelEdit, onToggleEnabled, onRemove, onRemoveExistingImage, onTestSent,
 }: Props) {
   return (
     <div className="border border-gray-200 rounded-lg p-3">
@@ -41,6 +42,7 @@ export function OnboardingPostListItem({
             isDraft={editForm.isDraft} setIsDraft={editForm.setIsDraft}
             existingPost={post}
             onRemoveExistingImage={() => onRemoveExistingImage(post.id)}
+            onTestSent={onTestSent}
           />
           {editForm.error && <p className="text-xs text-red-600">{editForm.error}</p>}
           <div className="flex gap-2 pt-1">

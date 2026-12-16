@@ -101,6 +101,49 @@ describe('getPublicScannerProfile', () => {
     expect(items.find(i => i.key === 'username_signals.similarUsername.strictness')).toMatchObject({ value: 'Loose', default_value: 'Normal' })
   })
 
+  it('surfaces changed username-template options', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const usernameTemplate = { ...config.username_signals.usernameTemplate, minTailLength: 10, prefixMatch: 'exact' as const, digitTails: false }
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, username_signals: { ...config.username_signals, usernameTemplate } })
+
+    const items = db.getPublicScannerProfile(instanceId, instanceUrl)!.sections.find(s => s.label === 'Username signals')!.items
+    const item = (field: string) => items.find(i => i.key === `username_signals.usernameTemplate.${field}`)
+    expect(item('minTailLength')).toMatchObject({ value: 10, default_value: 8 })
+    expect(item('prefixMatch')).toMatchObject({ value: 'Exact prefix', default_value: 'Same prefix length' })
+    expect(item('digitTails')).toMatchObject({ value: false, default_value: true })
+    expect(item('hexTails')).toBeUndefined()
+  })
+
+  it('surfaces changed tiers on a non-username batch signal, under its own section and label', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const sharedDisplayName = { ...config.account_signals.sharedDisplayName, matchTiers: [{ count: 2, score: 30 }] }
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, account_signals: { ...config.account_signals, sharedDisplayName } })
+
+    const items = db.getPublicScannerProfile(instanceId, instanceUrl)!.sections.find(s => s.label === 'Account signals')!.items
+    expect(items.find(i => i.key === 'account_signals.sharedDisplayName.matchTiers'))
+      .toMatchObject({ label: 'Shared display name match scores', value: '2+ others: 30', default_value: '1+ other: 15, 2+ others: 30' })
+  })
+
+  it('shows no tier change when the saved tiers equal the default ones', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const usernameTemplate = { ...config.username_signals.usernameTemplate, matchTiers: [{ count: 4, score: 25 }, { count: 2, score: 13 }] }
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, username_signals: { ...config.username_signals, usernameTemplate } })
+
+    const items = db.getPublicScannerProfile(instanceId, instanceUrl)!.sections.find(s => s.label === 'Username signals')?.items ?? []
+    expect(items.find(i => i.key === 'username_signals.usernameTemplate.matchTiers')).toBeUndefined()
+  })
+
+  it('surfaces changed match tiers instead of the score', () => {
+    const config = db.getOrCreateScannerConfig(instanceId)
+    const usernameTemplate = { ...config.username_signals.usernameTemplate, score: 40, matchTiers: [{ count: 3, score: 40 }, { count: 1, score: 5 }] }
+    db.updateScannerConfig(instanceId, { public_scanner_profile: true, username_signals: { ...config.username_signals, usernameTemplate } })
+
+    const items = db.getPublicScannerProfile(instanceId, instanceUrl)!.sections.find(s => s.label === 'Username signals')!.items
+    expect(items.find(i => i.key === 'username_signals.usernameTemplate.matchTiers'))
+      .toMatchObject({ value: '1+ other: 5, 3+ others: 40', default_value: '2+ others: 13, 4+ others: 25' })
+    expect(items.find(i => i.key === 'username_signals.usernameTemplate.score')).toBeUndefined()
+  })
+
   it('surfaces a changed IP signal with a human-readable label, not the raw signal key', () => {
     const config = db.getOrCreateScannerConfig(instanceId)
     const signals = { ...config.ip_signals, knownVpsHost: { enabled: true, score: 77 } }

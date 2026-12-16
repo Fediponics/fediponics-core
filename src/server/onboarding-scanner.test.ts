@@ -28,6 +28,7 @@ const dbMocks = vi.hoisted(() => ({
   setSignupSkipReason: vi.fn(),
   countOnboardingSendsSince: vi.fn().mockReturnValue(0),
   deleteOnboardingSendsForAccount: vi.fn(),
+  isEphemeralInstance: vi.fn(),
 }))
 vi.mock('./db/index.js', () => dbMocks)
 
@@ -114,6 +115,7 @@ beforeEach(() => {
   dbMocks.getOnboardingPostMedia.mockReturnValue(null)
   mastodonMocks.postStatus.mockResolvedValue({ id: 'status-1', createdAt: 1_700_000_000, quoteAttached: null, url: 'https://example.social/@bot/status-1' })
   scannerStateMocks.isScannerGloballyDisabled.mockReturnValue(false)
+  dbMocks.isEphemeralInstance.mockReturnValue(false)
 
   // Default discovery setup: a webhook is configured and reconciliation
   // just ran, so it's skipped and the queue already holds one eligible,
@@ -213,6 +215,161 @@ describe('runOnboardingTick', () => {
       'https://example.social', 'tok', 'Welcome, @alice!', 'unlisted', 'onboarding-1-acct-1', [], undefined
     )
     expect(dbMocks.setOnboardingSendStatusId).toHaveBeenCalledWith(42, 'status-1', 1_700_000_000, 'https://example.social/@bot/status-1')
+  })
+
+  it("sends nothing unattended in the instance's Ephemeral mode", async () => {
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getOnboardingToken.mockReturnValue(TOKEN)
+    dbMocks.isEphemeralInstance.mockReturnValue(true)
+    await runOnboardingTick()
+    expect(dbMocks.getOnboardingToken).not.toHaveBeenCalled()
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+  })
+
+  it('sends as an API caller, with their token rather than the chosen one, and counts what went out', async () => {
+    const { sendOnboardingAsCaller } = await import('./onboarding-scanner.js')
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.isEphemeralInstance.mockReturnValue(true)
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost()])
+    dbMocks.claimOnboardingSend.mockReturnValue(42)
+
+    const result = await sendOnboardingAsCaller(1 as unknown as string, { ...TOKEN, access_token: 'caller-tok' } as never)
+
+    expect(result).toEqual({ ok: true, sent: 1, warnings: [] })
+    expect(dbMocks.getOnboardingToken).not.toHaveBeenCalled()
+    expect(mastodonMocks.postStatus).toHaveBeenCalledWith(
+      'https://example.social', 'caller-tok', 'Welcome, @alice!', 'unlisted', 'onboarding-1-acct-1', [], undefined
+    )
+  })
+
+  it("an API caller gets only this call's warnings, and the page's saved ones are left alone", async () => {
+    const { sendOnboardingAsCaller } = await import('./onboarding-scanner.js')
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost()])
+    dbMocks.claimOnboardingSend.mockReturnValue(42)
+    dbMocks.getOnboardingConfig.mockReturnValue({ enabled: true, last_reconciled_at: nowSeconds(), max_posts_per_hour: 0, last_send_warning: 'an old warning' })
+    mastodonMocks.postStatus.mockRejectedValue(new MastodonHttpError('POST', '/api/v1/statuses', 403, 'forbidden'))
+
+    const result = await sendOnboardingAsCaller(1 as unknown as string, TOKEN as never)
+
+    expect(result).toEqual({ ok: true, sent: 0, warnings: ["Welcome posts weren't sent: the calling token lacks permission to post statuses (write:statuses)."] })
+    // The queue blames the caller's token, not the account chosen on the page.
+    expect(dbMocks.setSignupSkipReason).toHaveBeenCalledWith(expect.anything(), 1, expect.stringMatching(/token that last called the API lacks permission to post/))
+    expect(dbMocks.setOnboardingLastSendWarning).not.toHaveBeenCalled()
+    expect(dbMocks.setOnboardingBudgetWarning).not.toHaveBeenCalled()
+  })
+
+  it('tells an API caller when quiet hours held everything back', async () => {
+    const { sendOnboardingAsCaller } = await import('./onboarding-scanner.js')
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost()])
+    const hour = new Date().getUTCHours()
+    dbMocks.getOnboardingConfig.mockReturnValue({
+      enabled: true, last_reconciled_at: nowSeconds(), max_posts_per_hour: 0, quiet_hours_start: hour, quiet_hours_end: (hour + 1) % 24, quiet_hours_tz: 'UTC',
+    })
+    const result = await sendOnboardingAsCaller(1 as unknown as string, TOKEN as never)
+    expect(result).toMatchObject({ ok: true, sent: 0, warnings: [expect.stringMatching(/^Nothing was sent: it's within quiet hours/)] })
+    expect(mastodonMocks.postStatus).not.toHaveBeenCalled()
+  })
+
+  it('holds back only image posts when the image upload is refused, and still sends the rest', async () => {
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getOnboardingToken.mockReturnValue({ ...TOKEN, scope: 'read write:statuses write:media' })
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ id: 1, has_media: true }), makePost({ id: 2, template: 'Tips!' })])
+    dbMocks.getOnboardingPostMedia.mockImplementation((postId: number) => postId === 1 ? { data: Buffer.from('x'), mime: 'image/png' } : null)
+    dbMocks.claimOnboardingSend.mockReturnValueOnce(41).mockReturnValueOnce(42)
+    mastodonMocks.uploadMedia.mockRejectedValue(new MastodonHttpError('POST', '/api/v2/media', 403, 'forbidden'))
+
+    await runOnboardingTick()
+
+    expect(dbMocks.deleteOnboardingSend).toHaveBeenCalledWith(41)
+    expect(mastodonMocks.postStatus).toHaveBeenCalledTimes(1)
+    expect(mastodonMocks.postStatus).toHaveBeenCalledWith('https://example.social', 'tok', 'Tips!', 'unlisted', 'onboarding-2-acct-1', [], undefined)
+    expect(dbMocks.setOnboardingLastSendWarning).toHaveBeenCalledWith(1, expect.stringMatching(/lacks permission to upload images/))
+    expect(dbMocks.setOnboardingLastSendWarning).not.toHaveBeenCalledWith(1, null)
+    expect(dbMocks.setSignupSkipReason).toHaveBeenCalledWith(expect.anything(), 1, expect.stringMatching(/the sending account lacks permission to upload images/))
+  })
+
+  it("keeps the refused-image warning while later accounts' text posts go out, trying no more uploads", async () => {
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getOnboardingToken.mockReturnValue({ ...TOKEN, scope: 'read write:statuses write:media' })
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getSignupQueueForInstance.mockReturnValue([makeQueueEntry(), makeQueueEntry({ id: 2, account_id: 'acct-2', account_username: 'bob' })])
+    mastodonMocks.mastodonFetch.mockImplementation(async (_url: string, _tok: string, path: string) =>
+      ({ data: path.endsWith('acct-2') ? makeAccount({ id: 'acct-2', username: 'bob' }) : makeAccount(), next: null }))
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost({ id: 1, has_media: true }), makePost({ id: 2, template: 'Tips!' })])
+    dbMocks.getOnboardingPostMedia.mockImplementation((postId: number) => postId === 1 ? { data: Buffer.from('x'), mime: 'image/png' } : null)
+    let claim = 40
+    dbMocks.claimOnboardingSend.mockImplementation(() => ++claim)
+    mastodonMocks.uploadMedia.mockRejectedValue(new MastodonHttpError('POST', '/api/v2/media', 403, 'forbidden'))
+
+    await runOnboardingTick()
+
+    expect(mastodonMocks.uploadMedia).toHaveBeenCalledTimes(1)
+    expect(mastodonMocks.postStatus).toHaveBeenCalledTimes(2)
+    expect(dbMocks.setOnboardingLastSendWarning).not.toHaveBeenCalledWith(1, null)
+  })
+
+  it("gives an API caller advice for a caller, not the page's", async () => {
+    const { sendOnboardingAsCaller } = await import('./onboarding-scanner.js')
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 3, reset: '' })
+    const result = await sendOnboardingAsCaller(1 as unknown as string, TOKEN as never)
+    expect(result).toEqual({ ok: true, sent: 0, warnings: ['Nothing was sent: the calling token had only 3 of 300 Mastodon API requests left. Call again once its rate limit resets.'] })
+  })
+
+  it.each([
+    ['refused', new MastodonHttpError('GET', '/api/v1/admin/accounts', 403, 'forbidden'), /refused the request for new accounts \(the token needs admin:read:accounts\)/],
+    ['unreachable', Object.assign(new Error('timed out'), { name: 'TimeoutError' }), /couldn't be reached or failed the request for new accounts\. /],
+    ['failed', new MastodonHttpError('GET', '/api/v1/admin/accounts', 503, 'unavailable'), /^(?!.*admin:read).*couldn't be reached or failed/],
+    ['rate limited', new RateLimitError(null), /hit its Mastodon API rate limit/],
+  ])('tells an API caller when checking for new sign-ups was %s', async (_case, err, warning) => {
+    const { sendOnboardingAsCaller } = await import('./onboarding-scanner.js')
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost()])
+    dbMocks.getSignupQueueForInstance.mockReturnValue([])
+    dbMocks.getOnboardingConfig.mockReturnValue({ enabled: true, last_reconciled_at: null, max_posts_per_hour: 0 })
+    mastodonMocks.mastodonFetch.mockRejectedValue(err)
+
+    const result = await sendOnboardingAsCaller(1 as unknown as string, TOKEN as never)
+
+    expect(result).toMatchObject({ ok: true, sent: 0, warnings: [expect.stringMatching(warning)] })
+    expect(dbMocks.setOnboardingLastSendWarning).not.toHaveBeenCalled()
+  })
+
+  it("doesn't put the sign-up check's API warning on the page when a scheduled run's check fails", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([{ instanceId: 1, maxDelayMinutes: 0 }])
+    dbMocks.getInstanceById.mockReturnValue(INSTANCE)
+    mastodonMocks.getRateLimitForToken.mockReturnValue({ limit: 300, remaining: 300, reset: '' })
+    dbMocks.getEnabledOnboardingPosts.mockReturnValue([makePost()])
+    dbMocks.getSignupQueueForInstance.mockReturnValue([])
+    dbMocks.getOnboardingConfig.mockReturnValue({ enabled: true, last_reconciled_at: null, max_posts_per_hour: 0 })
+    mastodonMocks.mastodonFetch.mockRejectedValue(new MastodonHttpError('GET', '/api/v1/admin/accounts', 403, 'forbidden'))
+
+    await runOnboardingTick()
+
+    expect(mastodonMocks.mastodonFetch).toHaveBeenCalled()
+    expect(dbMocks.setOnboardingLastSendWarning).not.toHaveBeenCalledWith(1, expect.stringMatching(/New sign-ups weren't checked/))
+    expect(dbMocks.setOnboardingBudgetWarning).not.toHaveBeenCalledWith(1, expect.stringMatching(/New sign-ups weren't checked/))
+  })
+
+  it('refuses an API send when welcome posts are off or none is switched on', async () => {
+    const { sendOnboardingAsCaller } = await import('./onboarding-scanner.js')
+    dbMocks.getInstancesWithEnabledOnboardingPosts.mockReturnValue([])
+    expect(await sendOnboardingAsCaller('1', TOKEN as never)).toEqual({ ok: false, status: 409, error: 'Welcome posts are off, or no welcome post is switched on.' })
   })
 
   it('uploads the attached image and passes its media id to postStatus', async () => {

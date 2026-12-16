@@ -14,8 +14,10 @@ const PREVIEW_USERNAME = 'newmember'  // nosemgrep: ajinabraham.njsscan.generic.
 // Live preview of the rendered message plus a "send test to me" button. Preview
 // is client-only; the test posts one direct message to the current admin via
 // /api/onboarding/test-send so they can see it in Mastodon before going live.
-function MessagePreviewAndTest({ template, postType, quoteUrl }: {
+function MessagePreviewAndTest({ template, postType, quoteUrl, onTestSent }: {
   template: string; postType: PostType; quoteUrl: string
+  // A test send can choose the sending account, so the picker reloads.
+  onTestSent?: () => void
 }) {
   const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle')
   const [message, setMessage] = useState<string | null>(null)
@@ -28,6 +30,7 @@ function MessagePreviewAndTest({ template, postType, quoteUrl }: {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ template, post_type: postType, quote_status_url: quoteUrl || null }),
     })
+    onTestSent?.()
     if (res.ok) {
       setStatus('sent')
       setMessage('Sent to you as a direct message.')
@@ -260,6 +263,7 @@ export function PostFields({
   isDraft, setIsDraft,
   existingPost,
   onRemoveExistingImage,
+  onTestSent,
 }: {
   postType: PostType; setPostType: (v: PostType) => void
   template: string; setTemplate: (v: string) => void
@@ -276,6 +280,7 @@ export function PostFields({
   isDraft: boolean; setIsDraft: (v: boolean) => void
   existingPost?: OnboardingPost
   onRemoveExistingImage?: () => void
+  onTestSent?: () => void
 }) {
   const imageInputId = useId()
   const localeListId = useId()
@@ -315,7 +320,7 @@ export function PostFields({
           className="w-full px-2.5 py-1.5 border border-gray-200 rounded text-sm focus:outline-none focus:ring-1 focus:ring-indigo-400 resize-none"
         />
         <p className="text-xs text-gray-400 mt-1">Use <code className="bg-gray-100 px-1 rounded">{'{{username}}'}</code> to mention the new user. Max {MAX_TEMPLATE_LENGTH} characters.</p>
-        <MessagePreviewAndTest template={template} postType={postType} quoteUrl={quoteUrl} />
+        <MessagePreviewAndTest template={template} postType={postType} quoteUrl={quoteUrl} onTestSent={onTestSent} />
       </div>
       <div>
         <label className="block text-xs font-medium text-gray-600 mb-1">Image (optional)</label>

@@ -30,6 +30,20 @@ describe('GET /public/scanner/:hostname', () => {
     expect(res.body).toMatchObject({ instance_url: 'https://shared.social', sections: expect.any(Array) })
   })
 
+  it("never publishes the instance's keys, channels or tokens", async () => {
+    const { owner, viewer } = await published()
+    const secrets = ['ipqs-secret-key-123', 'abuseipdb-secret-key-456', 'https://hooks.example/secret-path', 'syt_matrix_secret']
+    env.db.setInstanceSetting('https://shared.social', 'ipqs_api_key', secrets[0])
+    env.db.setInstanceSetting('https://shared.social', 'abuseipdb_api_key', secrets[1])
+    await env.db.addNotificationChannel(owner.instanceId, 'matrix', 'mods', secrets[2], { room: '!r:example', token: secrets[3] })
+    const accessToken = env.db.default.prepare('SELECT access_token FROM tokens WHERE id = ?').pluck().get(owner.tokenId) as string
+
+    const res = await request(env.app).get('/public/scanner/shared.social').set('Cookie', viewer.cookie)
+    expect(res.status).toBe(200)
+    const body = JSON.stringify(res.body)
+    for (const secret of [...secrets, accessToken]) expect(body).not.toContain(secret)
+  })
+
   it('refuses a visitor with no session, or a session that has ended', async () => {
     await published()
     expect((await request(env.app).get('/public/scanner/shared.social')).status).toBe(401)

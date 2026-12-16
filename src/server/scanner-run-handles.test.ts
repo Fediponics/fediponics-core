@@ -92,6 +92,7 @@ async function setup() {
   const { tokenContext } = await import('./db/encryption-contexts.js')
   const tokenId = globalThis.crypto.randomUUID()
   rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read admin:write')
+  db.setScannerPreferredToken(instanceId, tokenId)
 
   const { runScanByHandles } = await import('./scanner.js')
   const { getState } = await import('./scanner-state.js')
@@ -109,6 +110,38 @@ function routesFor(account: typeof BASE_ACCOUNT) {
 
 describe('runScanByHandles', () => {
   beforeEach(() => vi.unstubAllGlobals())
+
+  it('scores an account once when two handles differ only in case, so it never matches itself', async () => {
+    const { instanceId, runScanByHandles } = await setup()
+    const account = makeAccount({ email: 'jsmith@gmail.com' })
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts?username=', status: 200, body: [account] },
+    ]))
+
+    const result = await runScanByHandles(instanceId, ['Newbie', 'newbie'])
+
+    expect(result.checked).toBe(1)
+    expect(result.preview).toHaveLength(1)
+    expect(result.preview[0].reasons.some((r) => r.includes('scan batch'))).toBe(false)
+    expect(result.service_errors).toContain('@newbie: same account as @Newbie')
+  })
+
+  it('keeps the requested order when a handle repeats', async () => {
+    const { instanceId, runScanByHandles } = await setup()
+    const bob = makeAccount({ id: '1', username: 'bob' })
+    const alice = makeAccount({ id: '2', username: 'alice' })
+    vi.stubGlobal('fetch', mockFetch([
+      { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+      { match: '/api/v1/admin/accounts?username=Bob', status: 200, body: [bob] },
+      { match: '/api/v1/admin/accounts?username=bob', status: 200, body: [bob] },
+      { match: '/api/v1/admin/accounts?username=alice', status: 200, body: [alice] },
+    ]))
+
+    const result = await runScanByHandles(instanceId, ['Bob', 'alice', 'bob'])
+
+    expect(result.preview.map((e) => e.username)).toEqual(['bob', 'alice'])
+  })
 
   describe('dry run (default)', () => {
     it('scores the account but takes no action and persists nothing', async () => {
@@ -167,6 +200,22 @@ describe('runScanByHandles', () => {
       const stats = db.getScannerStats(instanceId).total
       expect(stats.actioned).toBe(1)
       expect(stats.silenced).toBe(1)
+    })
+
+    it('counts a reject in the run summary and the stats', async () => {
+      const { db, instanceId, runScanByHandles } = await setup()
+      db.updateScannerConfig(instanceId, { reject_enabled: true, reject_threshold: 1 })
+      const account = makeAccount({ approved: false })
+      vi.stubGlobal('fetch', mockFetch([
+        ...routesFor(account),
+        { match: `/api/v1/admin/accounts/${account.id}/reject`, status: 200, body: {} },
+      ]))
+
+      const result = await runScanByHandles(instanceId, [account.username], false)
+
+      expect(result.actioned).toBe(1)
+      expect(db.getScannerStats(instanceId).total).toMatchObject({ actioned: 1, rejected: 1, silenced: 0 })
+      expect((await db.getScannerActionsForAccount(instanceId, account.id))[0].action).toBe('rejected')
     })
 
     it('counts and logs nothing when Mastodon refuses a reject', async () => {

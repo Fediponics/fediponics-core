@@ -201,7 +201,8 @@ describe('POST /api/scanner/config — elevation_required gating', () => {
   })
 
   it('rejects toggling an auto-action on without admin:write when the scanner was already enabled', async () => {
-    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+    const { cookie, instanceId, tokenId } = await env.seedSession({ scope: 'read admin:read' })
+    env.db.setScannerPreferredToken(instanceId, tokenId)
     env.db.updateScannerConfig(instanceId, { enabled: true, freeze_enabled: false })
 
     const res = await request(env.app)
@@ -212,6 +213,49 @@ describe('POST /api/scanner/config — elevation_required gating', () => {
 
     expect(res.status).toBe(403)
     expect(res.body.error).toBe('elevation_required')
+  })
+
+  it("checks the scanner's chosen account, not the caller's, and names it", async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read admin:write' })
+    const botId = globalThis.crypto.randomUUID()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok-bot', 'Bearer', 'read admin:read', 'bot')").run(botId, instanceId)
+    env.db.setScannerPreferredToken(instanceId, botId)
+    env.db.updateScannerConfig(instanceId, { enabled: true, freeze_enabled: false })
+
+    const res = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ freeze_enabled: true })
+
+    expect(res.status).toBe(403)
+    expect(res.body.detail).toBe("The bot scanner's account (@bot) needs write access to take auto-actions on accounts.")
+  })
+
+  it("says the enabled scanner's chosen account is signed out, rather than asking to choose one", async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+    const botId = globalThis.crypto.randomUUID()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, '', 'Bearer', NULL, 'alice')").run(botId, instanceId)
+    env.db.setScannerPreferredToken(instanceId, botId)
+    env.db.updateScannerConfig(instanceId, { enabled: true, freeze_enabled: false })
+
+    const res = await request(env.app).post('/api/scanner/config').set('Cookie', cookie).set('x-requested-with', 'test').send({ freeze_enabled: true })
+
+    expect(res.status).toBe(409)
+    expect(res.body.error).toMatch(/^The bot scanner's account @alice is signed out/)
+  })
+
+  it('asks for an account rather than elevation when the enabled scanner has none to run as', async () => {
+    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
+    env.db.updateScannerConfig(instanceId, { enabled: true, freeze_enabled: false })
+
+    const res = await request(env.app)
+      .post('/api/scanner/config')
+      .set('Cookie', cookie)
+      .set('x-requested-with', 'test')
+      .send({ freeze_enabled: true })
+
+    expect(res.status).toBe(409)
   })
 
   // Regression: a caller could otherwise dodge the gate by splitting it
@@ -247,34 +291,19 @@ describe('POST /api/scanner/config — elevation_required gating', () => {
   // itself need admin:write — scans run via a caller-supplied BYO token,
   // not the session's stored one) was getting rejected because the
   // still-true defaults tripped the auto-action scope guard.
-  it('accepts enabling ephemeral_token_mode alongside default (true) auto-action toggles, without admin:write', async () => {
+  it('accepts auto-action toggles without admin:write while the instance is in Ephemeral mode', async () => {
     const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
-    // Simulate the scanner already being live — ephemeral mode should
-    // suppress the guard regardless, since it forces `enabled` off anyway.
-    env.db.updateScannerConfig(instanceId, { enabled: true })
+    // Ephemeral mode suppresses the guard: it forces `enabled` off anyway.
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
 
     const res = await request(env.app)
       .post('/api/scanner/config')
       .set('Cookie', cookie)
       .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: true, silence_enabled: true, freeze_enabled: true })
+      .send({ silence_enabled: true, freeze_enabled: true, enabled: true })
 
     expect(res.status).toBe(200)
-    expect(res.body.config.ephemeral_token_mode).toBe(true)
-  })
-
-  it('still rejects enabling an auto-action without admin:write when turning ephemeral off and enabling the scanner', async () => {
-    const { cookie, instanceId } = await env.seedSession({ scope: 'read admin:read' })
-    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true, silence_enabled: false })
-
-    const res = await request(env.app)
-      .post('/api/scanner/config')
-      .set('Cookie', cookie)
-      .set('x-requested-with', 'test')
-      .send({ ephemeral_token_mode: false, silence_enabled: true, enabled: true })
-
-    expect(res.status).toBe(403)
-    expect(res.body.error).toBe('elevation_required')
+    expect(res.body.config.enabled).toBe(false)
   })
 
 })

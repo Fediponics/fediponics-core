@@ -4,6 +4,7 @@ import { Toggle, SignalRow, signalAccessor } from './ScoringPrimitives.tsx'
 import { EMAIL_DOMAIN_SIGS, DOMAIN_AGE_SIG } from './scoring-signal-defs.ts'
 import { DomainAgeRow } from './DomainAgeBands.tsx'
 import { CustomListOverride } from './CustomListOverride.tsx'
+import { MatchTierRow } from './MatchTierRow.tsx'
 
 interface Props {
   emailSignals: EmailSignalsConfig; setEmailSignals: (v: EmailSignalsConfig) => void
@@ -18,31 +19,45 @@ interface Props {
   customListsLocked?: boolean
 }
 
-// Content of the "Email domain signals" CollapsibleSection. Two signals carry
-// extra inline controls: notCommonProvider's custom allowlist, and
-// stopForumSpam's auto-blacklist toggle.
+// Content of the "Email domain signals" CollapsibleSection. The common provider
+// list sits above the rows because two checks read it; stopForumSpam carries
+// its own inline controls.
 export function EmailDomainSection(p: Props) {
   const eSig = signalAccessor(p.emailSignals, p.setEmailSignals)
+  const providerListUsed = p.emailSignals.notCommonProvider.enabled || p.emailSignals.sharedEmailDomain.enabled
 
   return (
     <>
-      {EMAIL_DOMAIN_SIGS.map(def => {
-        if (def.key === 'notCommonProvider') return (
-          <div key={def.key}>
-            <SignalRow label={def.label} desc={def.desc} subtract={def.subtract} {...eSig(def.key)} filterText={p.filterText} />
-            {p.emailSignals.notCommonProvider.enabled && (
-              <div className="pl-[46px] pr-3 py-2 border-t border-gray-100">
-                <CustomListOverride
-                  useCustom={p.useCustomCommonProviders} setUseCustom={p.setUseCustomCommonProviders}
-                  text={p.commonProviderListText} setText={p.setCommonProviderListText}
-                  defaultList={DEFAULT_COMMON_PROVIDERS} unitLabel="providers" customLabel="Custom provider list"
-                  placeholder="Space or comma separated domains, e.g: gmail.com yahoo.com proton.me" rows={3}
-                  locked={p.customListsLocked}
-                />
-              </div>
-            )}
+      {providerListUsed && (
+        <div className="m-3 border border-indigo-200 rounded-lg overflow-hidden">
+          <div className="px-3 py-2 bg-indigo-50 border-b border-indigo-200">
+            <p className="text-xs font-medium text-indigo-700">Common email providers</p>
+            <p className="text-xs text-indigo-600 mt-0.5">
+              The email domains people on your server normally sign up with. Two checks below use this list:
+            </p>
+            <ul className="text-xs text-indigo-600 mt-1 list-disc pl-4 space-y-0.5">
+              <li><span className="font-medium">“Not a common provider”</span> adds points for an address whose domain isn't on it.</li>
+              <li>
+                <span className="font-medium">“Uncommon email domain shared with other new accounts”</span> ignores domains on it.
+                Gmail, Outlook and the other default providers are always ignored, even if you remove them here.
+              </li>
+            </ul>
+            <p className="text-xs text-indigo-600 mt-1">
+              If either check flags a provider your members really use (for example posteo.de or mailbox.org), add it here.
+            </p>
           </div>
-        )
+          <div className="px-3 py-2">
+            <CustomListOverride
+              useCustom={p.useCustomCommonProviders} setUseCustom={p.setUseCustomCommonProviders}
+              text={p.commonProviderListText} setText={p.setCommonProviderListText}
+              defaultList={DEFAULT_COMMON_PROVIDERS} unitLabel="providers" customLabel="Custom provider list"
+              placeholder="Space or comma separated domains, e.g: gmail.com yahoo.com posteo.de" rows={3}
+              locked={p.customListsLocked}
+            />
+          </div>
+        </div>
+      )}
+      {EMAIL_DOMAIN_SIGS.map(def => {
         if (def.key === 'stopForumSpam') return (
           <div key={def.key}>
             <SignalRow label={def.label} desc={def.desc} link={def.link} subtract={def.subtract} {...eSig(def.key)} filterText={p.filterText} />
@@ -112,6 +127,14 @@ export function EmailDomainSection(p: Props) {
               </div>
             )}
           </div>
+        )
+        if (def.key === 'sharedMailbox' || def.key === 'sharedEmailDomain') return (
+          <MatchTierRow
+            key={def.key} signalKey={def.key} label={def.label} desc={def.desc} filterText={p.filterText}
+            unit={def.key === 'sharedEmailDomain' ? 'inboxes' : 'accounts'}
+            check={p.emailSignals[def.key]}
+            onChange={(check) => p.setEmailSignals({ ...p.emailSignals, [def.key]: check })}
+          />
         )
         return (
           <SignalRow

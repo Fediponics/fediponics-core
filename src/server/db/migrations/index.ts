@@ -40,6 +40,10 @@ import { migration as migration038 } from './038-session-browser.js'
 import { migration as migration039 } from './039-scanner-reject-pending.js'
 import { migration as migration040 } from './040-scanner-approve-pending.js'
 import { migration as migration041 } from './041-webhook-delivery-legacy-id.js'
+import { migration as migration042 } from './042-scanner-last-listed-at.js'
+import { migration as migration043 } from './043-pin-fallback-tokens.js'
+import { migration as migration044 } from './044-pins-outlive-sign-out.js'
+import { migration as migration045 } from './045-timeline-scan-instance-ephemeral.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -83,4 +87,8 @@ export const migrations: IMigration[] = [
   migration039,
   migration040,
   migration041,
+  migration042,
+  migration043,
+  migration044,
+  migration045,
 ]

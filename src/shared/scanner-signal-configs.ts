@@ -21,13 +21,69 @@ export interface BandedSignalCheck {
   bands: FraudBand[]
 }
 
+// Batch-match tier: award `score` when at least `count` other accounts match.
+export interface MatchTier {
+  count: number
+  score: number
+}
+export const MAX_MATCH_TIERS = 5
+export const MATCH_TIER_COUNT_MAX = 50
+
+export function isMatchTierArray(v: unknown): v is MatchTier[] {
+  const inRange = (n: unknown, max: number) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= max
+  return Array.isArray(v) && v.length >= 1 && v.length <= MAX_MATCH_TIERS && v.every((t) =>
+    t !== null && typeof t === 'object' &&
+    inRange((t as MatchTier).count, MATCH_TIER_COUNT_MAX) && inRange((t as MatchTier).score, 100))
+}
+
+export interface TieredSignalCheck extends SignalCheck {
+  matchTiers?: MatchTier[] | null  // absent = half score at the first default count, full at the second; null on save = reset
+}
+
+// Batch signals scored by match tiers: [half-score count, full-score count] of other accounts.
+export const MATCH_TIER_DEFAULT_COUNTS = {
+  similarUsername: [2, 4],
+  usernameTemplate: [2, 4],
+  sharedDisplayName: [1, 2],
+  inviteRequestDuplicate: [1, 2],
+  inviteRequestNearDuplicate: [1, 2],
+  sharedMailbox: [1, 2],
+  sharedEmailDomain: [3, 5],
+  sharedSubnet: [3, 5],
+} as const satisfies Record<string, readonly [number, number]>
+export type MatchTierSignalKey = keyof typeof MATCH_TIER_DEFAULT_COUNTS
+
+export function isMatchTierSignal(key: string): key is MatchTierSignalKey {
+  return Object.prototype.hasOwnProperty.call(MATCH_TIER_DEFAULT_COUNTS, key)
+}
+
+// The score a match-tier signal ships with, which its default tiers derive from.
+export function defaultMatchTierScore(key: MatchTierSignalKey): number {
+  const groups: Record<string, { score: number }>[] = [
+    DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_IP_SIGNALS,
+  ] as unknown as Record<string, { score: number }>[]
+  return groups.find((g) => key in g)![key].score
+}
+
+// Saved tiers when valid, else the signal's default half-then-full tiers.
+export function effectiveMatchTiers(check: { score: number; matchTiers?: unknown }, key: MatchTierSignalKey): MatchTier[] {
+  if (isMatchTierArray(check.matchTiers)) return check.matchTiers
+  const [half, full] = MATCH_TIER_DEFAULT_COUNTS[key]
+  return [{ count: half, score: Math.round(check.score * 0.5) }, { count: full, score: check.score }].filter((t) => t.score >= 1)
+}
+
+// Highest score among the tiers `matches` reaches; tiers don't stack.
+export function matchTierScore(tiers: readonly MatchTier[], matches: number): number {
+  return Math.max(0, ...tiers.filter((t) => matches >= t.count).map((t) => t.score))
+}
+
 // strict: 1 edit · normal: 1, or 2 at 10+ letters · loose: 2, or 3 at 12+ letters.
 export const SIMILAR_USERNAME_STRICTNESS = ['strict', 'normal', 'loose'] as const
 export type SimilarUsernameStrictness = typeof SIMILAR_USERNAME_STRICTNESS[number]
 export const SIMILAR_USERNAME_MIN_LENGTH_MIN = 4
 export const SIMILAR_USERNAME_MIN_LENGTH_MAX = 12
 
-export interface SimilarUsernameSignalCheck extends SignalCheck {
+export interface SimilarUsernameSignalCheck extends TieredSignalCheck {
   minLength: number                       // usernames shorter than this (digits/underscores ignored) are never compared
   strictness: SimilarUsernameStrictness
 }
@@ -43,13 +99,66 @@ export function isSimilarUsernameStrictness(v: unknown): v is SimilarUsernameStr
 // Each option falls back to `fallback` on its own when missing or invalid.
 export function withValidSimilarUsernameOptions(
   check: Partial<SimilarUsernameSignalCheck> | undefined,
-  fallback: Pick<SimilarUsernameSignalCheck, 'minLength' | 'strictness'>,
+  fallback: Pick<SimilarUsernameSignalCheck, 'minLength' | 'strictness' | 'matchTiers'>,
 ): SimilarUsernameSignalCheck {
   return {
     enabled: check?.enabled === true,
     score: typeof check?.score === 'number' ? check.score : 0,
     minLength: isValidSimilarUsernameMinLength(check?.minLength) ? check.minLength : fallback.minLength,
     strictness: isSimilarUsernameStrictness(check?.strictness) ? check.strictness : fallback.strictness,
+    ...validMatchTiers(check?.matchTiers, fallback.matchTiers),
+  }
+}
+
+// `{ matchTiers }` when `tiers` (or else `fallback`) is valid; `{}` leaves the
+// score-derived tiers, and is what an explicit `null` (reset to default) gives.
+export function validMatchTiers(tiers: unknown, fallback: MatchTier[] | null | undefined): { matchTiers?: MatchTier[] } {
+  if (tiers === null) return {}
+  const valid = isMatchTierArray(tiers) ? tiers : isMatchTierArray(fallback) ? fallback : null
+  return valid ? { matchTiers: valid.map(({ count, score }) => ({ count, score })) } : {}
+}
+
+// length: prefixes of the same length group together · exact: only identical prefixes.
+export const USERNAME_TEMPLATE_PREFIX_MATCH = ['length', 'exact'] as const
+export type UsernameTemplatePrefixMatch = typeof USERNAME_TEMPLATE_PREFIX_MATCH[number]
+export const USERNAME_TEMPLATE_MIN_TAIL_MIN = 6
+export const USERNAME_TEMPLATE_MIN_TAIL_MAX = 16
+export const USERNAME_TEMPLATE_MAX_PREFIX_MIN = 0
+export const USERNAME_TEMPLATE_MAX_PREFIX_MAX = 10
+
+export interface UsernameTemplateSignalCheck extends TieredSignalCheck {
+  minTailLength: number                    // shortest random tail that counts
+  maxPrefixLength: number                  // longest prefix before the tail
+  prefixMatch: UsernameTemplatePrefixMatch
+  hexTails: boolean                        // tails mixing digits and a–f letters
+  digitTails: boolean                      // tails of digits only
+}
+
+export type UsernameTemplateOptions = Omit<UsernameTemplateSignalCheck, keyof SignalCheck>
+
+const isIntIn = (min: number, max: number) => (v: unknown): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max
+export const isValidTemplateMinTail = isIntIn(USERNAME_TEMPLATE_MIN_TAIL_MIN, USERNAME_TEMPLATE_MIN_TAIL_MAX)
+export const isValidTemplateMaxPrefix = isIntIn(USERNAME_TEMPLATE_MAX_PREFIX_MIN, USERNAME_TEMPLATE_MAX_PREFIX_MAX)
+
+export function isUsernameTemplatePrefixMatch(v: unknown): v is UsernameTemplatePrefixMatch {
+  return (USERNAME_TEMPLATE_PREFIX_MATCH as readonly unknown[]).includes(v)
+}
+
+// Each option falls back to `fallback` on its own when missing or invalid.
+export function withValidUsernameTemplateOptions(
+  check: Partial<UsernameTemplateSignalCheck> | undefined,
+  fallback: UsernameTemplateOptions,
+): UsernameTemplateSignalCheck {
+  const bool = (v: unknown, fb: boolean) => typeof v === 'boolean' ? v : fb
+  return {
+    enabled: check?.enabled === true,
+    score: typeof check?.score === 'number' ? check.score : 0,
+    minTailLength: isValidTemplateMinTail(check?.minTailLength) ? check.minTailLength : fallback.minTailLength,
+    maxPrefixLength: isValidTemplateMaxPrefix(check?.maxPrefixLength) ? check.maxPrefixLength : fallback.maxPrefixLength,
+    prefixMatch: isUsernameTemplatePrefixMatch(check?.prefixMatch) ? check.prefixMatch : fallback.prefixMatch,
+    hexTails: bool(check?.hexTails, fallback.hexTails),
+    digitTails: bool(check?.digitTails, fallback.digitTails),
+    ...validMatchTiers(check?.matchTiers, fallback.matchTiers),
   }
 }
 
@@ -61,7 +170,8 @@ export interface UsernameSignalsConfig {
   length: SignalCheck         // >24 chars (score), >18 (×0.5)
   consonantRun: SignalCheck   // 5+ consonants in a row
   botPattern: SignalCheck     // FirstName_LastName or Name+NNxx templates
-  similarUsername: SimilarUsernameSignalCheck // near-identical username elsewhere in this scan batch — 1 other: ×0.5, 2+: full score
+  similarUsername: SimilarUsernameSignalCheck // near-identical username elsewhere in this scan batch, scored by matchTiers
+  usernameTemplate: UsernameTemplateSignalCheck // same prefix + random tail shape elsewhere in this scan batch, scored by matchTiers
 }
 
 export interface EmailSignalsConfig {
@@ -82,6 +192,8 @@ export interface EmailSignalsConfig {
   domainNumbers: SignalCheck        // domain base has 2+ consecutive digits
   localDigits: SignalCheck          // local part: 6+ (score), 4+ (×0.67), 2+ (×0.33)
   localVowelRatio: SignalCheck      // local part has <10% vowels
+  sharedMailbox: TieredSignalCheck  // same inbox (ignoring case, +tags, Gmail dots) as others in batch, scored by matchTiers
+  sharedEmailDomain: TieredSignalCheck // uncommon email domain shared with others in batch, scored by matchTiers
 }
 
 export interface AccountSignalsConfig {
@@ -95,7 +207,7 @@ export interface AccountSignalsConfig {
   displayNameCaps: SignalCheck       // display name is all-caps
   displayNameEmoji: SignalCheck      // display name has 5+ emoji
   displayNameBusiness: SignalCheck   // display name has entity suffix (Ltd, LLC, GmbH…)
-  sharedDisplayName: SignalCheck     // same display name as others in batch — 2 accounts: ×0.5, 3+: full score
+  sharedDisplayName: TieredSignalCheck // same display name as others in batch, scored by matchTiers
   noDisplayName: SignalCheck         // no display name set
   profilePrice: SignalCheck         // profile/post contains price/currency pattern
   profilePhone: SignalCheck         // profile/post contains phone number
@@ -119,8 +231,8 @@ export interface ActivitySignalsConfig {
   inviteRequestPromoKeywords: SignalCheck // invite request contains promo keywords or a link
   inviteRequestRepeats: SignalCheck // repeated characters in invite request
   inviteRequestEqualsUsername: SignalCheck // invite request text matches the username (low-effort signup)
-  inviteRequestDuplicate: SignalCheck // identical invite request across batch — 2 accounts: ×0.5, 3+: full
-  inviteRequestNearDuplicate: SignalCheck // same skeleton (word-order/digit variant) across batch — 2: ×0.5, 3+: full
+  inviteRequestDuplicate: TieredSignalCheck // identical invite request across batch, scored by matchTiers
+  inviteRequestNearDuplicate: TieredSignalCheck // same skeleton (word-order/digit variant) across batch, scored by matchTiers
   inviteRequestBurst: SignalCheck  // identical invite request from a same-window signup burst (stacks with duplicate)
   firstFollowBskyBridgy: SignalCheck // first account followed is @bsky.brid.gy@bsky.brid.gy (Bluesky bridge)
 }
@@ -133,12 +245,15 @@ export interface PostSignalsConfig {
   urlOnly: SignalCheck          // >70% of posts contain only a URL
   burstPosting: SignalCheck     // 5+ posts in <2 min (score), <10 min (×0.48)
   strangerReplies: SignalCheck  // follows nobody but replies into 3+ distinct accounts' threads cold
+  appNamedAfterUsername: SignalCheck // a sampled post's app name is the account's own username (per-account bot app)
 }
 
 export interface IpSignalsConfig {
   torExit: SignalCheck      // signup IP is a known Tor exit node
   // IP shared with N accounts in batch: power law (a=4.32, k=1.5) over account count, capped at ×3.33 of score (reached at 9 accounts)
   sharedIp: SignalCheck
+  // other accounts in the batch on a different IP in the same IPv4 /24 or IPv6 /48, scored by matchTiers
+  sharedSubnet: TieredSignalCheck
   knownVpsHost: SignalCheck // ISP/domain matches a well-known VPS/hosting provider, or AbuseIPDB usage type is Data Center/Web Hosting
   // signup IP is a mobile carrier network per IPQS/AbuseIPDB: bot infra runs on cheap VPS/proxy, not real mobile
   // connections, so this is weak real-person evidence (negative/good signal, subtracted). Off by default.
@@ -202,6 +317,9 @@ export const DEFAULT_USERNAME_SIGNALS: UsernameSignalsConfig = {
   consonantRun: { enabled: true, score: 18 },
   botPattern: { enabled: true, score: 20 },
   similarUsername: { enabled: true, score: 20, minLength: 6, strictness: 'normal' },
+  usernameTemplate: {
+    enabled: true, score: 25, minTailLength: 8, maxPrefixLength: 6, prefixMatch: 'length', hexTails: true, digitTails: true,
+  },
 }
 
 export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {
@@ -222,6 +340,8 @@ export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {
   domainNumbers: { enabled: true, score: 10 },
   localDigits: { enabled: true, score: 15 },
   localVowelRatio: { enabled: true, score: 12 },
+  sharedMailbox: { enabled: true, score: 40 },
+  sharedEmailDomain: { enabled: true, score: 20 },
 }
 
 export const DEFAULT_ACCOUNT_SIGNALS: AccountSignalsConfig = {
@@ -273,12 +393,14 @@ export const DEFAULT_POST_SIGNALS: PostSignalsConfig = {
   urlOnly: { enabled: true, score: 20 },
   burstPosting: { enabled: true, score: 25 },
   strangerReplies: { enabled: true, score: 20 },
+  appNamedAfterUsername: { enabled: true, score: 35 },
 }
 
 export const DEFAULT_IP_SIGNALS: IpSignalsConfig = {
   // Off until an admin turns it on: the lookup sends the signup IP to the Tor Project's DNS list.
   torExit: { enabled: false, score: 35 },
   sharedIp: { enabled: true, score: 30 },
+  sharedSubnet: { enabled: true, score: 20 },
   knownVpsHost: { enabled: false, score: 25 },
   mobileNetwork: { enabled: false, score: 15 },
 }
@@ -380,29 +502,32 @@ export function changedChecks(prev: object, next: object): Record<string, unknow
   return Object.keys(out).length > 0 ? out : null
 }
 
-// Builds a sanitized {enabled?, score?} object, keeping the two
-// independent rather than requiring both valid before either is kept.
-// The 1-100 bound matches applyIntInRange from before this consolidation
-// — without it, an out-of-range score would skew the total risk score.
-function sanitizeSignalCheck(v: unknown): Record<string, unknown> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+type FieldCheck = (v: unknown) => boolean
+
+// Builds a sanitized {enabled?, ...fields} object, keeping each sub-field on
+// its own rather than requiring all valid before any is kept: a corrupt
+// bands array shouldn't also discard a valid enabled/disabled customization.
+function sanitizeCheckFields(v: unknown, fields: Record<string, FieldCheck>): Record<string, unknown> {
+  if (!isPlainObject(v)) return {}
   const out: Record<string, unknown> = {}
-  if ('enabled' in o && typeof o.enabled === 'boolean') out.enabled = o.enabled
-  if ('score' in o && typeof o.score === 'number' && o.score >= 1 && o.score <= 100) out.score = o.score
+  if ('enabled' in v && typeof v.enabled === 'boolean') out.enabled = v.enabled
+  for (const [key, isValid] of Object.entries(fields)) {
+    if (key in v && isValid(v[key])) out[key] = v[key]
+  }
   return out
 }
 
-// Same independence for banded checks: a corrupt bands array shouldn't
-// also discard a valid enabled/disabled customization, or vice versa.
-function sanitizeBandedCheck(v: unknown): Record<string, unknown> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
-  const out: Record<string, unknown> = {}
-  if ('enabled' in o && typeof o.enabled === 'boolean') out.enabled = o.enabled
-  if ('bands' in o && isFraudBandArray(o.bands)) out.bands = o.bands
-  return out
-}
+// The 1-100 bound matches applyIntInRange from before this consolidation
+// — without it, an out-of-range score would skew the total risk score.
+const isCheckScore: FieldCheck = (v) => typeof v === 'number' && v >= 1 && v <= 100
+const isCountryDefaultScore: FieldCheck = (v) =>
+  v === null || (typeof v === 'number' && v >= COUNTRY_SCORE_MIN && v <= COUNTRY_SCORE_MAX)
+
+const sanitizeSignalCheck = (v: unknown) => sanitizeCheckFields(v, { score: isCheckScore })
+const sanitizeBandedCheck = (v: unknown) => sanitizeCheckFields(v, { bands: isFraudBandArray })
 
 // These three build a *sanitized* partial object, keeping only sub-fields
 // that pass their own shape/range check. Deliberately field-level rather
@@ -412,9 +537,8 @@ function includeIfNonEmpty(out: Record<string, unknown>, key: string, sanitized:
   if (Object.keys(sanitized).length > 0) out[key] = sanitized
 }
 
-export function sanitizeIpqsEmailSignals(v: unknown): Partial<IpqsEmailSignalsConfig> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+export function sanitizeIpqsEmailSignals(o: unknown): Partial<IpqsEmailSignalsConfig> {
+  if (!isPlainObject(o)) return {}
   const out: Record<string, unknown> = {}
   for (const key of ['honeypot', 'spamTrap', 'disposable', 'recentAbuse', 'leaked'] as const) {
     if (key in o) includeIfNonEmpty(out, key, sanitizeSignalCheck(o[key]))
@@ -423,80 +547,44 @@ export function sanitizeIpqsEmailSignals(v: unknown): Partial<IpqsEmailSignalsCo
   return out as Partial<IpqsEmailSignalsConfig>
 }
 
-export function sanitizeIpqsIpSignals(v: unknown): Partial<IpqsIpSignalsConfig> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+export function sanitizeIpqsIpSignals(o: unknown): Partial<IpqsIpSignalsConfig> {
+  if (!isPlainObject(o)) return {}
   const out: Record<string, unknown> = {}
   for (const key of ['bot', 'proxy', 'vpn', 'recentAbuse'] as const) {
     if (key in o) includeIfNonEmpty(out, key, sanitizeSignalCheck(o[key]))
   }
   if ('fraudScore' in o) includeIfNonEmpty(out, 'fraudScore', sanitizeBandedCheck(o.fraudScore))
-  if ('country' in o && typeof o.country === 'object' && o.country !== null && !Array.isArray(o.country)) {
-    const co = o.country as Record<string, unknown>
-    const country: Record<string, unknown> = {}
-    if ('enabled' in co && typeof co.enabled === 'boolean') country.enabled = co.enabled
-    if ('entries' in co && isCountryEntryArray(co.entries)) country.entries = co.entries
-    if ('defaultScore' in co && (co.defaultScore === null || (typeof co.defaultScore === 'number' && co.defaultScore >= COUNTRY_SCORE_MIN && co.defaultScore <= COUNTRY_SCORE_MAX))) {
-      country.defaultScore = co.defaultScore
-    }
-    includeIfNonEmpty(out, 'country', country)
+  if ('country' in o) {
+    includeIfNonEmpty(out, 'country', sanitizeCheckFields(o.country, { entries: isCountryEntryArray, defaultScore: isCountryDefaultScore }))
   }
   return out as Partial<IpqsIpSignalsConfig>
 }
 
+// Misc checks with an {enabled, score} shape.
+const MISC_SCORED_CHECKS = [
+  'suspiciousTlds', 'commonTlds', 'subdomain', 'nightSignup', 'languageCheck',
+  'noAvatar', 'emptyBio', 'noHeader', 'noPosts', 'paymentDomains', 'commercialDomains', 'inviteChain',
+] as const satisfies readonly (keyof MiscSignalsConfig)[]
+
+// The other misc checks, with the fields each keeps beside `enabled`.
+const MISC_STRUCTURED_CHECKS = {
+  homoglyphMatching: {},
+  unconfirmedEmail: { bands: isUnconfirmedEmailBandArray },
+  decorativeScript: { bands: isDecorativeBandArray },
+  domainAge: { bands: isDomainAgeBandArray },
+  multipleIps: { bands: isIpCountBandArray },
+  multipleCountries: { bands: isIpCountBandArray },
+  mxCustomProviders: { entries: isMxProviderEntryArray },
+} satisfies Partial<Record<keyof MiscSignalsConfig, Record<string, FieldCheck>>>
+
 export function sanitizeMiscSignals(v: unknown): Partial<MiscSignalsConfig> {
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return {}
-  const o = v as Record<string, unknown>
+  if (!isPlainObject(v)) return {}
   const out: Record<string, unknown> = {}
-  const plainKeys = [
-    'suspiciousTlds', 'commonTlds', 'subdomain', 'nightSignup', 'languageCheck',
-    'noAvatar', 'emptyBio', 'noHeader', 'noPosts', 'paymentDomains', 'commercialDomains', 'inviteChain',
-  ] as const
-  for (const key of plainKeys) {
-    if (key in o) includeIfNonEmpty(out, key, sanitizeSignalCheck(o[key]))
+  for (const key of MISC_SCORED_CHECKS) {
+    if (key in v) includeIfNonEmpty(out, key, sanitizeSignalCheck(v[key]))
   }
-  if ('homoglyphMatching' in o && typeof o.homoglyphMatching === 'object' && o.homoglyphMatching !== null && !Array.isArray(o.homoglyphMatching)) {
-    const ho = o.homoglyphMatching as Record<string, unknown>
-    const homoglyphMatching: Record<string, unknown> = {}
-    if ('enabled' in ho && typeof ho.enabled === 'boolean') homoglyphMatching.enabled = ho.enabled
-    includeIfNonEmpty(out, 'homoglyphMatching', homoglyphMatching)
-  }
-  if ('unconfirmedEmail' in o && typeof o.unconfirmedEmail === 'object' && o.unconfirmedEmail !== null && !Array.isArray(o.unconfirmedEmail)) {
-    const uo = o.unconfirmedEmail as Record<string, unknown>
-    const unconfirmedEmail: Record<string, unknown> = {}
-    if ('enabled' in uo && typeof uo.enabled === 'boolean') unconfirmedEmail.enabled = uo.enabled
-    if ('bands' in uo && isUnconfirmedEmailBandArray(uo.bands)) unconfirmedEmail.bands = uo.bands
-    includeIfNonEmpty(out, 'unconfirmedEmail', unconfirmedEmail)
-  }
-  if ('decorativeScript' in o && typeof o.decorativeScript === 'object' && o.decorativeScript !== null && !Array.isArray(o.decorativeScript)) {
-    const do_ = o.decorativeScript as Record<string, unknown>
-    const decorativeScript: Record<string, unknown> = {}
-    if ('enabled' in do_ && typeof do_.enabled === 'boolean') decorativeScript.enabled = do_.enabled
-    if ('bands' in do_ && isDecorativeBandArray(do_.bands)) decorativeScript.bands = do_.bands
-    includeIfNonEmpty(out, 'decorativeScript', decorativeScript)
-  }
-  if ('domainAge' in o && typeof o.domainAge === 'object' && o.domainAge !== null && !Array.isArray(o.domainAge)) {
-    const dao = o.domainAge as Record<string, unknown>
-    const domainAge: Record<string, unknown> = {}
-    if ('enabled' in dao && typeof dao.enabled === 'boolean') domainAge.enabled = dao.enabled
-    if ('bands' in dao && isDomainAgeBandArray(dao.bands)) domainAge.bands = dao.bands
-    includeIfNonEmpty(out, 'domainAge', domainAge)
-  }
-  for (const key of ['multipleIps', 'multipleCountries'] as const) {
-    const raw = o[key]
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
-    const io = raw as Record<string, unknown>
-    const check: Record<string, unknown> = {}
-    if ('enabled' in io && typeof io.enabled === 'boolean') check.enabled = io.enabled
-    if ('bands' in io && isIpCountBandArray(io.bands)) check.bands = io.bands
-    includeIfNonEmpty(out, key, check)
-  }
-  if ('mxCustomProviders' in o && typeof o.mxCustomProviders === 'object' && o.mxCustomProviders !== null && !Array.isArray(o.mxCustomProviders)) {
-    const mo = o.mxCustomProviders as Record<string, unknown>
-    const mxCustomProviders: Record<string, unknown> = {}
-    if ('enabled' in mo && typeof mo.enabled === 'boolean') mxCustomProviders.enabled = mo.enabled
-    if ('entries' in mo && isMxProviderEntryArray(mo.entries)) mxCustomProviders.entries = mo.entries
-    includeIfNonEmpty(out, 'mxCustomProviders', mxCustomProviders)
+  for (const [key, fields] of Object.entries(MISC_STRUCTURED_CHECKS)) {
+    if (key in v) includeIfNonEmpty(out, key, sanitizeCheckFields(v[key], fields))
   }
   return out as Partial<MiscSignalsConfig>
 }

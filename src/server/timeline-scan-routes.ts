@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node'
 import { mastodonFetch, RateLimitError } from './scanner-mastodon.js'
 import { broadcastState } from './scanner.js'
 import {
-  signOutTokenIfUnneeded, getOrCreateScannerConfig, getTokensForInstance, tokenKeepersForInstance,
+  signOutTokenIfUnneeded, isEphemeralInstance, getTokensForInstance, tokenKeepersForInstance, isUsableToken, chosenAccountProblem,
 } from './db/index.js'
 import type { ActiveSession } from './db/sessions.js'
 import { tokenHasScope } from '../shared/scope.js'
@@ -13,8 +13,9 @@ import {
   type RuleCondition, type RuleMode, type ScanScope,
 } from '../shared/timeline-scan-rules.js'
 import {
-  getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope, setTimelineScanEphemeral, setTimelineScanAccount,
-  getTimelineScanAccount, isUsableTimelineScanToken, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
+  getTimelineScanConfig, setTimelineScanEnabled, setTimelineScanReportLimit, setTimelineScanScope,
+  setTimelineScanAccount, getTimelineScanChoice, dismissTimelineScanStorageNotice,
+  getTimelineScanAccount, getConnection, listRules, getRule, createRule, updateRule, deleteRule,
   listPosts, countPosts, atMatchLimit, getPost, setPostState, statusReported, accountReportedRecently, clearPosts, upsertPost, TEXT_SNAPSHOT_MAX,
   type RuleInput, type PostEntry, type PostFilter,
 } from './db/timeline-scan.js'
@@ -84,8 +85,8 @@ function accountState(s: ActiveSession) {
   return {
     ...account,
     is_you: account.token_id !== null && account.token_id === s.token.id,
-    // Bot scanner's Ephemeral setting deletes every token at sign-out.
-    all_tokens_ephemeral: getOrCreateScannerConfig(instanceId).ephemeral_token_mode,
+    // The instance's Ephemeral mode deletes every token at sign-out.
+    all_tokens_ephemeral: isEphemeralInstance(instanceId),
     also_kept_by: keepers.filter((label) => label !== 'Timeline scan'),
     available: getTokensForInstance(instanceId).filter((t) => t.scope).map((t) => ({
       id: t.id, username: t.username, display_name: t.display_name, created_at: t.created_at,
@@ -102,8 +103,8 @@ const settings = (s: ActiveSession, extra: { removed_token?: string | null } = {
 // Why getConnection found nothing to run as.
 function noConnectionMessage(instanceId: string): string {
   const account = getTimelineScanAccount(instanceId)
-  if (!account.token_id) return NO_ACCOUNT
-  return `@${account.username ?? 'the account'} isn't signed in, and timeline scan's token storage is Ephemeral, so it can't run until they sign in.`
+  if (!account.token_id) return chosenAccountProblem('Timeline scan', account.chosen_state, account.username) ?? NO_ACCOUNT
+  return `@${account.username ?? 'the account'} isn't signed in, and this instance's token storage is Ephemeral, so it can't run until they sign in.`
 }
 
 // Lets go of a token timeline scan used; returns its username if that deleted it.
@@ -130,9 +131,27 @@ timelineScanRouter.put('/timeline-scan/enabled', (req: Request, res: Response) =
   const s = req.session!
   const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled
   if (typeof enabled !== 'boolean') { res.status(400).json({ error: 'enabled must be a boolean' }); return }
-  if (enabled && !getTimelineScanAccount(s.instance.id).token_id) { res.status(409).json({ error: NO_ACCOUNT }); return }
+  // With no account chosen yet, it runs as whoever switches it on.
+  if (enabled && getTimelineScanChoice(s.instance.id) === null && isUsableToken(s.instance.id, s.token.id)) {
+    setTimelineScanAccount(s.instance.id, s.token.id)
+  }
+  // A chosen account that's signed out is fine: it starts when they sign in.
+  // One with no account, or a token that can't be used, would never start.
+  if (enabled) {
+    const account = getTimelineScanAccount(s.instance.id)
+    if (account.chosen_state === 'none' || account.chosen_state === 'unusable') {
+      res.status(409).json({ error: chosenAccountProblem('Timeline scan', account.chosen_state, account.username) ?? NO_ACCOUNT }); return
+    }
+  }
   setTimelineScanEnabled(s.instance.id, enabled, s.token.app_user_id)
   broadcastState(s.instance.id)
+  res.json(settings(s))
+})
+
+// Hides the notice that its own Ephemeral toggle was replaced by the instance setting.
+timelineScanRouter.delete('/timeline-scan/storage-notice', (req: Request, res: Response) => {
+  const s = req.session!
+  dismissTimelineScanStorageNotice(s.instance.id)
   res.json(settings(s))
 })
 
@@ -164,26 +183,13 @@ timelineScanRouter.put('/timeline-scan/scope', (req: Request, res: Response) => 
 timelineScanRouter.put('/timeline-scan/account', (req: Request, res: Response) => {
   const s = req.session!
   const tokenId = (req.body as { token_id?: unknown } | undefined)?.token_id
-  if (tokenId !== null && (typeof tokenId !== 'string' || !isUsableTimelineScanToken(s.instance.id, tokenId))) {
+  if (tokenId !== null && (typeof tokenId !== 'string' || !isUsableToken(s.instance.id, tokenId))) {
     res.status(400).json({ error: 'token_id must be one of this instance\'s signed-in accounts, or null' }); return
   }
   const before = getTimelineScanAccount(s.instance.id)
   const previous = setTimelineScanAccount(s.instance.id, tokenId)
   const removed = release(s.instance.id, previous, before.username)
   // What counts as kept changed: update every open Sign out tooltip.
-  broadcastState(s.instance.id)
-  res.json(settings(s, { removed_token: removed }))
-})
-
-// Timeline scan's own ephemeral mode: sign-out deletes its token unless
-// another feature keeps it. Turning it on deletes the token now if nobody is signed in with it.
-timelineScanRouter.put('/timeline-scan/ephemeral', (req: Request, res: Response) => {
-  const s = req.session!
-  const on = (req.body as { on?: unknown } | undefined)?.on
-  if (typeof on !== 'boolean') { res.status(400).json({ error: 'on must be a boolean' }); return }
-  setTimelineScanEphemeral(s.instance.id, on)
-  const account = getTimelineScanAccount(s.instance.id)
-  const removed = on ? release(s.instance.id, account.token_id, account.username) : null
   broadcastState(s.instance.id)
   res.json(settings(s, { removed_token: removed }))
 })

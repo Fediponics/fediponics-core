@@ -7,21 +7,19 @@ import {
   type RuleCondition, type RuleMode, type RuleStats, type ScanScope, type TimelineScanRule,
 } from '../../shared/timeline-scan-rules.js'
 import {
-  ERASED_CREDENTIAL, signOutTokenIfUnneeded, readCredential, registerPinnableFeature,
+  usableTokenSql, signOutTokenIfUnneeded, readCredential, registerPinnableFeature, tokenUsername, chosenState, type ChosenState,
 } from './tokens.js'
 import { tokenHasScope } from '../../shared/scope.js'
+import { isEphemeralInstance } from './scanner-config.js'
 import {
   TIMELINE_SCAN_MATCH_RETENTION_DAYS, TIMELINE_SCAN_MAX_MATCHES_PER_INSTANCE, TIMELINE_SCAN_REPORTED_MATCH_RETENTION_DAYS,
 } from '../../shared/timeline-scan-retention.js'
 
 // Timeline scan (src/server/timeline-scan/). Tables: migration 027.
-registerPinnableFeature({
-  table: 'timeline_scan_config',
-  label: 'Timeline scan',
-  isActive: (instanceId) => getRow(instanceId)?.enabled === 1,
-  fallsBackToLatest: false,
-  keepsToken: (instanceId) => getRow(instanceId)?.ephemeral_token_mode !== 1,
-})
+registerPinnableFeature({ table: 'timeline_scan_config', label: 'Timeline scan' })
+
+// The instance's Ephemeral mode (isEphemeralInstance), for config row c.
+const INSTANCE_EPHEMERAL = 'COALESCE((SELECT b.ephemeral_token_mode FROM bot_scanner_config b WHERE b.instance_id = c.instance_id), 0)'
 
 // ── Config and account ──
 
@@ -30,9 +28,10 @@ export interface TimelineScanConfig {
   enabled: boolean
   enabled_by: string | null
   enabled_at: number | null
-  // The chosen account, whether or not its token is still stored.
-  account_username: string | null
+  // The instance's Ephemeral mode: it runs only while its account is signed in.
   ephemeral_token_mode: boolean
+  // Its own Ephemeral toggle was on when it was removed (migration 045): the page explains until dismissed.
+  storage_notice: boolean
   stream_status: string | null
   stream_error: string | null
   stream_updated_at: number | null
@@ -49,9 +48,10 @@ export interface TimelineScanConfig {
   report_limit_by: string | null
 }
 
-type ConfigRow = Omit<TimelineScanConfig, 'enabled' | 'ephemeral_token_mode' | 'report_limit'> & {
+type ConfigRow = Omit<TimelineScanConfig, 'enabled' | 'ephemeral_token_mode' | 'storage_notice' | 'report_limit'> & {
   enabled: number
   ephemeral_token_mode: number
+  storage_notice: number
   preferred_token_id: string | null
   report_limit: number | null
 }
@@ -61,7 +61,8 @@ function ensureConfigRow(instanceId: string): void {
 }
 
 function getRow(instanceId: string): ConfigRow | undefined {
-  return db.prepare('SELECT * FROM timeline_scan_config WHERE instance_id = ?').get(instanceId) as ConfigRow | undefined
+  return db.prepare(`SELECT c.*, ${INSTANCE_EPHEMERAL} AS ephemeral_token_mode FROM timeline_scan_config c WHERE c.instance_id = ?`)
+    .get(instanceId) as ConfigRow | undefined
 }
 
 type LimitRow = Pick<ConfigRow, 'report_limit' | 'report_limit_until'>
@@ -80,9 +81,10 @@ export function getTimelineScanConfig(instanceId: string): TimelineScanConfig {
 
 // Every switched-on instance's config, or just those among `ids`, in one query. report_limit_by is left null.
 export function listSwitchedOnConfigs(ids?: string[]): TimelineScanConfig[] {
+  const select = `SELECT c.*, ${INSTANCE_EPHEMERAL} AS ephemeral_token_mode FROM timeline_scan_config c WHERE c.enabled = 1`
   const rows = (ids
-    ? db.prepare('SELECT * FROM timeline_scan_config WHERE enabled = 1 AND instance_id IN (SELECT value FROM json_each(?)) ORDER BY instance_id').all(JSON.stringify(ids))
-    : db.prepare('SELECT * FROM timeline_scan_config WHERE enabled = 1 ORDER BY instance_id').all()) as (ConfigRow & { instance_id: string })[]
+    ? db.prepare(`${select} AND c.instance_id IN (SELECT value FROM json_each(?)) ORDER BY c.instance_id`).all(JSON.stringify(ids))
+    : db.prepare(`${select} ORDER BY c.instance_id`).all()) as (ConfigRow & { instance_id: string })[]
   return rows.map((r) => toConfig(r.instance_id, r, false))
 }
 
@@ -97,8 +99,8 @@ function toConfig(instanceId: string, row: ConfigRow | undefined, labelRaisedBy 
     enabled: row?.enabled === 1,
     enabled_by: row?.enabled_by ?? null,
     enabled_at: row?.enabled_at ?? null,
-    account_username: row?.account_username ?? null,
-    ephemeral_token_mode: row?.ephemeral_token_mode === 1,
+    ephemeral_token_mode: row ? row.ephemeral_token_mode === 1 : isEphemeralInstance(instanceId),
+    storage_notice: row?.storage_notice === 1,
     stream_status: row?.stream_status ?? null,
     stream_error: row?.stream_error ?? null,
     stream_updated_at: row?.stream_updated_at ?? null,
@@ -139,44 +141,24 @@ export function setTimelineScanReportLimit(instanceId: string, limit: number | n
     .run(limit, limit === null ? null : nowUnix() + RAISED_REPORT_LIMIT_HOURS * 3600, limit === null ? null : by, instanceId)
 }
 
+export function dismissTimelineScanStorageNotice(instanceId: string): void {
+  db.prepare('UPDATE timeline_scan_config SET storage_notice = 0 WHERE instance_id = ?').run(instanceId)
+}
+
 export function setTimelineScanEnabled(instanceId: string, enabled: boolean, by: string | null): void {
   ensureConfigRow(instanceId)
   db.prepare('UPDATE timeline_scan_config SET enabled = ?, enabled_by = ?, enabled_at = ? WHERE instance_id = ?')
     .run(enabled ? 1 : 0, by, nowUnix(), instanceId)
 }
 
-export function setTimelineScanEphemeral(instanceId: string, on: boolean): void {
-  ensureConfigRow(instanceId)
-  db.prepare('UPDATE timeline_scan_config SET ephemeral_token_mode = ? WHERE instance_id = ?').run(on ? 1 : 0, instanceId)
-}
-
 interface TokenRow { id: string; access_token: string; scope: string | null; username: string | null }
 type UsableToken = TokenRow & { accessToken: string }
 
-const USABLE_TOKEN = `t.access_token != '${ERASED_CREDENTIAL}' AND t.scope IS NOT NULL`
+const USABLE_TOKEN = usableTokenSql('t')
 
-// The newest matching sign-in token that can still be used: not erased,
-// downgraded or unreadable.
-function usableToken(where: string, ...params: unknown[]): UsableToken | null {
-  const rows = db.prepare(
-    `SELECT id, access_token, scope, username FROM tokens t WHERE ${where} AND ${USABLE_TOKEN} ORDER BY created_at DESC`
-  ).all(...params) as TokenRow[]
-  for (const row of rows) {
-    const accessToken = readCredential(row.access_token, row.id)
-    if (accessToken) return { ...row, accessToken }
-  }
-  return null
-}
-
-export function isUsableTimelineScanToken(instanceId: string, tokenId: string): boolean {
-  return usableToken('id = ? AND instance_id = ?', tokenId, instanceId) !== null
-}
-
-// The one definition of which token timeline scan runs as, for config row c, best
-// first: the chosen token, then in ephemeral mode (sign-out deletes it) the account's newest sign-in.
-const CHOSEN_TOKEN_WHERE = `t.instance_id = c.instance_id AND ${USABLE_TOKEN} AND (t.id = c.preferred_token_id
-  OR (c.ephemeral_token_mode = 1 AND c.account_username IS NOT NULL AND lower(t.username) = lower(c.account_username)))`
-const CHOSEN_TOKEN_ORDER = 't.id IS c.preferred_token_id DESC, t.created_at DESC'
+// The one definition of which token timeline scan runs as, for config row c: the
+// chosen token, while usable. Sign-out keeps the choice; the next sign-in refills it.
+const CHOSEN_TOKEN_WHERE = `t.id = c.preferred_token_id AND t.instance_id = c.instance_id AND ${USABLE_TOKEN}`
 // When the current sign-in with the token began (sign-out deletes its sessions), if someone is signed in.
 const signedInSinceSql = (tokenId: string) =>
   `(SELECT MIN(s.created_at) FROM sessions s WHERE s.token_id = ${tokenId} AND s.last_used_at > @sessionCutoff)`
@@ -185,32 +167,27 @@ const canRunAs = (ephemeral: boolean, signedInSince: number | null) => !ephemera
 
 type ChosenToken = UsableToken & { signed_in_since: number | null }
 
-// The first chosen token that decrypts, saving an ephemeral re-pickup unless save is false.
-function chosenToken(instanceId: string, save = true): ChosenToken | null {
-  const rows = db.prepare(
-    `SELECT t.id, t.access_token, t.scope, t.username, c.preferred_token_id, ${signedInSinceSql('t.id')} AS signed_in_since
-     FROM timeline_scan_config c JOIN tokens t ON ${CHOSEN_TOKEN_WHERE} WHERE c.instance_id = @id ORDER BY ${CHOSEN_TOKEN_ORDER}`
-  ).all({ id: instanceId, sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as (TokenRow & { preferred_token_id: string | null; signed_in_since: number | null })[]
-  for (const { preferred_token_id, ...row } of rows) {
-    const accessToken = readCredential(row.access_token, row.id)
-    if (!accessToken) continue
-    if (save && row.id !== preferred_token_id) db.prepare('UPDATE timeline_scan_config SET preferred_token_id = ? WHERE instance_id = ?').run(row.id, instanceId)
-    return { ...row, accessToken }
-  }
-  return null
+// The chosen token, if it's usable and decrypts.
+function chosenToken(instanceId: string): ChosenToken | null {
+  const row = db.prepare(
+    `SELECT t.id, t.access_token, t.scope, t.username, ${signedInSinceSql('t.id')} AS signed_in_since
+     FROM timeline_scan_config c JOIN tokens t ON ${CHOSEN_TOKEN_WHERE} WHERE c.instance_id = @id`
+  ).get({ id: instanceId, sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as (TokenRow & { signed_in_since: number | null }) | undefined
+  const accessToken = row && readCredential(row.access_token, row.id)
+  return row && accessToken ? { ...row, accessToken } : null
 }
 
-export type AccountState = 'ok' | 'no_account' | 'token_gone' | 'not_signed_in'
+export type AccountState = 'ok' | 'no_account' | 'not_signed_in'
 
-// chosenToken's choice without decrypting or saving: the newest token present.
+// chosenToken's choice without decrypting; the username is the chosen person's, signed in or not.
 const ACCOUNT_STATE_SQL = `
-  SELECT x.*, COALESCE(t.username, x.account_username) AS username, t.scope, ${signedInSinceSql('x.token_id')} AS signed_in_since
+  SELECT x.*, p.username, t.scope, ${signedInSinceSql('x.token_id')} AS signed_in_since
   FROM (
-    SELECT c.instance_id, c.ephemeral_token_mode AS ephemeral, c.account_username,
-      (c.preferred_token_id IS NOT NULL OR c.account_username IS NOT NULL) AS chosen,
-      (SELECT t.id FROM tokens t WHERE ${CHOSEN_TOKEN_WHERE} ORDER BY ${CHOSEN_TOKEN_ORDER} LIMIT 1) AS token_id
+    SELECT c.instance_id, ${INSTANCE_EPHEMERAL} AS ephemeral, c.preferred_token_id,
+      (c.preferred_token_id IS NOT NULL) AS chosen,
+      (SELECT t.id FROM tokens t WHERE ${CHOSEN_TOKEN_WHERE}) AS token_id
     FROM timeline_scan_config c WHERE c.instance_id IN (SELECT value FROM json_each(@ids))
-  ) x LEFT JOIN tokens t ON t.id = x.token_id`
+  ) x LEFT JOIN tokens t ON t.id = x.token_id LEFT JOIN tokens p ON p.id = x.preferred_token_id`
 
 export interface AccountDetails {
   state: AccountState
@@ -226,14 +203,14 @@ export function timelineScanAccountDetails(instanceIds: string[]): Map<string, A
   const none: AccountDetails = { state: 'no_account', username: null, can_report: false, signed_in_since: null }
   const result = new Map<string, AccountDetails>(instanceIds.map((id) => [id, none]))
   if (instanceIds.length === 0) return result
-  const rows = db.prepare(ACCOUNT_STATE_SQL).all({ ids: JSON.stringify(instanceIds), sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as
-    { instance_id: string; ephemeral: number; chosen: number; token_id: string | null; username: string | null; scope: string | null; signed_in_since: number | null }[]
+  const rows = db.prepare(ACCOUNT_STATE_SQL).all({ ids: JSON.stringify(instanceIds), sessionCutoff: nowUnix() - SESSION_MAX_AGE_SECONDS }) as {
+    instance_id: string; ephemeral: number; chosen: number; token_id: string | null
+    username: string | null; scope: string | null; signed_in_since: number | null
+  }[]
   for (const r of rows) {
     if (!r.chosen) continue
-    // Ephemeral mode deletes the token at sign-out, so a missing one just means nobody is signed in.
-    const state: AccountState = !r.token_id
-      ? (r.ephemeral ? 'not_signed_in' : 'token_gone')
-      : (canRunAs(r.ephemeral === 1, r.signed_in_since) ? 'ok' : 'not_signed_in')
+    // A chosen account with no usable token signed out; it resumes at their next sign-in.
+    const state: AccountState = r.token_id && canRunAs(r.ephemeral === 1, r.signed_in_since) ? 'ok' : 'not_signed_in'
     result.set(r.instance_id, { state, username: r.username, can_report: tokenHasScope(r.scope, 'write:reports'), signed_in_since: r.signed_in_since })
   }
   return result
@@ -241,7 +218,7 @@ export function timelineScanAccountDetails(instanceIds: string[]): Map<string, A
 
 // Whether the chosen token still decrypts: the one check timelineScanAccountDetails leaves out.
 export function timelineScanTokenReadable(instanceId: string): boolean {
-  return chosenToken(instanceId, false) !== null
+  return chosenToken(instanceId) !== null
 }
 
 export interface TimelineScanStatusRow {
@@ -257,7 +234,7 @@ export interface TimelineScanStatusRow {
 // view shows of it, in one query however many there are.
 export function listTimelineScanStatus(now = nowUnix()): TimelineScanStatusRow[] {
   const rows = db.prepare(
-    `SELECT c.*, i.instance_url,
+    `SELECT c.*, ${INSTANCE_EPHEMERAL} AS ephemeral_token_mode, i.instance_url,
        (SELECT COUNT(*) FROM timeline_scan_posts p WHERE p.instance_id = c.instance_id AND ${FILTER_SQL.review}) AS _review_count,
        (SELECT COUNT(*) FROM timeline_scan_posts p WHERE p.instance_id = c.instance_id AND p.state != 'reported') AS _unreported,
        ${DAILY_STAT_FIELDS.map((f) => `COALESCE(d.${f}, 0) AS _d_${f}`).join(', ')}
@@ -280,35 +257,49 @@ export function listTimelineScanStatus(now = nowUnix()): TimelineScanStatusRow[]
 
 export interface TimelineScanAccount {
   token_id: string | null
+  // The chosen person's, even while they're signed out.
   username: string | null
+  chosen_state: ChosenState
   can_report: boolean
   // Someone is signed in with the token, which ephemeral mode requires.
   signed_in: boolean
 }
 
 export function getTimelineScanAccount(instanceId: string): TimelineScanAccount {
-  const row = getRow(instanceId)
   const token = chosenToken(instanceId)
+  const choice = getTimelineScanChoice(instanceId)
   return {
     token_id: token?.id ?? null,
-    username: token?.username ?? row?.account_username ?? null,
+    username: token?.username ?? tokenUsername(instanceId, choice),
+    chosen_state: chosenState(choice, token !== null),
     can_report: tokenHasScope(token?.scope, 'write:reports'),
     signed_in: token?.signed_in_since != null,
   }
+}
+
+// Switched on with a rule that files reports, so its account needs write:reports.
+// Not in Ephemeral mode, which must never widen a token's scope.
+export function timelineScanNeedsReports(instanceId: string): boolean {
+  return db.prepare(
+    `SELECT 1 FROM timeline_scan_config c JOIN timeline_scan_rules r ON r.instance_id = c.instance_id
+     WHERE c.instance_id = ? AND c.enabled = 1 AND ${INSTANCE_EPHEMERAL} = 0 AND r.enabled = 1 AND r.mode = 'report' LIMIT 1`
+  ).get(instanceId) !== undefined
+}
+
+// The chosen token's id, whether or not that person is signed in.
+export function getTimelineScanChoice(instanceId: string): string | null {
+  return getRow(instanceId)?.preferred_token_id ?? null
 }
 
 // Returns the token it stopped using, for the caller to delete if nothing else needs it.
 // Choosing no account switches timeline scan off.
 export function setTimelineScanAccount(instanceId: string, tokenId: string | null): string | null {
   ensureConfigRow(instanceId)
-  const previous = getRow(instanceId)?.preferred_token_id ?? null
-  const username = tokenId
-    ? (db.prepare('SELECT username FROM tokens WHERE id = ?').get(tokenId) as { username: string | null } | undefined)?.username ?? null
-    : null
+  const previous = getTimelineScanChoice(instanceId)
   db.prepare(
-    `UPDATE timeline_scan_config SET preferred_token_id = ?, account_username = ?, stream_status = NULL, stream_error = NULL,
+    `UPDATE timeline_scan_config SET preferred_token_id = ?, stream_status = NULL, stream_error = NULL,
        enabled = CASE WHEN ? IS NULL THEN 0 ELSE enabled END WHERE instance_id = ?`
-  ).run(tokenId, username, tokenId, instanceId)
+  ).run(tokenId, tokenId, instanceId)
   return previous && previous !== tokenId ? previous : null
 }
 

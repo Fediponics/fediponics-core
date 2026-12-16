@@ -15,8 +15,8 @@ interface Props {
   placeholder: string
   rows: number
   extraNote?: ReactNode // Extra copy after the label.
-  // Separator "Reset to default" uses to re-serialize defaultList; must
-  // match useScannerFormState.ts's load-time join or reset shows as dirty.
+  // Separator "Reset to default" uses to re-serialize defaultList; matches
+  // formFromConfig's join (scannerForm.ts) so the text reads the same as on load.
   // Default ' ' (space); VPS host keywords use ', '.
   joinSeparator?: string
   // True when the plan lacks custom-list access; locks this toggle+textarea only.

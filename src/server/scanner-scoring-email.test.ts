@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeEmail, scoreEmailSignals } from './scanner-scoring-email.js'
+import { normalizeEmail, scoreEmailSignals, mailboxKey, emailDomainKey, emptyEmailBatch, addToEmailBatch } from './scanner-scoring-email.js'
 import { DEFAULT_EMAIL_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { EmailSignalsConfig } from '../shared/scanner-signal-configs.js'
 import type { IpqsEmailResult } from './scanner-dns.js'
@@ -751,5 +751,150 @@ describe('scoreEmailSignals — domainAge', () => {
 
   it('does nothing when disabled', () => {
     expect(run(daysAgo(5), { ...domainAge, enabled: false }).score).toBe(0)
+  })
+})
+
+describe('mailboxKey', () => {
+  it('folds case and +tags on any domain', () => {
+    expect(mailboxKey('Jane.Doe+spam@Example.COM')).toBe('jane.doe@example.com')
+  })
+
+  it('drops Gmail dots and treats googlemail.com as gmail.com', () => {
+    expect(mailboxKey('j.o.h.n+x@gmail.com')).toBe('john@gmail.com')
+    expect(mailboxKey('JOHN@googlemail.com')).toBe('john@gmail.com')
+  })
+
+  it('keeps dots on other domains, where they are a different inbox', () => {
+    expect(mailboxKey('j.ohn@outlook.com')).not.toBe(mailboxKey('jo.hn@outlook.com'))
+  })
+
+  it('splits at the first @, like normalizeEmail, so batch and scoring keys agree', () => {
+    const raw = '"a+b@c"@example.com'
+    expect(mailboxKey(normalizeEmail(raw))).toBe(mailboxKey(raw))
+    expect(emailDomainKey(normalizeEmail(raw))).toBe(emailDomainKey(raw))
+  })
+
+  it('returns null without a local part or domain', () => {
+    expect(mailboxKey('+tag@example.com')).toBeNull()
+    expect(mailboxKey('nobody@')).toBeNull()
+    expect(mailboxKey('notanemail')).toBeNull()
+  })
+})
+
+describe('emailDomainKey', () => {
+  it('lowercases, and maps googlemail.com to gmail.com', () => {
+    expect(emailDomainKey('a@Mail.Example.org')).toBe('mail.example.org')
+    expect(emailDomainKey('a@googlemail.com')).toBe('gmail.com')
+  })
+})
+
+describe('scoreEmailSignals — batch signals', () => {
+  const sharedMailbox = { ...DEFAULT_EMAIL_SIGNALS.sharedMailbox, enabled: true, score: 40 }
+  const sharedEmailDomain = { ...DEFAULT_EMAIL_SIGNALS.sharedEmailDomain, enabled: true, score: 20 }
+  const batchOf = (...emails: string[]) => {
+    const batch = emptyEmailBatch()
+    for (const e of emails) addToEmailBatch(batch, e)
+    return batch
+  }
+  const runBatch = (
+    email: string, batch: ReturnType<typeof emptyEmailBatch> | undefined,
+    config: Partial<EmailSignalsConfig> = { sharedMailbox, sharedEmailDomain },
+  ) =>
+    scoreEmailSignals({
+      email: normalizeEmail(email), ipqsEmail: null, dnsResult: null, opts: {},
+      emailSignalConfig: { ...allOff, ...config }, batch,
+    })
+  const pts = (r: ReturnType<typeof runBatch>, key: string) => r.signals.find((s) => s.key === key)?.score ?? 0
+
+  it('scores Gmail dot and +tag variants of one inbox: half at 1 other, full at 2', () => {
+    const two = batchOf('jsmith@gmail.com', 'j.smith+a@googlemail.com')
+    expect(pts(runBatch('jsmith@gmail.com', two), 'sharedMailbox')).toBe(20)
+    const three = batchOf('jsmith@gmail.com', 'j.smith+a@googlemail.com', 'js.mith@gmail.com')
+    const r = runBatch('js.mith@gmail.com', three)
+    expect(pts(r, 'sharedMailbox')).toBe(40)
+    expect(r.reasons.some((x) => x.startsWith('Email reaches the same inbox as 2 other accounts'))).toBe(true)
+  })
+
+  it('does not score an inbox only this account uses', () => {
+    expect(pts(runBatch('jsmith@gmail.com', batchOf('jsmith@gmail.com', 'other@gmail.com')), 'sharedMailbox')).toBe(0)
+  })
+
+  it('scores an uncommon domain from the third other account, full at five', () => {
+    const domain = (n: number) => batchOf(...Array.from({ length: n }, (_, i) => `user${i}@catchall.example`))
+    expect(pts(runBatch('user0@catchall.example', domain(3)), 'sharedEmailDomain')).toBe(0)
+    expect(pts(runBatch('user0@catchall.example', domain(4)), 'sharedEmailDomain')).toBe(10)
+    expect(pts(runBatch('user0@catchall.example', domain(6)), 'sharedEmailDomain')).toBe(20)
+  })
+
+  it('never scores common providers, even when a custom provider list leaves them out', () => {
+    const batch = batchOf('a@gmail.com', 'b@gmail.com', 'c@gmail.com', 'd@gmail.com', 'e@gmail.com')
+    expect(pts(runBatch('a@gmail.com', batch), 'sharedEmailDomain')).toBe(0)
+    const custom = scoreEmailSignals({
+      email: 'a@gmail.com', ipqsEmail: null, dnsResult: null, opts: { notCommonProviderDomains: new Set(['posteo.de']) },
+      emailSignalConfig: { ...allOff, sharedEmailDomain }, batch,
+    })
+    expect(pts(custom, 'sharedEmailDomain')).toBe(0)
+  })
+
+  it("ignores domains the admin adds to their common provider list", () => {
+    const batch = batchOf('a@posteo.de', 'b@posteo.de', 'c@posteo.de', 'd@posteo.de', 'e@posteo.de')
+    expect(pts(runBatch('a@posteo.de', batch), 'sharedEmailDomain')).toBe(10)
+    const r = scoreEmailSignals({
+      email: 'a@posteo.de', ipqsEmail: null, dnsResult: null, opts: { notCommonProviderDomains: new Set(['posteo.de']) },
+      emailSignalConfig: { ...allOff, sharedEmailDomain }, batch,
+    })
+    expect(pts(r, 'sharedEmailDomain')).toBe(0)
+  })
+
+  it('does not score the domain again for accounts already scored for sharing the inbox', () => {
+    const oneInbox = batchOf('a+1@spam.example', 'a+2@spam.example', 'a+3@spam.example')
+    const r = runBatch('a+1@spam.example', oneInbox)
+    expect(pts(r, 'sharedMailbox')).toBe(40)
+    expect(pts(r, 'sharedEmailDomain')).toBe(0)
+    // Other inboxes on the domain still count.
+    const mixed = batchOf('a+1@spam.example', 'a+2@spam.example', 'b@spam.example', 'c@spam.example', 'd@spam.example')
+    expect(pts(runBatch('a+1@spam.example', mixed), 'sharedEmailDomain')).toBe(10)
+  })
+
+  it('counts +tag variants of one address as one inbox, even with the inbox check off', () => {
+    const oneInbox = batchOf('me+a@own.example', 'me+b@own.example', 'me+c@own.example', 'me+d@own.example')
+    expect(pts(runBatch('me+a@own.example', oneInbox, { sharedEmailDomain }), 'sharedEmailDomain')).toBe(0)
+  })
+
+  it('never scores a disposable domain as shared, even with the disposable checks off', () => {
+    const batch = batchOf('a@mailinator.com', 'b@mailinator.com', 'c@mailinator.com', 'd@mailinator.com')
+    const r = runBatch('a@mailinator.com', batch, { sharedEmailDomain, disposableLocal: { enabled: true, score: 45 } })
+    expect(pts(r, 'disposableLocal')).toBe(45)
+    expect(pts(r, 'sharedEmailDomain')).toBe(0)
+    expect(pts(runBatch('a@mailinator.com', batch, { sharedEmailDomain }), 'sharedEmailDomain')).toBe(0)
+  })
+
+  it("treats domains on the admin's custom disposable list as throwaway", () => {
+    const batch = batchOf('a@burner.example', 'b@burner.example', 'c@burner.example', 'd@burner.example')
+    const r = scoreEmailSignals({
+      email: 'a@burner.example', ipqsEmail: null, dnsResult: null, opts: { disposableCustomDomains: new Set(['burner.example']) },
+      emailSignalConfig: { ...allOff, sharedEmailDomain }, batch,
+    })
+    expect(pts(r, 'sharedEmailDomain')).toBe(0)
+  })
+
+  it('skips alias services, where unrelated people share a domain', () => {
+    const batch = batchOf('a@mozmail.com', 'b@mozmail.com', 'c@mozmail.com', 'd@mozmail.com', 'e@mozmail.com')
+    expect(pts(runBatch('a@mozmail.com', batch), 'sharedEmailDomain')).toBe(0)
+  })
+
+  it('uses saved match tiers', () => {
+    const batch = batchOf('a@catchall.example', 'b@catchall.example')
+    const r = runBatch('a@catchall.example', batch, { sharedEmailDomain: { ...sharedEmailDomain, matchTiers: [{ count: 1, score: 7 }] } })
+    expect(pts(r, 'sharedEmailDomain')).toBe(7)
+  })
+
+  it('does nothing when disabled or without a batch', () => {
+    const batch = batchOf(
+      'jsmith@gmail.com', 'j.smith@gmail.com', 'a@catchall.example', 'b@catchall.example', 'c@catchall.example', 'd@catchall.example',
+    )
+    expect(runBatch('jsmith@gmail.com', batch, {}).signals).toEqual([])
+    expect(pts(runBatch('a@catchall.example', batch, {}), 'sharedEmailDomain')).toBe(0)
+    expect(pts(runBatch('jsmith@gmail.com', undefined), 'sharedMailbox')).toBe(0)
   })
 })

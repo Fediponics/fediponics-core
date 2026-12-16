@@ -45,6 +45,8 @@ export interface MastodonStatus {
   language: string | null
   in_reply_to_id: string | null
   in_reply_to_account_id: string | null
+  // Omitted when the author hides their posting app (show_application off).
+  application?: { name: string } | null
 }
 
 export interface ScoreResult {

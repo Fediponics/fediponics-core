@@ -53,12 +53,13 @@ export function DuplicateTier({ duplicate, note, title, children }: {
 // and "+ Add tier" (or the max-tiers note).
 export function TierListRow({
   label, desc, filterText, enabled, onToggle,
-  hint, tierCount, maxTiers, onAdd, children, footer,
+  hint, tierCount, maxTiers, onAdd, addBlocked, children, footer,
 }: {
   label: string; desc: string; filterText: string
   enabled: boolean; onToggle: () => void
   hint: ReactNode
   tierCount: number; maxTiers: number; onAdd: () => void
+  addBlocked?: string  // shown instead of "+ Add tier" when no new tier fits
   children: ReactNode
   footer?: ReactNode
 }) {
@@ -73,14 +74,16 @@ export function TierListRow({
             <div className="mt-2 space-y-1.5">
               <p className="text-xs text-gray-400">{hint}</p>
               {children}
-              {tierCount < maxTiers ? (
+              {tierCount >= maxTiers ? (
+                <span className="text-xs text-gray-400">Max {maxTiers} tiers</span>
+              ) : addBlocked ? (
+                <span className="text-xs text-gray-400">{addBlocked}</span>
+              ) : (
                 <button
                   type="button"
                   onClick={onAdd}
                   className="text-xs text-indigo-500 hover:text-indigo-700"
                 >+ Add tier</button>
-              ) : (
-                <span className="text-xs text-gray-400">Max {maxTiers} tiers</span>
               )}
               {footer}
             </div>

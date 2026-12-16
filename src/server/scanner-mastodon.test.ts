@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach, type Mock } from 'vitest'
 import {
-  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError, isInstanceUnavailableError,
+  RateLimitError, MastodonHttpError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError,
+  isNotPermittedError, isAccountWithoutUserError, isServerError, isInstanceUnavailableError,
   mastodonFetch, mastodonRequest,
   postStatus, uploadMedia, resolveStatusIdFromUrl, resolveAdminAccountByUsername,
 } from './scanner-mastodon.js'
@@ -203,6 +204,20 @@ describe('isRecordNotFoundError', () => {
     expect(isRecordNotFoundError(new Error('Record not found'))).toBe(false)
     expect(isRecordNotFoundError(null)).toBe(false)
     expect(isRecordNotFoundError(undefined)).toBe(false)
+  })
+})
+
+describe('isAccountWithoutUserError', () => {
+  it('returns true for the bare 403 Forbidden from require_local_account!', () => {
+    const err = new MastodonHttpError('POST', '/api/v1/admin/accounts/1/reject', 403, '{"error":"Forbidden"}')
+    expect(isAccountWithoutUserError(err)).toBe(true)
+  })
+
+  it('returns false for policy and scope 403s and other statuses', () => {
+    expect(isAccountWithoutUserError(new MastodonHttpError('POST', '/x', 403, '{"error":"This action is not allowed"}'))).toBe(false)
+    expect(isAccountWithoutUserError(new MastodonHttpError('POST', '/x', 403, '{"error":"This action is outside the authorized scopes"}'))).toBe(false)
+    expect(isAccountWithoutUserError(new MastodonHttpError('POST', '/x', 404, '{"error":"Forbidden"}'))).toBe(false)
+    expect(isAccountWithoutUserError(new Error('Forbidden'))).toBe(false)
   })
 })
 

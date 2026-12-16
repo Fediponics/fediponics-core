@@ -1,13 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { apiFetch, onRateLimitUpdate, elevationUrl } from '../lib/api.ts'
-import { formatDateTime } from '../lib/formatDate.ts'
 import { useIsFuture } from '../lib/useIsFuture.ts'
 import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 import type { ScannerConfig, WebhookInfo, ScanRunResult } from './scanner/types.ts'
 import { EMPTY_DRY_RUN_FILTER, dryRunQuery, type DryRunFilterInput } from './scanner/dryRunFilter.ts'
 import { instanceHost } from '../../shared/dry-run-filter.ts'
 import { TimezoneSelect } from './scanner/TimezoneSelect.tsx'
-import { ThresholdSlider } from './scanner/ThresholdSlider.tsx'
 import { ScanResultPanel } from './scanner/ScanResultPanel.tsx'
 import { ScoringTestsSection } from './scanner/ScoringTestsSection.tsx'
 import { ScannerKeySection } from './scanner/ScannerKeySection.tsx'
@@ -19,15 +17,21 @@ import { useScannerFormState } from './scanner/useScannerFormState.ts'
 import { useApiKeyState } from './scanner/useApiKeyState.ts'
 import { ScannerStatusBanners } from './scanner/ScannerStatusBanners.tsx'
 import { ScannerActionRow } from './scanner/ScannerActionRow.tsx'
-import { SIGNAL_FOCUS_PARAM, signalFilterText, ipqsSigs } from './scanner/scoring-signal-defs.ts'
+import { ipqsSigs } from './scanner/scoring-signal-defs.ts'
 import { SuspendWarningModal } from './scanner/SuspendWarningModal.tsx'
 import { RejectWarningModal, ApproveWarningModal, RejectUnavailableModal } from './scanner/RejectWarningModal.tsx'
 import { registrationModeOf, type RegistrationMode } from '../../shared/registration-mode.ts'
-import { PendingRejectSlider } from './scanner/PendingRejectSlider.tsx'
-import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle } from '../lib/scannerExtraSections.tsx'
+import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices, type ScannerExtraSection, type ScannerExtraSectionHandle, type ScannerExtraSectionProps } from '../lib/scannerExtraSections.tsx'
 import SharedSignalsStatus from './scanner/SharedSignalsStatus.tsx'
-import { DEFAULT_ACTION_MESSAGES, ACTION_MESSAGE_MAX_LENGTH } from '../../shared/scanner-defaults.ts'
-import { validateRegexGroup, MAX_REGEX_LINES } from '../../shared/scanner-regex.ts'
+import { ScannerStatusPill } from './scanner/ScannerStatusPill.tsx'
+import { ScanAlertsPanel } from './scanner/ScanAlertsPanel.tsx'
+import { QuickStartGuide } from './scanner/QuickStartGuide.tsx'
+import { AutoScanCard } from './scanner/AutoScanCard.tsx'
+import { ActionRulesSection } from './scanner/ActionRulesSection.tsx'
+import { ActionMessagesSection } from './scanner/ActionMessagesSection.tsx'
+import { PublicProfileToggle } from './scanner/PublicProfileToggle.tsx'
+import { scannerSaveBlocker } from './scanner/saveBlocker.ts'
+import { useSignalFocus } from './scanner/useSignalFocus.ts'
 import type { ClientEntitlements } from '../auth-types.ts'
 
 // Local, not shared from src/saas/shared/entitlements.ts (self-hosted has no SaaS module).
@@ -36,7 +40,11 @@ const DEFAULT_SCAN_INTERVAL_OPTIONS = [5, 10, 15, 20, 30, 60, 90, 120]
 export default function BotScannerTab({ instanceUrl, appRole, currentUsername = null, entitlements }: { instanceUrl: string; appRole: 'owner' | 'admin' | 'user'; currentUsername?: string | null; entitlements?: ClientEntitlements }) {
   const scanIntervalFloor = entitlements?.scanIntervalFloorMinutes ?? 1
   const customListsLocked = entitlements?.customLists === false
-  const [config, setConfig] = useState<ScannerConfig | null>(null)
+  // Form state, and the saved config it was loaded from.
+  const form = useScannerFormState()
+  const { config, receiveConfig } = form
+  // The instance's setting (under Settings), so read from the config: a form with edits isn't reloaded.
+  const ephemeralTokenMode = config?.ephemeral_token_mode ?? false
   // Full choice set, including below-floor ones (IntervalSelect renders those
   // locked, not hidden). Always includes the floor and current value too, in
   // case either isn't a fixed option.
@@ -45,7 +53,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     ...DEFAULT_SCAN_INTERVAL_OPTIONS,
     ...(config ? [config.interval_minutes] : []),
   ])).sort((a, b) => a - b)
-  const [loadingConfig, setLoadingConfig] = useState(true)
+  const loadingConfig = config === null
   const [saving, setSaving] = useState(false)
   const [running, setRunning] = useState(false)
   const [runNowError, setRunNowError] = useState<string | null>(null)
@@ -65,37 +73,12 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     }
   }, [lastResult])
 
-  // "Filter checks" query, shared by every section that holds checks. A
-  // stats-page signal link (?signal=<key>) pre-fills it; once the matching
-  // row has rendered (some sections load async) we scroll to it.
-  const [focusSignal] = useState(() => new URLSearchParams(window.location.search).get(SIGNAL_FOCUS_PARAM))
-  const focusFilter = focusSignal ? signalFilterText(focusSignal) : null
-  const [filterText, setFilterText] = useState(focusFilter ?? '')
-  useEffect(() => {
-    if (loadingConfig || !focusFilter) return
-    let tries = 0
-    const tryScroll = (last: boolean) => {
-      // Rows tagged with their signal key win: two checks can share a label.
-      const marks = [...document.querySelectorAll('mark')]
-      const el = [...document.querySelectorAll('[data-signal-key]')].find((e) => e.getAttribute('data-signal-key') === focusSignal)
-        ?? marks.find((m) => m.parentElement?.textContent === focusFilter)
-        ?? (last ? marks[0] : undefined)
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      return !!el
-    }
-    if (tryScroll(false)) return
-    const t = setInterval(() => {
-      tries++
-      if (tryScroll(tries >= 20) || tries >= 20) clearInterval(t)
-    }, 150)
-    return () => clearInterval(t)
-  }, [loadingConfig, focusFilter, focusSignal])
+  const [filterText, setFilterText] = useSignalFocus(!loadingConfig)
 
   useEffect(() => onRateLimitUpdate(setRateLimits), [])
   // Re-renders once when the pause ends, so the paused banner clears; the
   // countdowns tick themselves (TimeRemaining).
   const isRateLimited = useIsFuture(config?.rate_limited_until ? Date.parse(config.rate_limited_until) : null)
-  const [actionMessagesOpen, setActionMessagesOpen] = useState(false)
   const [unavailableAction, setUnavailableAction] = useState<'reject' | 'approve' | null>(null)
   // 'unknown' (lookup failed) doesn't block: with no queue, neither ever fires.
   const [registrationMode, setRegistrationMode] = useState<RegistrationMode>('unknown')
@@ -158,22 +141,6 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   const ipqs = useApiKeyState('/api/scanner/ipqs-key')
   const abuseipdb = useApiKeyState('/api/scanner/abuseipdb-key')
 
-  // Form state
-  const form = useScannerFormState()
-  const ladderEnabled = form.silenceEnabled || form.freezeEnabled || form.suspendEnabled
-  const { rejectEnabled, approveEnabled } = form
-  const pendingRulesOn = rejectEnabled || approveEnabled
-  // The lowest enabled ladder step an approve would run straight into.
-  const approveOverlap = !approveEnabled ? undefined : [
-    { on: form.silenceEnabled, score: form.silenceThreshold, label: 'limited' },
-    { on: form.freezeEnabled, score: form.freezeThreshold, label: 'frozen' },
-    { on: form.suspendEnabled, score: form.suspendThreshold, label: 'suspended' },
-  ].find((step) => step.on && step.score <= form.approveThreshold)
-  const syncFormRef = useRef(true)
-  const configRef = useRef<ScannerConfig | null>(null)
-  const formRef = useRef(form)
-  useEffect(() => { formRef.current = form })
-
   // fetchState is a stable useCallback; alias to plain identifiers so the mount
   // effect can depend on them without listing the whole ipqs/abuseipdb objects,
   // which are re-created each render and would re-run the effect (and its
@@ -187,30 +154,32 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     fetchWebhookInfo()
     fetchTokenInfo()
 
+    // This connection's view of the scanner's chosen account, merged like the config.
+    let seenConfig = false
+    let scannerTokenId: string | null | undefined
     const es = new EventSource('/api/scanner/stream')
     es.onmessage = (e: MessageEvent<string>) => {
-      let data: ScannerConfig
+      let data: Partial<ScannerConfig>
       try {
-        const parsed = JSON.parse(e.data) as { _type?: string } & ScannerConfig
+        const parsed = JSON.parse(e.data) as { _type?: string } & Partial<ScannerConfig>
         if (parsed._type && parsed._type !== 'scanner_state') return
         data = parsed
       } catch (err) {
         console.warn('BotScanner SSE: malformed event payload', err)
         return
       }
-      const prevConfig = configRef.current
-      const next = prevConfig ? { ...prevConfig, ...data } : data
-      configRef.current = next
-      setConfig(next)
-      const formWasClean = !prevConfig || !formRef.current.computeIsDirty(prevConfig)
-      if (syncFormRef.current || formWasClean) {
-        syncFormRef.current = false
-        formRef.current.syncForm(next)
+      // Before a full config, a partial update has nothing to apply to (the reducer drops it too).
+      if (!seenConfig && !data.misc_signals) return
+      // Switching the scanner on or running a scan can choose its account.
+      if (seenConfig && data.scanner_token_id !== undefined && data.scanner_token_id !== scannerTokenId) {
+        fetchTokenInfo()
       }
-      setLoadingConfig(false)
+      if (data.scanner_token_id !== undefined) scannerTokenId = data.scanner_token_id
+      seenConfig = true
+      receiveConfig(data)
     }
     return () => es.close()
-  }, [fetchIpqsState, fetchAbuseipdbState, fetchWebhookInfo, fetchTokenInfo])
+  }, [fetchIpqsState, fetchAbuseipdbState, fetchWebhookInfo, fetchTokenInfo, receiveConfig])
 
   const clearOrphanTokens = async () => {
     await apiFetch('/api/scanner/clear-orphan-tokens', { method: 'POST' })
@@ -239,66 +208,45 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   }
 
   const saveSettings = async () => {
-    const enabledThresholds = [
-      form.silenceEnabled && form.silenceThreshold,
-      form.freezeEnabled && form.freezeThreshold,
-      form.suspendEnabled && form.suspendThreshold,
-    ].filter((v): v is number => v !== false)
-    for (let i = 1; i < enabledThresholds.length; i++) {
-      if (enabledThresholds[i] <= enabledThresholds[i - 1]) {
-        alert('Enabled thresholds must be in ascending order: silence < freeze < suspend')
-        return
-      }
-    }
-    for (const group of form.customKeywordGroups) {
-      if (!group.useRegex) continue
-      const v = validateRegexGroup(group.words)
-      if (v.tooManyLines) {
-        alert(`"${group.label}" has ${group.words.length} regex patterns, over the limit of ${MAX_REGEX_LINES}. Remove some before saving.`)
-        return
-      }
-      if (v.lineIssues.length > 0) {
-        alert(`"${group.label}" has an invalid regex pattern (line ${v.lineIssues[0].line + 1}: ${v.lineIssues[0].message}). Fix it before saving.`)
-        return
-      }
-      if (v.programTooLarge) {
-        alert(`"${group.label}"'s combined regex pattern is too complex. Simplify or remove some patterns before saving.`)
-        return
-      }
-    }
+    const blocker = scannerSaveBlocker(form)
+    if (blocker) { alert(blocker); return }
     setSaving(true)
     setExtraSaveFailed(false)
-    // Arm the form re-sync before issuing the request. The server broadcasts
-    // the new config over SSE before sending the JSON response, and the two
-    // can arrive in either order at the client — if the SSE event wins the
-    // race, the handler still needs to see syncFormRef === true.
-    syncFormRef.current = true
-    // silent: this route renders its own inline scope-error banner with a
-    // "Grant write access" link — suppress apiFetch's confirm dialog so the
-    // user doesn't see both a modal AND the inline banner at once.
-    const res = await apiFetch('/api/scanner/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(form.buildPayload()),
-      silent: true,
-    })
-    if (res.ok) {
-      form.setScopeError(null)
-    } else {
-      syncFormRef.current = false
-      if (res.status === 400 || res.status === 403) {
+    try {
+      const sent = form.buildPayload()
+      const before = form.config
+      // silent: this route renders its own inline scope-error banner with a
+      // "Grant write access" link — suppress apiFetch's confirm dialog so the
+      // user doesn't see both a modal AND the inline banner at once.
+      const res = await apiFetch('/api/scanner/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sent),
+        silent: true,
+      }).catch((err: unknown) => {
+        // fetch rejects with a TypeError when the request can't be sent; anything else is a bug.
+        if (err instanceof TypeError) return null
+        throw err
+      })
+      setSaveUnreachable(!res)
+      if (res?.ok) {
+        form.setScopeError(null)
+        const body = await res.json().catch(() => null) as { config?: Partial<ScannerConfig> } | null
+        form.saveSucceeded(sent, body?.config, before)
+      } else if (res && (res.status === 400 || res.status === 403)) {
         const body = await res.json().catch(() => ({}))
         if (body?.code === 'missing_admin_write_scope') {
           form.setScopeError(body.detail ?? body.error)
         }
       }
+      // Persist any registered extra sections (e.g. SaaS cross-instance
+      // signals) too — independent endpoints, independent of /config above.
+      // Surface a failure so the shared button doesn't silently succeed.
+      const extraResults = await Promise.all([...extraHandlesRef.current.values()].map((h) => h.save().catch(() => false)))
+      setExtraSaveFailed(extraResults.some((ok) => !ok))
+    } finally {
+      setSaving(false)
     }
-    // Persist any registered extra sections (e.g. SaaS cross-instance
-    // signals) too — independent endpoints, independent of /config above.
-    // Surface a failure so the shared button doesn't silently succeed.
-    const extraResults = await Promise.all([...extraHandlesRef.current.values()].map((h) => h.save()))
-    setExtraSaveFailed(extraResults.some((ok) => !ok))
-    setSaving(false)
   }
 
   const clearAlerts = async () => {
@@ -361,31 +309,23 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   // section's component identity (stable across renders) rather than array
   // position, so the wiring can't desync if the list ever changes.
   const extraHandlesRef = useRef<Map<ScannerExtraSection, ScannerExtraSectionHandle>>(new Map())
-  const extraRegisterRef = useRef<Map<ScannerExtraSection, (h: ScannerExtraSectionHandle | null) => void>>(new Map())
   const [extraDirty, setExtraDirty] = useState(false)
   const [extraSaveFailed, setExtraSaveFailed] = useState(false)
-  // Lazily builds a stable `register` callback per extra Section so
-  // children get a stable identity across renders. React Compiler's
-  // static analysis can't model this imperative handle registry (the ref
-  // bookkeeping is deferred to child callbacks, never executed during
-  // render) — the call site is annotated.
-  const makeExtraRegister = (Section: ScannerExtraSection) => {
-    let fn = extraRegisterRef.current.get(Section)
-    if (!fn) {
-      fn = (handle: ScannerExtraSectionHandle | null) => {
-        if (handle) extraHandlesRef.current.set(Section, handle)
-        else extraHandlesRef.current.delete(Section)
-        setExtraDirty([...extraHandlesRef.current.values()].some((h) => h.isDirty))
-      }
-      extraRegisterRef.current.set(Section, fn)
-    }
-    return fn
-  }
+  const [saveUnreachable, setSaveUnreachable] = useState(false)
+  const onExtraHandle = useCallback((Section: ScannerExtraSection, handle: ScannerExtraSectionHandle | null) => {
+    if (handle) extraHandlesRef.current.set(Section, handle)
+    else extraHandlesRef.current.delete(Section)
+    setExtraDirty([...extraHandlesRef.current.values()].some((h) => h.isDirty))
+  }, [setExtraDirty])
 
-  const isDirty = form.computeIsDirty(config) || extraDirty
+  const isDirty = form.isDirty || extraDirty
 
+  // A clean form has nothing left from a failed save to warn about.
   useEffect(() => {
-    if (!isDirty) setDryRunUseUnsaved(false)
+    if (!isDirty) {
+      setDryRunUseUnsaved(false)
+      setSaveUnreachable(false)
+    }
   }, [isDirty])
 
   if (loadingConfig) return <div className="text-center py-12 text-gray-400">Loading...</div>
@@ -395,7 +335,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
   // Warn when the scanner's *selected* token can't perform the writes the
   // scanner needs. Distinct from the session's scope (sidebar badge): the
-  // scanner uses whichever token getLatestTokenForInstance returns, which
+  // scanner uses its chosen account (getScannerToken), which
   // may belong to a different user than the one currently logged in.
   const currentScannerToken = tokenInfo?.current_token_id != null
     ? tokenInfo.available.find(t => t.id === tokenInfo.current_token_id) ?? null
@@ -418,14 +358,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     </div>
   ) : null
 
-  const enableNotices = getScannerEnableNotices()
-
-  // Built here (not inline in JSX) so the ref-backed register cache has a clean
-  // statement to annotate: React Compiler can't model this imperative handle
-  // registry, but the ref use is deferred to child callbacks, never render.
-  // eslint-disable-next-line react-hooks/refs
   const extraSections = getScannerExtraSections().map((Section, i) => (
-    <Section key={i} instanceUrl={instanceUrl} appRole={appRole} register={makeExtraRegister(Section)} filterText={filterText} />
+    <ExtraSectionSlot key={i} Section={Section} onHandle={onExtraHandle} instanceUrl={instanceUrl} appRole={appRole} filterText={filterText} />
   ))
 
   // Checks outside ScoringTestsSection that the filter box also covers:
@@ -440,25 +374,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     <div className="space-y-6">
       <div className="flex items-center gap-3">
         <h2 className="text-xl font-bold text-gray-900">Bot Scanner</h2>
-        {isActivelyScanning ? (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-700 ring-1 ring-blue-200">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500" />
-            </span>
-            Scanning…
-          </span>
-        ) : config?.enabled ? (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-700 ring-1 ring-green-200">
-            <span className="inline-flex rounded-full h-2 w-2 bg-green-500" />
-            Running
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-gray-100 text-gray-500 ring-1 ring-gray-200">
-            <span className="inline-flex rounded-full h-2 w-2 bg-gray-400" />
-            Stopped
-          </span>
-        )}
+        <ScannerStatusPill scanning={!!isActivelyScanning} enabled={!!config?.enabled} />
         {!guideOpen && (
           <button
             onClick={() => setGuideOpen(true)}
@@ -482,64 +398,12 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
       />
 
       {/* Scan alerts — real errors and service warnings */}
-      {(
-        (config?.last_run_error && !isRateLimited)
-        || (config?.last_run_service_errors && config.last_run_service_errors.length > 0)
-        || (config?.last_run_warnings && config.last_run_warnings.length > 0)
-      ) && (
-        <div className="rounded-xl border border-gray-200 overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-2 bg-gray-50 border-b border-gray-200">
-            <span className="text-xs text-gray-500">
-              {config?.last_run_at ? `From scan on ${formatDateTime(new Date(config.last_run_at))}` : 'From last scan'}
-            </span>
-            <button onClick={clearAlerts} className="text-xs text-gray-400 hover:text-gray-700">
-              ✕ Clear
-            </button>
-          </div>
-          {config?.last_run_error && !isRateLimited && (
-            <div className="bg-red-50 text-red-700 text-sm px-4 py-3 border-b border-gray-100">
-              <span className="font-semibold">Scanner error:</span> {config.last_run_error}
-            </div>
-          )}
-          {config?.last_run_service_errors?.map((err, i) => (
-            <div key={i} className="bg-amber-50 text-amber-700 text-sm px-4 py-2.5 border-b border-amber-100 last:border-b-0">
-              {err}
-            </div>
-          ))}
-          {config?.last_run_warnings?.map((warning, i) => (
-            <div key={`w-${i}`} className="bg-amber-50 text-amber-700 text-sm px-4 py-2.5 border-b border-amber-100 last:border-b-0">
-              {warning}
-            </div>
-          ))}
-        </div>
-      )}
+      <ScanAlertsPanel config={config} isRateLimited={isRateLimited} onClear={clearAlerts} />
 
-      {/* Quick start guide */}
       {guideOpen && (
-        <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-5">
-          <div className="flex items-center justify-between mb-3">
-            <p className="text-xs font-semibold text-indigo-500 uppercase tracking-wide">Quick start</p>
-            <button
-              onClick={() => { setGuideOpen(false); try { localStorage.setItem('botScanner.guideSeen', '1') } catch { /* ignore */ } }}
-              className="text-xs text-indigo-400 hover:text-indigo-600"
-            >
-              Dismiss
-            </button>
-          </div>
-          <ol className="space-y-2">
-            {[
-              'Run a dry run to preview what the scanner would do without making any changes.',
-              'Adjust the thresholds to best fit the results for your instance.',
-              'When ready, use Run Now to apply those actions for real.',
-              'Finally, turn on automatic scanning to keep checking new accounts going forward.',
-            ].map((step, i) => (
-              <li key={i} className="flex items-start gap-3">
-                <span className="shrink-0 w-5 h-5 rounded-full bg-indigo-200 text-indigo-700 text-xs font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
-                <span className="text-sm text-indigo-800">{step}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
+        <QuickStartGuide
+          onDismiss={() => { setGuideOpen(false); try { localStorage.setItem('botScanner.guideSeen', '1') } catch { /* ignore */ } }}
+        />
       )}
 
       {/* Orphan token banner — lifted out of TokenStorageSection so it's
@@ -548,56 +412,19 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           open. Renders null when count is 0. */}
       <OrphanTokenBanner count={config?.orphan_token_count ?? 0} onClear={clearOrphanTokens} />
 
-      {/* Enable toggle card. A deployment's notice joins onto its bottom edge. */}
-      <div>
-        <div className={`bg-white border p-5 transition-colors ${enableNotices.length > 0 ? 'rounded-t-xl' : 'rounded-xl'} ${config?.enabled ? 'border-green-200' : 'border-gray-200'}`}>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={toggleEnabled}
-              disabled={saving || form.ephemeralTokenMode}
-              title={form.ephemeralTokenMode ? 'Disabled in ephemeral mode — see below' : undefined}
-              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                config?.enabled ? 'bg-green-500' : 'bg-gray-200'
-              }`}
-            >
-              <span
-                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                  config?.enabled ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-            <div>
-              <p className="font-semibold text-gray-900">Automatic scanning</p>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {webhookInfo?.webhook_active && !form.intervalEnabled
-                  ? 'Scores new accounts immediately when Mastodon pushes an account.created webhook.'
-                  : 'Periodically checks the 80 newest local accounts and scores them for bot-like signals.'}
-                {config?.enabled
-                  ? config.last_run_at
-                    ? ` Last run: ${formatDateTime(new Date(config.last_run_at))}`
-                    : ' Running now for the first time…'
-                  : ' Currently stopped.'}
-              </p>
-              {form.ephemeralTokenMode && (
-                <p className="text-xs text-indigo-700 mt-1">
-                  Disabled while ephemeral mode is on — there's no long-lived token for a scheduler or webhook to use.
-                  Trigger scans externally via the bot-scanner API instead.
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-        {enableNotices.map((Notice, i) => (
-          <Notice
-            key={i}
-            scannerEnabled={Boolean(config?.enabled)}
-            showChecks={(query) => {
-              setFilterText(query)
-              document.getElementById('scanner-extra-sections')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            }}
-          />
-        ))}
-      </div>
+      <AutoScanCard
+        enabled={config.enabled}
+        lastRunAt={config.last_run_at}
+        saving={saving}
+        ephemeralTokenMode={ephemeralTokenMode}
+        webhookOnly={!!webhookInfo?.webhook_active && !form.intervalEnabled}
+        onToggle={toggleEnabled}
+        notices={getScannerEnableNotices()}
+        onShowChecks={(query) => {
+          setFilterText(query)
+          document.getElementById('scanner-extra-sections')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }}
+      />
 
       {/* Settings card */}
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">
@@ -610,11 +437,11 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
             onSetPreferred={setPreferredToken}
             open={tokenSectionOpen}
             onOpenChange={setTokenSectionOpen}
-            ephemeralTokenMode={form.ephemeralTokenMode}
+            ephemeralTokenMode={ephemeralTokenMode}
           />
         )}
 
-        {/* Trigger mode — gear icon in header reveals token storage radios.
+        {/* Trigger mode, with the instance's token storage (set under Settings).
             When ephemeral is on, swaps interval/webhook toggles for API docs. */}
         <TriggerModeSection
           intervalEnabled={form.intervalEnabled} setIntervalEnabled={form.setIntervalEnabled}
@@ -624,155 +451,18 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           maxAccountAgeDays={form.maxAccountAgeDays} setMaxAccountAgeDays={form.setMaxAccountAgeDays}
           webhookActive={webhookInfo?.webhook_active ?? false}
           webhookScanningLocked={entitlements?.webhookScanning === false}
-          automaticScanningEnabled={config?.enabled ?? false}
-          ephemeralTokenMode={form.ephemeralTokenMode}
-          setEphemeralTokenMode={(v: boolean) => {
-            form.setEphemeralTokenMode(v)
-            if (v) form.setIntervalEnabled(false)
-          }}
+          ephemeralTokenMode={ephemeralTokenMode}
         />
 
         <div className="flex gap-4 pt-1 border-t border-gray-100" />
 
         {/* Threshold toggles + slider */}
         <div className="pt-3 border-t border-gray-100">
-          {(() => {
-            // One switch; `blocked` dims it and routes the click to an explanation instead.
-            const toggle = (key: string, label: string, on: boolean, onClick: () => void, onBg: string, onText: string, blocked = false) => (
-              <div key={key} className="flex items-center gap-2" title={blocked ? 'Needs sign-up approvals turned on in Mastodon — click for details' : undefined}>
-                <button
-                  onClick={onClick}
-                  aria-disabled={blocked}
-                  className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors shrink-0 ${on ? onBg : 'bg-gray-200'} ${blocked ? 'opacity-50 cursor-help' : ''}`}
-                >
-                  <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${on ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
-                </button>
-                <label className={`text-xs font-medium ${on ? onText : 'text-gray-400'}`}>{label}</label>
-              </div>
-            )
-            // Turning approve/reject on is blocked without an approval queue; turning one off never is.
-            const pendingToggle = (action: 'approve' | 'reject', label: string, on: boolean, onToggle: () => void, onBg: string, onText: string) => {
-              const blocked = rejectUnavailable && !on
-              return toggle(action, label, on, () => blocked ? setUnavailableAction(action) : onToggle(), onBg, onText, blocked)
-            }
-            const pill = (text: string, cls: string) => (
-              <span className={`inline-flex items-center rounded-full font-semibold text-xs px-2 py-0.5 ${cls}`}>{text}</span>
-            )
-            // Without an approval queue the pending group can never apply; it stays
-            // only while one of its rules is still on, so it can be turned off.
-            const showPending = !rejectUnavailable || pendingRulesOn
-            return (
-              <div className="space-y-1">
-                {/* Accounts awaiting approval: approve / reject */}
-                {showPending && <div className={`border-l-2 pl-3 ${pendingRulesOn ? 'border-violet-200' : 'border-gray-100'}`}>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    {pill('Awaiting approval', pendingRulesOn ? 'bg-violet-100 text-violet-700' : 'bg-gray-100 text-gray-500')}
-                    {pendingToggle('approve', 'Approve', approveEnabled, form.toggleApprove, 'bg-emerald-500', 'text-emerald-700')}
-                    {pendingToggle('reject', 'Reject', rejectEnabled, form.toggleReject, 'bg-violet-500', 'text-violet-700')}
-                  </div>
-                  <p className="text-xs text-gray-500 mt-1">
-                    {!pendingRulesOn
-                      ? 'Off: accounts awaiting approval follow the line below, like every other account.'
-                      : approveEnabled && rejectEnabled
-                        ? 'Approved at or below the green score, rejected at or above the purple one; in between, left in the queue for a moderator.'
-                        : approveEnabled
-                          ? 'Approved at or below this score; above it, left in the queue for a moderator.'
-                          : 'Rejected at or above this score; below it, left in the queue for a moderator.'}
-                  </p>
-                  {pendingRulesOn && (
-                    <PendingRejectSlider
-                      rejectEnabled={rejectEnabled} rejectThreshold={form.rejectThreshold} setRejectThreshold={form.setRejectThreshold}
-                      approveEnabled={approveEnabled} approveThreshold={form.approveThreshold} setApproveThreshold={form.setApproveThreshold}
-                    />
-                  )}
-                  {approveOverlap && (
-                    <p className="text-xs text-amber-700 mt-1">
-                      An account approved at {approveOverlap.score}–{form.approveThreshold} is then {approveOverlap.label} straight away.
-                      Set approve below {approveOverlap.score} to avoid that.
-                    </p>
-                  )}
-                </div>}
-                {pendingRulesOn && <p className="text-[11px] text-gray-400 pl-3">↓ once the account is approved</p>}
-                {/* Approved accounts (or every account, with no pending rules): silence / freeze / suspend */}
-                <div className={showPending ? `border-l-2 pl-3 ${pendingRulesOn ? 'border-emerald-200' : 'border-gray-100 pt-2'}` : ''}>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    {/* The pill only distinguishes this group from the pending one. */}
-                    {showPending && (pendingRulesOn ? pill('Approved', 'bg-emerald-100 text-emerald-700') : pill('All accounts', 'bg-gray-100 text-gray-600'))}
-                    {toggle('silence', 'Silence/limit', form.silenceEnabled, form.toggleSilence, 'bg-orange-400', 'text-orange-600')}
-                    {toggle('freeze', 'Freeze', form.freezeEnabled, form.toggleFreeze, 'bg-yellow-400', 'text-yellow-600')}
-                    {toggle('suspend', 'Suspend', form.suspendEnabled, form.toggleSuspend, 'bg-red-400', 'text-red-600')}
-                  </div>
-                  {pendingRulesOn && (
-                    <p className="text-xs text-gray-500 mt-1">
-                      {ladderEnabled
-                        ? 'Silenced, frozen or suspended by score, including on later rescans.'
-                        : 'All off: approved accounts are left alone.'}
-                    </p>
-                  )}
-                  {/* With only pending rules on, this slider would be all "No action" — hide it. */}
-                  {(ladderEnabled || !pendingRulesOn) && (
-                    <ThresholdSlider
-                      silenceThreshold={form.silenceThreshold} setSilenceThreshold={form.setSilenceThreshold} silenceEnabled={form.silenceEnabled}
-                      freezeThreshold={form.freezeThreshold} setFreezeThreshold={form.setFreezeThreshold} freezeEnabled={form.freezeEnabled}
-                      suspendThreshold={form.suspendThreshold} setSuspendThreshold={form.setSuspendThreshold} suspendEnabled={form.suspendEnabled}
-                    />
-                  )}
-                </div>
-              </div>
-            )
-          })()}
+          <ActionRulesSection form={form} rejectUnavailable={rejectUnavailable} onUnavailable={setUnavailableAction} />
         </div>
 
         {/* Action messages — sent to the user via Mastodon when the scanner acts on their account */}
-        <div className="pt-3 border-t border-gray-100">
-          <button
-            onClick={() => setActionMessagesOpen(o => !o)}
-            className="text-xs font-medium text-gray-600 hover:text-gray-800 flex items-center gap-1"
-          >
-            <span>{actionMessagesOpen ? '▾' : '▸'}</span>
-            <span>Action messages</span>
-            <span className="font-normal text-gray-400">(shown to the user in Mastodon when their account is actioned)</span>
-          </button>
-          {actionMessagesOpen && (
-            <div className="mt-2">
-              <p className="text-xs text-gray-500 mb-2">
-                Edit the text to customize. Supports
-                {' '}<code className="px-1 py-0.5 rounded bg-gray-100 text-gray-700">{'{{username}}'}</code> — the local username.
-              </p>
-              <div className="space-y-3">
-                {([
-                  ['silence', 'Silence/limit', form.silenceActionMessage, form.setSilenceActionMessage, form.silenceEnabled, DEFAULT_ACTION_MESSAGES.silenced],
-                  ['freeze', 'Freeze (disable)', form.freezeActionMessage, form.setFreezeActionMessage, form.freezeEnabled, DEFAULT_ACTION_MESSAGES.frozen],
-                  ['suspend', 'Suspend', form.suspendActionMessage, form.setSuspendActionMessage, form.suspendEnabled, DEFAULT_ACTION_MESSAGES.suspended],
-                ] as const).map(([key, label, value, setValue, enabled, defaultMsg]) => (
-                  <div key={key}>
-                    <div className="flex items-baseline justify-between mb-1">
-                      <label className={`text-xs font-medium ${enabled ? 'text-gray-700' : 'text-gray-400'}`}>{label}</label>
-                      <div className="flex items-center gap-2">
-                        {value.trim() !== defaultMsg && value.trim() !== '' && (
-                          <button
-                            type="button"
-                            onClick={() => setValue(defaultMsg)}
-                            className="text-xs text-indigo-500 hover:text-indigo-700"
-                          >
-                            Reset to default
-                          </button>
-                        )}
-                        <span className="text-xs text-gray-400">{value.length}/{ACTION_MESSAGE_MAX_LENGTH}</span>
-                      </div>
-                    </div>
-                    <textarea
-                      value={value}
-                      onChange={(e) => setValue(e.target.value.slice(0, ACTION_MESSAGE_MAX_LENGTH))}
-                      rows={2}
-                      className="w-full text-sm px-3 py-2 border border-gray-200 rounded-lg focus:border-indigo-300 focus:ring-1 focus:ring-indigo-200 outline-none resize-y font-mono"
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <ActionMessagesSection form={form} />
 
         {/* Timezone */}
         <div className="pt-3 border-t border-gray-100">
@@ -855,7 +545,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           activitySignals={form.activitySignals} setActivitySignals={form.setActivitySignals}
           postSignals={form.postSignals} setPostSignals={form.setPostSignals}
           ipSignals={form.ipSignals} setIpSignals={form.setIpSignals}
-          ipqsCount={form.ipVendor === 'abuseipdb' ? 3 : 11}
+          ipqsCount={ipqsSigs(form.ipVendor).length}
           customListsLocked={customListsLocked}
           filterText={filterText} setFilterText={setFilterText}
           extraSearch={extraSearch}
@@ -893,6 +583,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
           saving={saving}
           isDirty={isDirty}
           extraSaveFailed={extraSaveFailed}
+          saveUnreachable={saveUnreachable}
           onSave={saveSettings}
           running={running}
           runNowError={runNowError}
@@ -926,31 +617,12 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
         </div>
       )}
 
-      {/* Share bot scanner settings */}
-      <div className="flex items-center gap-2 px-1">
-        <button
-          onClick={togglePublicProfile}
-          disabled={saving}
-          className={`relative inline-flex h-5 w-8 items-center rounded-full transition-colors disabled:opacity-50 shrink-0 ${
-            config?.public_scanner_profile ? 'bg-indigo-400' : 'bg-gray-200'
-          }`}
-        >
-          <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${config?.public_scanner_profile ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
-        </button>
-        <span className={`text-xs font-medium ${config?.public_scanner_profile ? 'text-indigo-600' : 'text-gray-400'}`}>
-          Share bot scanner settings
-        </span>
-        {config?.public_scanner_profile && (
-          <a
-            href={`/scanner/${new URL(instanceUrl).hostname}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs text-gray-400 hover:text-indigo-600"
-          >
-            view →
-          </a>
-        )}
-      </div>
+      <PublicProfileToggle
+        on={!!config.public_scanner_profile}
+        saving={saving}
+        instanceUrl={instanceUrl}
+        onToggle={togglePublicProfile}
+      />
 
       {form.showSuspendWarning && (
         <SuspendWarningModal
@@ -978,4 +650,14 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
       )}
     </div>
   )
+}
+
+// Gives a deployment's extra section a stable `register` (see ScannerExtraSectionProps),
+// so its save handle joins the shared Save button.
+function ExtraSectionSlot({ Section, onHandle, ...props }: Omit<ScannerExtraSectionProps, 'register'> & {
+  Section: ScannerExtraSection
+  onHandle: (Section: ScannerExtraSection, handle: ScannerExtraSectionHandle | null) => void
+}) {
+  const register = useCallback((handle: ScannerExtraSectionHandle | null) => onHandle(Section, handle), [onHandle, Section])
+  return <Section {...props} register={register} />
 }

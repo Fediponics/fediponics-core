@@ -26,10 +26,10 @@ export function ScannerKeySection({ tokenInfo, tokenSaving, onSetPreferred, open
       helpContent={
         ephemeralTokenMode ? (
           <p className="text-indigo-700">
-            In ephemeral mode the pin only affects manual scans you trigger from this dashboard.
+            In ephemeral mode this account only runs manual scans you trigger from this dashboard.
             Scheduled scans are disabled, and API-triggered scans use the token from the
             <span className="font-mono bg-gray-100 px-1 rounded mx-1">Authorization</span>
-            header instead of the pinned one.
+            header instead.
           </p>
         ) : (
           <>
@@ -37,7 +37,8 @@ export function ScannerKeySection({ tokenInfo, tokenSaving, onSetPreferred, open
               The scanner shares the Mastodon API rate limit with the selected user's session.
               If the scanner exhausts the limit, your own admin session gets throttled too — and vice versa.
             </p>
-            <p>Pinning a dedicated Mastodon admin account (e.g. <span className="font-mono bg-gray-100 px-1 rounded">@scanner-bot</span>) keeps those budgets separate so heavy scanning never blocks your interactive work.</p>
+            <p>If nobody chooses one, the scanner runs as whoever switches it on or first runs a scan.</p>
+            <p>Choosing a dedicated Mastodon admin account (e.g. <span className="font-mono bg-gray-100 px-1 rounded">@scanner-bot</span>) keeps those budgets separate so heavy scanning never blocks your interactive work.</p>
           </>
         )
       }

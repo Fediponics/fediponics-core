@@ -20,6 +20,19 @@ describe('DELETE /auth/credentials/user', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
 
+  it('works when a tool has chosen the account, and leaves that tool with no account', async () => {
+    const { cookie, instanceId, tokenId } = await env.seedSession()
+    const { db } = env
+    db.setScannerPreferredToken(instanceId, tokenId)
+    await db.setOnboardingPreferredToken(instanceId, tokenId)
+
+    const res = await request(env.app).delete('/auth/credentials/user').set('Cookie', cookie).set('x-requested-with', 'test')
+
+    expect(res.status).toBe(200)
+    expect(db.getScannerPreferredTokenId(instanceId)).toBeNull()
+    expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBeNull()
+  })
+
   it('returns 401 without a session', async () => {
     const res = await request(env.app).delete('/auth/credentials/user').set('x-requested-with', 'test')
     expect(res.status).toBe(401)

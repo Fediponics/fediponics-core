@@ -98,6 +98,7 @@ async function setup() {
   const { tokenContext } = await import('./db/encryption-contexts.js')
   const tokenId = globalThis.crypto.randomUUID()
   rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read admin:write')
+  db.setScannerPreferredToken(instanceId, tokenId)
 
   const { runScanForAccountId } = await import('./scanner.js')
   return { db, instanceId, runScanForAccountId }
@@ -112,7 +113,10 @@ describe('scoring follows the instance\'s signal baseline', () => {
   const trailingDigitsReason = (reasons: string[]) => reasons.some((r) => r.startsWith('Username ends with 6+ digits'))
   const scan = async (setUpRow: (rawDb: Awaited<ReturnType<typeof setup>>['db']['default'], id: string) => void) => {
     const { db, instanceId, runScanForAccountId } = await setup()
+    const tokenId = db.getScannerPreferredTokenId(instanceId)
     setUpRow(db.default, instanceId)
+    // Recreates a deleted row with today's defaults, as a new instance would get.
+    db.setScannerPreferredToken(instanceId, tokenId)
     vi.stubGlobal('fetch', mockFetch([
       { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
       { match: `/api/v1/admin/accounts/${digitsAccount.id}`, status: 200, body: digitsAccount },
@@ -260,11 +264,11 @@ describe('runScanForAccountId', () => {
     const db = await import('./db/index.js')
     const instanceId = globalThis.crypto.randomUUID();
     db.default.prepare('INSERT INTO instances (id, instance_url, client_id, client_secret) VALUES (?, ?, ?, ?)').run(instanceId, 'https://no-token.social', 'cid', 'csec')
-    const { runScanForAccountId } = await import('./scanner.js')
+    const { runScanForAccountId, NO_SCANNER_ACCOUNT } = await import('./scanner.js')
 
     const result = await runScanForAccountId(instanceId, '1')
 
-    expect(result.service_errors).toEqual(['No authenticated token for this instance'])
+    expect(result.service_errors).toEqual([NO_SCANNER_ACCOUNT])
   })
 
   it('returns a service error for an unknown instance id', async () => {

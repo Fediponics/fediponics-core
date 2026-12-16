@@ -1,14 +1,20 @@
 import type { ReactNode } from 'react'
 import { tokenHasAnyWriteScope } from '../../shared/scope.ts'
 
-// Shared by ScannerKeySection.tsx and OnboardingKeySection.tsx: both let
-// an admin pin a specific account rather than "whichever token is
-// latest," with the same toggle/picker UI; only labels/help copy differ.
+// Shared by ScannerKeySection.tsx and OnboardingKeySection.tsx: both choose
+// the account the feature runs as, with the same toggle/picker UI; only
+// labels/help copy differ.
 export type TokenPinInfo = {
   current_token_id: string | null
   preferred_token_id: string | null
+  // The chosen person's, even while they're signed out.
+  chosen_username: string | null
+  // signed_out resumes at their next sign-in; unusable needs choosing again.
+  chosen_state: 'none' | 'ok' | 'signed_out' | 'unusable'
   username: string | null
   available: { id: string; username: string | null; display_name: string | null; created_at: number; scope: string }[]
+  // Choosing another account (or none) would sign the current one out.
+  releases_on_switch: boolean
 }
 
 function GearIcon() {
@@ -18,6 +24,25 @@ function GearIcon() {
       <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
     </svg>
   )
+}
+
+const SIGNED_OUT = 'signed-out'
+
+// Chosen, but with no usable token: the tool is paused until that person
+// signs in again (signed_out), or until another account is chosen.
+const isSignedOut = (tokenInfo: TokenPinInfo) => tokenInfo.chosen_state === 'signed_out' || tokenInfo.chosen_state === 'unusable'
+const chosenHandle = (tokenInfo: TokenPinInfo) => `@${tokenInfo.chosen_username ?? 'the chosen account'}`
+const problemLabel = (tokenInfo: TokenPinInfo) => tokenInfo.chosen_state === 'unusable' ? "token can't be used" : 'signed out'
+
+function accountLabel(tokenInfo: TokenPinInfo): string {
+  if (tokenInfo.current_token_id !== null) return `@${tokenInfo.username ?? `token #${tokenInfo.current_token_id}`}`
+  return isSignedOut(tokenInfo) ? `${chosenHandle(tokenInfo)} · ${problemLabel(tokenInfo)}` : 'none chosen'
+}
+
+// Shared with the timeline scanner's AccountPanel.
+export function switchWarning(who: string): string {
+  return `Switching away signs ${who} out: nobody is signed in with it and nothing else uses it, so its token is deleted. `
+    + `To choose it again, sign in to Fediponics as ${who}.`
 }
 
 export function TokenPinSection({
@@ -44,13 +69,14 @@ export function TokenPinSection({
             <>
               <span className="text-xs text-gray-500 font-medium">{label}:</span>
               <select
-                value={tokenInfo.preferred_token_id ?? ''}
+                value={tokenInfo.current_token_id ?? (isSignedOut(tokenInfo) ? SIGNED_OUT : '')}
                 onChange={(e) => { onSetPreferred(e.target.value === '' ? null : e.target.value); setOpen(false) }}
                 disabled={tokenSaving}
                 autoFocus
                 className="px-2 py-1 border border-gray-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50"
               >
-                <option value="">Latest (auto)</option>
+                <option value="">None (switches it off)</option>
+                {isSignedOut(tokenInfo) && <option value={SIGNED_OUT} disabled>{chosenHandle(tokenInfo)} ({problemLabel(tokenInfo)})</option>}
                 {tokenInfo.available.map((t) => {
                   const hasWrite = tokenHasAnyWriteScope(t.scope)
                   return (
@@ -71,6 +97,16 @@ export function TokenPinSection({
           </button>
         </div>
         <div className="text-xs text-gray-600 space-y-1">
+          {isSignedOut(tokenInfo) && (
+            <p className="text-amber-700" data-testid="paused-signed-out">
+              {tokenInfo.chosen_state === 'unusable'
+                ? `${chosenHandle(tokenInfo)}'s stored token can't be used, so this can't run until they sign in to Fediponics again, or you choose another account.`
+                : `${chosenHandle(tokenInfo)} is signed out, so this can't run until they sign in to Fediponics again, or you choose another account.`}
+            </p>
+          )}
+          {tokenInfo.releases_on_switch && tokenInfo.current_token_id !== null && (
+            <p className="text-amber-700" data-testid="releases-on-switch">{switchWarning(accountLabel(tokenInfo))}</p>
+          )}
           {helpContent}
           <p className="text-amber-700">{readOnlyNote}</p>
         </div>
@@ -82,8 +118,7 @@ export function TokenPinSection({
       onClick={() => setOpen(true)}
       className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-gray-600 transition-colors"
     >
-      <span>{label}: <span className="font-medium text-gray-600">@{tokenInfo.username ?? '—'}</span></span>
-      {tokenInfo.preferred_token_id !== null && <span className="text-indigo-400">(pinned)</span>}
+      <span>{label}: <span className="font-medium text-gray-600">{accountLabel(tokenInfo)}</span></span>
       <GearIcon />
     </button>
   )

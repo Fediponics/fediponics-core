@@ -1,5 +1,5 @@
 import { dbClient } from './client.js'
-import { resolvePreferredOrLatestToken } from './tokens.js'
+import { resolvePinnedToken } from './tokens.js'
 import type { Token } from './sessions.js'
 
 export interface OnboardingConfig {
@@ -60,9 +60,12 @@ export async function setOnboardingEnabled(instanceId: string, enabled: boolean)
   await dbClient.run('UPDATE onboarding_config SET enabled = ? WHERE instance_id = ?', [enabled ? 1 : 0, instanceId])
 }
 
-export async function setOnboardingPreferredToken(instanceId: string, tokenId: string | null): Promise<void> {
+// Returns the token it replaced, for releaseReplacedToken.
+export async function setOnboardingPreferredToken(instanceId: string, tokenId: string | null): Promise<string | null> {
+  const { preferred_token_id: previous } = await getOnboardingConfig(instanceId)
   await ensureOnboardingConfigRow(instanceId)
   await dbClient.run('UPDATE onboarding_config SET preferred_token_id = ? WHERE instance_id = ?', [tokenId, instanceId])
+  return previous
 }
 
 export async function setOnboardingLastReconciledAt(instanceId: string, at: number): Promise<void> {
@@ -92,11 +95,8 @@ export async function setOnboardingSendControls(instanceId: string, controls: {
   )
 }
 
-// Resolves onboarding's effective token: pinned if it still exists, else
-// the most recent. Reads the pin from onboarding_config, independent of
-// the bot scanner's; the lookup/decrypt is shared via
-// resolvePreferredOrLatestToken.
+// Onboarding's chosen sending token, if it can still be used.
 export async function getOnboardingToken(instanceId: string): Promise<Token | null> {
   const { preferred_token_id: preferredId } = await getOnboardingConfig(instanceId)
-  return resolvePreferredOrLatestToken(instanceId, preferredId)
+  return resolvePinnedToken(instanceId, preferredId)
 }

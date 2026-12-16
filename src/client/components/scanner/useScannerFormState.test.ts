@@ -83,78 +83,78 @@ describe('useScannerFormState — initial defaults', () => {
   })
 })
 
-describe('useScannerFormState — syncForm', () => {
+describe('useScannerFormState — loading a config', () => {
   it('populates state from a config and leaves it clean (not dirty)', () => {
     const { result } = renderHook(() => useScannerFormState())
     const config = defaultConfig({ silence_threshold: 55, timezone: 'America/New_York' })
 
-    act(() => result.current.syncForm(config))
+    act(() => result.current.receiveConfig(config))
 
     expect(result.current.silenceThreshold).toBe(55)
     expect(result.current.timezone).toBe('America/New_York')
-    expect(result.current.computeIsDirty(config)).toBe(false)
+    expect(result.current.isDirty).toBe(false)
   })
 
   it('falls back to defaults for null timezone and custom lists', () => {
     const { result } = renderHook(() => useScannerFormState())
-    act(() => result.current.syncForm(defaultConfig({ timezone: null, suspicious_tlds_custom: null })))
+    act(() => result.current.receiveConfig(defaultConfig({ timezone: null, suspicious_tlds_custom: null })))
     expect(result.current.timezone).toBe('')
     expect(result.current.useCustomTlds).toBe(false)
   })
 
   it('marks custom lists as in use when the config has a custom list', () => {
     const { result } = renderHook(() => useScannerFormState())
-    act(() => result.current.syncForm(defaultConfig({ suspicious_tlds_custom: ['xyz', 'top'] })))
+    act(() => result.current.receiveConfig(defaultConfig({ suspicious_tlds_custom: ['xyz', 'top'] })))
     expect(result.current.useCustomTlds).toBe(true)
     expect(result.current.tldListText).toBe('xyz top')
   })
 })
 
-describe('useScannerFormState — computeIsDirty', () => {
+describe('useScannerFormState — isDirty', () => {
   it('is dirty after a threshold changes', () => {
     const { result } = renderHook(() => useScannerFormState())
     const config = defaultConfig()
-    act(() => result.current.syncForm(config))
+    act(() => result.current.receiveConfig(config))
     act(() => result.current.setSilenceThreshold(60))
-    expect(result.current.computeIsDirty(config)).toBe(true)
+    expect(result.current.isDirty).toBe(true)
   })
 
   it('ignores custom list text edits when the custom list toggle is off', () => {
     const { result } = renderHook(() => useScannerFormState())
     const config = defaultConfig()
-    act(() => result.current.syncForm(config))
+    act(() => result.current.receiveConfig(config))
     act(() => result.current.setTldListText('totally different text'))
-    expect(result.current.computeIsDirty(config)).toBe(false)
+    expect(result.current.isDirty).toBe(false)
   })
 
   it('is dirty when custom list text changes while the toggle is on', () => {
     const { result } = renderHook(() => useScannerFormState())
     const config = defaultConfig({ suspicious_tlds_custom: ['xyz'] })
-    act(() => result.current.syncForm(config))
+    act(() => result.current.receiveConfig(config))
     act(() => result.current.setTldListText('xyz top'))
-    expect(result.current.computeIsDirty(config)).toBe(true)
+    expect(result.current.isDirty).toBe(true)
   })
 
   it('is not dirty when an action message is set back to the built-in default text', () => {
     const { result } = renderHook(() => useScannerFormState())
     const config = defaultConfig({ silence_action_message: null })
-    act(() => result.current.syncForm(config))
+    act(() => result.current.receiveConfig(config))
     const defaultText = result.current.silenceActionMessage
     act(() => result.current.setSilenceActionMessage('something custom'))
-    expect(result.current.computeIsDirty(config)).toBe(true)
+    expect(result.current.isDirty).toBe(true)
     act(() => result.current.setSilenceActionMessage(defaultText))
-    expect(result.current.computeIsDirty(config)).toBe(false)
+    expect(result.current.isDirty).toBe(false)
   })
 
   it('is dirty when a signal config sub-object changes', () => {
     const { result } = renderHook(() => useScannerFormState())
     const config = defaultConfig()
-    act(() => result.current.syncForm(config))
+    act(() => result.current.receiveConfig(config))
     act(() => result.current.setUsernameSignals({
       ...result.current.usernameSignals,
       hex: { ...result.current.usernameSignals.hex, enabled: !result.current.usernameSignals.hex.enabled },
     }))
-    expect(result.current.computeIsDirty(config)).toBe(true)
+    expect(result.current.isDirty).toBe(true)
   })
 })
 
@@ -223,6 +223,152 @@ describe('useScannerFormState — buildPayload', () => {
   })
 })
 
+describe('useScannerFormState — config updates', () => {
+  it('loads the first config into the form', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig({ silence_threshold: 55 })))
+    expect(result.current.config?.silence_threshold).toBe(55)
+    expect(result.current.silenceThreshold).toBe(55)
+  })
+
+  it('merges a partial update into the saved config', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig({ silence_threshold: 55 })))
+    act(() => result.current.receiveConfig({ is_scanning: true }))
+    expect(result.current.config).toMatchObject({ silence_threshold: 55, is_scanning: true })
+  })
+
+  it('reloads an untouched form, and keeps edits while following the server elsewhere', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.receiveConfig(defaultConfig({ freeze_threshold: 85 })))
+    expect(result.current.freezeThreshold).toBe(85)
+
+    act(() => result.current.setSilenceThreshold(60))
+    act(() => result.current.receiveConfig(defaultConfig({ freeze_threshold: 88, is_scanning: true })))
+    expect(result.current.silenceThreshold).toBe(60)
+    expect(result.current.freezeThreshold).toBe(88)
+  })
+
+  it("follows the server when an edit wouldn't change what's saved, rather than offering to undo it", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig({ suspicious_tlds_custom: ['xyz'] })))
+    act(() => result.current.setTldListText('xyz '))
+    // The server (or another admin) turns reject on.
+    act(() => result.current.receiveConfig({ reject_enabled: true, is_scanning: true }))
+    expect(result.current.tldListText).toBe('xyz ')
+    expect(result.current.rejectEnabled).toBe(true)
+    expect(result.current.isDirty).toBe(false)
+  })
+
+  it('ignores partial updates until a full config has arrived', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig({ is_scanning: true }))
+    expect(result.current.config).toBeNull()
+    act(() => result.current.receiveConfig(defaultConfig({ silence_threshold: 55 })))
+    expect(result.current.config?.silence_threshold).toBe(55)
+  })
+
+  it("loads the saved config into the form once the save's own response arrives", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setSilenceThreshold(60))
+    act(() => result.current.setIpVendor('abuseipdb'))
+    const sent = result.current.buildPayload()
+    const before = result.current.config
+    // An unrelated update mid-save changes nothing for the edits.
+    act(() => result.current.receiveConfig({ is_scanning: true }))
+    expect(result.current.silenceThreshold).toBe(60)
+    // The server normalized the threshold; the vendor isn't in its response.
+    act(() => result.current.saveSucceeded(sent, { ...sent, silence_threshold: 61, ip_reputation_vendor: undefined, last_run_at: '1' }, before))
+    expect(result.current.silenceThreshold).toBe(61)
+    expect(result.current.ipVendor).toBe('abuseipdb')
+    // Only saved fields come from the response.
+    expect(result.current.config?.last_run_at).toBeNull()
+    // The vendor is saved even before (or without) the scanner's broadcast.
+    expect(result.current.config?.ip_reputation_vendor).toBe('abuseipdb')
+    expect(result.current.isDirty).toBe(false)
+
+    act(() => result.current.receiveConfig(defaultConfig({ silence_threshold: 61, ip_reputation_vendor: 'abuseipdb' })))
+    expect(result.current.isDirty).toBe(false)
+    expect(result.current.ipVendor).toBe('abuseipdb')
+  })
+
+  it('keeps edits made while a save was in flight', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setSilenceThreshold(60))
+    const sent = result.current.buildPayload()
+    const before = result.current.config
+    act(() => result.current.setFreezeThreshold(85))
+    act(() => result.current.saveSucceeded(sent, sent, before))
+    expect(result.current.silenceThreshold).toBe(60)
+    expect(result.current.freezeThreshold).toBe(85)
+    expect(result.current.isDirty).toBe(true)
+  })
+
+  it("doesn't roll back a newer save that arrived before this save's response", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setSilenceThreshold(60))
+    const sent = result.current.buildPayload()
+    const before = result.current.config
+    // This save's broadcast, then another admin's newer save.
+    act(() => result.current.receiveConfig({ silence_threshold: 60 }))
+    act(() => result.current.receiveConfig({ silence_threshold: 65 }))
+    act(() => result.current.saveSucceeded(sent, sent, before))
+    expect(result.current.config?.silence_threshold).toBe(65)
+    expect(result.current.silenceThreshold).toBe(65)
+    expect(result.current.isDirty).toBe(false)
+  })
+
+  it("follows another admin's change to a field this admin only reformatted", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig({ suspicious_tlds_custom: ['xyz'] })))
+    act(() => result.current.setTldListText('xyz '))
+    act(() => result.current.receiveConfig({ suspicious_tlds_custom: ['abc'] }))
+    expect(result.current.tldListText).toBe('abc')
+    expect(result.current.isDirty).toBe(false)
+  })
+
+  it("keeps another admin's change to a different check in the same signal group", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setPostSignals((s) => ({ ...s, urlOnly: { ...s.urlOnly, enabled: false } })))
+    act(() => result.current.receiveConfig({ post_signals: { ...DEFAULT_POST_SIGNALS, burstPosting: { enabled: true, score: 40 } } }))
+    expect(result.current.postSignals.urlOnly.enabled).toBe(false)
+    expect(result.current.postSignals.burstPosting.score).toBe(40)
+    expect(result.current.buildPayload().post_signals.burstPosting.score).toBe(40)
+  })
+
+  it("keeps a custom list's toggle and text together when someone else turns the list off", () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig({ suspicious_tlds_custom: ['xyz'] })))
+    act(() => result.current.setTldListText('xyz top'))
+    act(() => result.current.receiveConfig({ suspicious_tlds_custom: null }))
+    expect(result.current.useCustomTlds).toBe(true)
+    expect(result.current.tldListText).toBe('xyz top')
+    expect(result.current.isDirty).toBe(true)
+  })
+
+  it('keeps edits when a save fails, whatever updates arrive meanwhile', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.receiveConfig(defaultConfig()))
+    act(() => result.current.setSilenceThreshold(60))
+    act(() => result.current.receiveConfig({ is_scanning: true }))
+    act(() => result.current.receiveConfig({ is_scanning: false }))
+    expect(result.current.silenceThreshold).toBe(60)
+    expect(result.current.isDirty).toBe(true)
+  })
+
+  it('keeps the config-update functions stable across renders', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    const first = result.current.receiveConfig
+    act(() => result.current.setSilenceThreshold(60))
+    expect(result.current.receiveConfig).toBe(first)
+  })
+})
+
 describe('useScannerFormState — threshold toggle helpers', () => {
   it('toggleSilence disables silence without adjusting the threshold', () => {
     const { result } = renderHook(() => useScannerFormState())
@@ -281,6 +427,46 @@ describe('useScannerFormState — threshold toggle helpers', () => {
     act(() => result.current.confirmEnableSuspend())
     expect(result.current.suspendEnabled).toBe(true)
     expect(result.current.showSuspendWarning).toBe(false)
+  })
+
+  it('toggleReject and toggleApprove ask first, and turn off directly', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => result.current.toggleReject())
+    act(() => result.current.toggleApprove())
+    expect(result.current).toMatchObject({ rejectEnabled: false, approveEnabled: false, showRejectWarning: true, showApproveWarning: true })
+
+    act(() => { result.current.setRejectEnabled(true); result.current.setApproveEnabled(true) })
+    act(() => result.current.toggleReject())
+    act(() => result.current.toggleApprove())
+    expect(result.current).toMatchObject({ rejectEnabled: false, approveEnabled: false })
+  })
+
+  it('confirmEnableReject moves reject above an enabled approve, and dismisses the warning', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => {
+      result.current.setApproveEnabled(true)
+      result.current.setApproveThreshold(40)
+      result.current.setRejectThreshold(30)
+      result.current.toggleReject()
+    })
+    act(() => result.current.confirmEnableReject())
+    expect(result.current).toMatchObject({ rejectEnabled: true, rejectThreshold: 41, showRejectWarning: false })
+  })
+
+  it('confirmEnableApprove moves approve below an enabled reject, and leaves it alone otherwise', () => {
+    const { result } = renderHook(() => useScannerFormState())
+    act(() => {
+      result.current.setRejectEnabled(true)
+      result.current.setRejectThreshold(50)
+      result.current.setApproveThreshold(60)
+    })
+    act(() => result.current.confirmEnableApprove())
+    expect(result.current).toMatchObject({ approveEnabled: true, approveThreshold: 49 })
+
+    const other = renderHook(() => useScannerFormState())
+    act(() => other.result.current.setApproveThreshold(60))
+    act(() => other.result.current.confirmEnableApprove())
+    expect(other.result.current.approveThreshold).toBe(60)
   })
 
   it('confirmEnableSuspend raises the threshold above freeze/silence when too low', () => {

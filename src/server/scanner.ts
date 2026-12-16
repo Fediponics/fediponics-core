@@ -1,9 +1,10 @@
 import * as Sentry from '@sentry/node'
-import { getOrCreateScannerConfig, getLatestTokenForInstance, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, enableRejectIfUnsaved, getStoredAccountStatuses, type UpsertAccountScanResultOptions } from './db/index.js'
+import { getOrCreateScannerConfig, getScannerToken, getScannerPreferredTokenId, chosenState, chosenAccountProblem, tokenUsername, getInstanceById, saveScanResult, setScannerLastRunWarnings, recordScanRun, recordScannerAction, getLatestScannerActionsByAccount, getLatestActionsByAccount, getLatestScannerActionId, touchScannerLastRunAt, commitScanSnapshot, upsertAccountScanResult, getInstanceActiveUsersUpdatedAt, setInstanceActiveUsers, updateScannerConfig, enableRejectIfUnsaved, getStoredAccountStatuses, getStoredAccountScanResults, getAccountsActionedAfter, type UpsertAccountScanResultOptions } from './db/index.js'
 import { nowUnix } from './db/time.js'
 import { mastodonFetch, resolveAdminAccountByUsername, RateLimitError, getRateLimitForToken, isInstanceUnavailableError } from './scanner-mastodon.js'
 import { scoreAccount } from './scanner-scoring.js'
-import { ipBucket } from './scanner-scoring-ip.js'
+import { ipBucket, addToSubnetBatch, copySubnetBatch, type SubnetBatch } from './scanner-scoring-ip.js'
+import { addToEmailBatch, copyEmailBatch, emptyEmailBatch } from './scanner-scoring-email.js'
 import { buildInviteRequestBatch, withInviteRequest } from './scanner-scoring-account.js'
 import { registrationModeOf, type RegistrationMode, type InstanceRegistrationInfo } from '../shared/registration-mode.js'
 import { getScannerScoringHook } from './scanner-hooks.js'
@@ -16,7 +17,7 @@ import { approveHeldReason, approveHoldsFor, restrictedWhilePending, frozenByMod
 import { type AdminAccount, type Action, type LadderAction, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, skipForAssignedRole, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
 import { accountsListingPath, isNarrowed, signupWindow, type DryRunFilter, type DryRunScope } from './scanner-dry-run.js'
-import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
+import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, SCANNER_MASTODON_TIMEOUT_MS, STARTUP_JITTER_WINDOW_MS, MAX_CONCURRENT_INTERVAL_SCANS } from './scanner-constants.js'
 import { fetchActiveMonth } from './mastodon-instance.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { ScannerAction, ScannerActionTrigger } from '../shared/scanner-action-types.js'
@@ -32,13 +33,23 @@ export interface InstanceInfo extends InstanceRegistrationInfo {
 
 // ── Setup shared by every scan entry point ──────────────────────────────────
 
+export const NO_SCANNER_ACCOUNT = 'The bot scanner has no account to run as. Choose one in its settings, or switch it on to use yours.'
+
+// Why there's no token to scan with: none chosen, or the chosen one is signed out or unusable.
+export function noScannerAccountMessage(instanceId: string): string {
+  const chosen = getScannerPreferredTokenId(instanceId)
+  return chosenAccountProblem('The bot scanner', chosenState(chosen, false), tokenUsername(instanceId, chosen)) ?? NO_SCANNER_ACCOUNT
+}
+
 function accessTokenFor(instanceId: string, options: RunScanOptions): string | null {
-  return options.tokenOverride?.access_token ?? getLatestTokenForInstance(instanceId)?.access_token ?? null
+  return options.tokenOverride?.access_token ?? getScannerToken(instanceId)?.access_token ?? null
 }
 
 // Language and registration-mode signals from /api/v1/instance. Best-effort,
 // since they only feed a few signals, but a 429 is rethrown so the run stops.
-async function fetchInstanceSignals(instanceUrl: string, accessToken: string): Promise<{ instanceLanguage: string | null; registrationMode: RegistrationMode }> {
+async function fetchInstanceSignals(
+  instanceUrl: string, accessToken: string,
+): Promise<{ instanceLanguage: string | null; registrationMode: RegistrationMode }> {
   try {
     const { data } = await mastodonFetch(instanceUrl, accessToken, '/api/v1/instance')
     const info = data as InstanceInfo
@@ -84,19 +95,26 @@ function scoringOptionsFor(instanceId: string, instanceUrl: string, config: Scan
   return buildScoringOptions(getEntitledScoringConfig(instanceId, config), apiKey, vendor, getSfsRegion(instanceUrl))
 }
 
-// How many accounts in this batch share each IP bucket and display name, plus every username.
+// How many accounts in this batch share each IP bucket, subnet, display name, inbox and email domain, plus every username.
 function batchFrequencies(accounts: AdminAccount[]) {
-  const freq = { seenIps: new Map<string, number>(), seenDisplayNames: new Map<string, number>(), batchUsernames: [] as string[] }
+  const freq = {
+    seenIps: new Map<string, number>(), seenDisplayNames: new Map<string, number>(), batchUsernames: [] as string[],
+    emailBatch: emptyEmailBatch(), seenSubnets: new Map() as SubnetBatch,
+  }
   for (const a of accounts) addFrequencies(freq, a)
   return freq
 }
 
-function addFrequencies({ seenIps, seenDisplayNames, batchUsernames }: ReturnType<typeof batchFrequencies>, a: AdminAccount): void {
+function addFrequencies(
+  { seenIps, seenDisplayNames, batchUsernames, emailBatch, seenSubnets }: ReturnType<typeof batchFrequencies>, a: AdminAccount,
+): void {
   const ips = a.ips?.length ? a.ips.map((e) => e.ip) : (a.ip ? [a.ip] : [])
   for (const bucket of new Set(ips.map(ipBucket))) seenIps.set(bucket, (seenIps.get(bucket) ?? 0) + 1)
+  addToSubnetBatch(seenSubnets, a.id, ips)
   const dn = a.account.display_name.trim().toLowerCase()
   if (dn) seenDisplayNames.set(dn, (seenDisplayNames.get(dn) ?? 0) + 1)
   batchUsernames.push(a.username)
+  addToEmailBatch(emailBatch, a.email)
 }
 
 // Fills in which of the batch's inviters the scanner has already actioned.
@@ -169,7 +187,7 @@ export async function maybeRefreshActiveUsers(instanceId: string, instanceUrl: s
   const updatedAt = getInstanceActiveUsersUpdatedAt(instanceId)
   if (updatedAt != null && nowUnix() - updatedAt < ACTIVE_USERS_MAX_AGE_SECONDS) return
   try {
-    setInstanceActiveUsers(instanceId, await fetchActiveMonth(instanceUrl, { timeoutMs: MASTODON_TIMEOUT_MS }))
+    setInstanceActiveUsers(instanceId, await fetchActiveMonth(instanceUrl, { timeoutMs: SCANNER_MASTODON_TIMEOUT_MS }))
   } catch (err) {
     console.error(`[scanner:${instanceId}] active_users refresh failed:`, err)
   }
@@ -221,6 +239,161 @@ async function recordReinstatement(
   })
 }
 
+// Suspended accounts aren't scored, so a moderator's suspension or unsuspension
+// in Mastodon is logged here, and a stored row is kept for a suspended account.
+// `listed` is the run's local accounts in the age window. An account with a log
+// row after `listedAfterId` shows a stale state in the listing, so it waits a scan.
+// `prevRunAt` is when the previous run took its listing. Returns the stored
+// rows to keep and the accounts whose unsuspension it logged.
+async function moderatorSuspensions(
+  instanceId: string, listed: AdminAccount[], scanRunId: number, listedAfterId: number, prevRunAt: number | null,
+): Promise<{ upserts: UpsertAccountScanResultOptions[]; unsuspended: string[] }> {
+  const ids = listed.map((a) => a.id)
+  const unsuspended: string[] = []
+  if (!ids.length) return { upserts: [], unsuspended }
+  const [latest, stored, stale] = await Promise.all([
+    getLatestActionsByAccount(instanceId, ids),
+    getStoredAccountScanResults(instanceId, ids),
+    getAccountsActionedAfter(instanceId, listedAfterId, ids, { anyAction: true }),
+  ])
+  const upserts: UpsertAccountScanResultOptions[] = []
+  for (const account of listed) {
+    const last = latest.get(account.id)
+    const prev = stored.get(account.id)
+    const isStale = stale.has(account.id)
+    if (!account.suspended) {
+      // A moderator lifted a suspension a moderator logged: the scanner's own are handled by recordReinstatement.
+      if (!isStale && last?.action === 'suspended' && last.source === 'admin') {
+        await recordScannerAction({
+          instanceId, accountId: account.id, action: 'unsuspended',
+          source: 'admin', username: account.username, score: null, notify: false,
+        })
+        unsuspended.push(account.id)
+      }
+      continue
+    }
+    const accountStatus: AccountStatus = {
+      suspended: account.suspended, silenced: account.silenced, disabled: account.disabled,
+      approved: account.approved, confirmed: account.confirmed,
+    }
+    // Only a suspension known to be new: one in place before tracking began has no
+    // date to log. An older log row isn't proof, since suspensions went unlogged before.
+    const seenBefore = prev?.account_status.suspended === false ||
+      (prevRunAt != null && new Date(account.account.created_at).getTime() > prevRunAt * 1000)
+    if (!isStale && seenBefore && last?.action !== 'suspended') {
+      await recordScannerAction({
+        instanceId, accountId: account.id, action: 'suspended',
+        source: 'admin', username: account.username, score: null,
+        beforeState: accountStatus, notify: false,
+      })
+    }
+    if (!prev) continue
+    upserts.push({
+      instanceId, accountId: account.id, scanRunId, username: account.username,
+      score: prev.score, rawScore: prev.raw_score, reasons: prev.reasons,
+      predictedAction: isStale ? prev.predicted_action : 'suspended',
+      didAction: isStale ? prev.did_action : prev.predicted_action === 'suspended' && prev.did_action,
+      accountStatus: isStale ? prev.account_status : accountStatus,
+      ipCountryCode: prev.scan_ip_country, inviteRequest: prev.invite_request, dns: prev.dns,
+      ipReputation: prev.ip_reputation, emailReputation: prev.email_reputation, scannedAt: prev.scanned_at,
+    })
+  }
+  return { upserts, unsuspended }
+}
+
+// Mastodon requests a scan of `toScore` may make, plus the interactive reserve.
+function scanRequestBudget(
+  toScore: AdminAccount[],
+  { firstFollowEnabled, inviteChainEnabled, dryRun, realRunListingBudget }:
+    { firstFollowEnabled: boolean; inviteChainEnabled: boolean; dryRun: boolean; realRunListingBudget: number },
+): number {
+  // Reserve 100 requests for the interactive session. The scoring pass makes
+  // up to 2 Mastodon requests per account (statuses + first-following) —
+  // counted below by mirroring scoreAccount's fetch conditions — and a real
+  // run may add 1 action POST per account.
+  const scoringFetches = toScore.reduce((n, a) =>
+    n +
+    (a.account.statuses_count > 0 ? 1 : 0) +
+    (firstFollowEnabled && a.account.following_count > 0 ? 1 : 0), 0)
+  const inviteChainBudget = inviteChainEnabled ? toScore.length : 0
+  const actionBudget = dryRun ? 0 : toScore.length
+  return scoringFetches + actionBudget + INTERACTIVE_RESERVE + inviteChainBudget + realRunListingBudget
+}
+
+type RealRunSignals = ReturnType<typeof batchFrequencies> & { inviteBatch: ReturnType<typeof buildInviteRequestBatch> }
+
+// An account a real run wouldn't list is scored as if it had joined that batch.
+function batchSignalsFor(realRunSignals: RealRunSignals, realRunIds: Set<string>, a: AdminAccount): RealRunSignals {
+  if (realRunIds.has(a.id)) return realRunSignals
+  const freq = {
+    seenIps: new Map(realRunSignals.seenIps),
+    seenDisplayNames: new Map(realRunSignals.seenDisplayNames),
+    batchUsernames: [...realRunSignals.batchUsernames],
+    emailBatch: copyEmailBatch(realRunSignals.emailBatch),
+    seenSubnets: copySubnetBatch(realRunSignals.seenSubnets),
+  }
+  addFrequencies(freq, a)
+  return { ...freq, inviteBatch: withInviteRequest(realRunSignals.inviteBatch, a) }
+}
+
+interface ScannedAccountOutcome {
+  ipqs_api_calls: number
+  ipqs_cache_hits: number
+  service_errors?: string[]
+  scopeError: boolean
+  didAction: boolean
+  action: Action
+  previewEntry: DryRunEntry
+}
+
+function tallyScanResults(scanResults: ScannedAccountOutcome[]) {
+  let actioned = 0, silenced = 0, frozen = 0, suspended = 0, rejected = 0, approved = 0
+  let ipqsApiCalls = 0
+  let ipqsCacheHits = 0
+  const allServiceErrors = new Set<string>()
+  const preview: DryRunEntry[] = []
+  let scopeErrorSeen = false
+  for (const r of scanResults) {
+    ipqsApiCalls += r.ipqs_api_calls
+    ipqsCacheHits += r.ipqs_cache_hits
+    r.service_errors?.forEach((e) => allServiceErrors.add(e))
+    if (r.scopeError) scopeErrorSeen = true
+    if (r.didAction && r.action === 'approved') approved++
+    else if (r.didAction) {
+      actioned++
+      if (r.action === 'silenced') silenced++
+      else if (r.action === 'frozen') frozen++
+      else if (r.action === 'suspended') suspended++
+      else if (r.action === 'rejected') rejected++
+    }
+    preview.push(r.previewEntry)
+  }
+  const serviceErrors = allServiceErrors.size > 0 ? [...allServiceErrors] : undefined
+  return { actioned, silenced, frozen, suspended, rejected, approved, ipqsApiCalls, ipqsCacheHits, serviceErrors, preview, scopeErrorSeen }
+}
+
+// Logs or reports a failed full scan, and returns the message shown for it.
+function scanErrorMessage(instanceId: string, err: unknown): string {
+  if (err instanceof RateLimitError) {
+    noteRateLimited(instanceId, err)
+    return `Mastodon returned 429 (rate limited). Scanner paused — resumes after window reset.`
+  }
+  if (err instanceof Error && err.name === 'TimeoutError') {
+    console.warn(`[scanner:${instanceId}] ${err.message}`)
+    return `${err.message}. Will retry on next run.`
+  }
+  if (isInstanceUnavailableError(err)) {
+    console.warn(`[scanner:${instanceId}] ${(err as Error).message}`)
+    return `${(err as Error).message} (instance unavailable). Will retry on next run.`
+  }
+  console.error(`[scanner:${instanceId}] Scan error:`, err)
+  Sentry.withScope(scope => {
+    scope.setTag('instanceId', String(instanceId))
+    Sentry.captureException(err)
+  })
+  return err instanceof Error ? err.message : 'Unknown error'
+}
+
 export async function runScan(instanceId: string, dryRun = false, options: RunScanOptions = {}): Promise<ScanRunResult> {
   const state = getState(instanceId)
   const empty: ScanRunResult = { checked: 0, actioned: 0, dry_run: dryRun, preview: [], ipqs_api_calls: 0, ipqs_cache_hits: 0 }
@@ -257,7 +430,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     const access_token = accessTokenFor(instanceId, options)
     if (!access_token) {
-      state.lastRunError = 'No authenticated token for this instance'
+      state.lastRunError = noScannerAccountMessage(instanceId)
       return { ...empty, error: state.lastRunError }
     }
 
@@ -274,6 +447,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     // Taken before the listing: anything actioned after it, the listing can't show.
     const listedAfterId = await getLatestScannerActionId(instanceId)
+    // Stored as last_listed_at, so an account created after it wasn't in this listing.
+    const listedAt = nowUnix()
     // The approval queue, and anything asked for by date or match, ignore max age.
     const narrowedListing = scope === 'pending' || isNarrowed(filter)
     const { sinceMs, beforeMs } = signupWindow(filter, config.timezone || 'UTC')
@@ -314,20 +489,14 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
 
-    // Reserve 100 requests for the interactive session. The scoring pass makes
-    // up to 2 Mastodon requests per account (statuses + first-following) —
-    // counted below by mirroring scoreAccount's fetch conditions — and a real
-    // run may add 1 action POST per account.
-    const firstFollowEnabled = (scoringOptions.activitySignals ?? DEFAULT_ACTIVITY_SIGNALS).firstFollowBskyBridgy.enabled
-    const scoringFetches = toScore.reduce((n, a) =>
-      n +
-      (a.account.statuses_count > 0 ? 1 : 0) +
-      (firstFollowEnabled && a.account.following_count > 0 ? 1 : 0), 0)
-    const inviteChainBudget = config.misc_signals.inviteChain.enabled ? toScore.length : 0
-    const actionBudget = dryRun ? 0 : toScore.length
     // Narrowed dry runs also fetch the real-run listing, unless it's the same request.
     const realRunListingBudget = narrowedListing && toScore.length > 0 && listingPath !== realRunListingPath ? 1 : 0
-    const needed = scoringFetches + actionBudget + INTERACTIVE_RESERVE + inviteChainBudget + realRunListingBudget
+    const needed = scanRequestBudget(toScore, {
+      firstFollowEnabled: (scoringOptions.activitySignals ?? DEFAULT_ACTIVITY_SIGNALS).firstFollowBskyBridgy.enabled,
+      inviteChainEnabled: config.misc_signals.inviteChain.enabled,
+      dryRun,
+      realRunListingBudget,
+    })
     const rl = getRateLimitForToken(access_token)
     if (rl && rl.remaining < needed) {
       state.rateLimitedUntil = new Date(rl.reset)
@@ -353,17 +522,6 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const realRunBatch = realRunListing ? realRunListing.filter(isRealRunCandidate) : toScan
     const realRunSignals = { ...batchFrequencies(realRunBatch), inviteBatch: buildInviteRequestBatch(realRunBatch, registrationMode) }
     const realRunIds = new Set(realRunBatch.map((a) => a.id))
-    // An account a real run wouldn't list is scored as if it had joined that batch.
-    const signalsFor = (a: AdminAccount) => {
-      if (realRunIds.has(a.id)) return realRunSignals
-      const freq = {
-        seenIps: new Map(realRunSignals.seenIps),
-        seenDisplayNames: new Map(realRunSignals.seenDisplayNames),
-        batchUsernames: [...realRunSignals.batchUsernames],
-      }
-      addFrequencies(freq, a)
-      return { ...freq, inviteBatch: withInviteRequest(realRunSignals.inviteBatch, a) }
-    }
     await resolveInviteChain(scoringOptions, instanceId, toScore, instance_url, access_token)
 
     // Unique id per non-dry run so per-account upserts tag rows with this
@@ -379,15 +537,22 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       instanceId, instanceUrl: instance_url, accounts: toScore,
     })) ?? null
 
-    const pendingUpserts: UpsertAccountScanResultOptions[] = []
+    // Before scoring, so the log rows this run writes don't read as newer than the listing.
+    const { upserts: pendingUpserts, unsuspended } = dryRun ? { upserts: [], unsuspended: [] } : await moderatorSuspensions(
+      instanceId, accounts.filter((a) => !a.domain && createdMs(a) >= cutoff), scanRunId, listedAfterId,
+      // last_run_at covers instances with no real run since last_listed_at was added.
+      config.last_listed_at ?? config.last_run_at,
+    )
+    // So recordReinstatement doesn't log the same unsuspension again.
+    for (const id of unsuspended) allLatestActionsByAccount.set(id, { action: 'unsuspended', source: 'admin' })
     const scanResults = await mapWithConcurrency(toScore, SCAN_CONCURRENCY, async (account) => {
-      const { seenIps, seenDisplayNames, batchUsernames, inviteBatch } = signalsFor(account)
+      const { seenIps, seenDisplayNames, batchUsernames, emailBatch, seenSubnets, inviteBatch } = batchSignalsFor(realRunSignals, realRunIds, account)
       const {
         net_score: baseNetScore, reasons, signals, ipqs_api_calls, ipqs_cache_hits,
         service_errors, ip_country_code, dns, ip_reputation, email_reputation,
       } = await scoreAccount(
         account, instanceLanguage, instance_url, access_token, config.timezone,
-        seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames,
+        seenIps, seenDisplayNames, scoringOptions, inviteBatch, batchUsernames, emailBatch, seenSubnets,
       )
 
       const contrib = crossInstanceContrib?.get(account.id)
@@ -519,28 +684,10 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       await retractReversals(instanceId, instance_url, accounts, listedAfterId)
     }
 
-    let actioned = 0, silenced = 0, frozen = 0, suspended = 0, rejected = 0, approved = 0
-    let ipqsApiCalls = 0
-    let ipqsCacheHits = 0
-    const allServiceErrors = new Set<string>()
-    const preview: import('./scanner-types.js').DryRunEntry[] = []
-    let scopeErrorSeen = false
-    for (const r of scanResults) {
-      ipqsApiCalls += r.ipqs_api_calls
-      ipqsCacheHits += r.ipqs_cache_hits
-      r.service_errors?.forEach((e) => allServiceErrors.add(e))
-      if (r.scopeError) scopeErrorSeen = true
-      if (r.didAction && r.action === 'approved') approved++
-      else if (r.didAction) {
-        actioned++
-        if (r.action === 'silenced') silenced++
-        else if (r.action === 'frozen') frozen++
-        else if (r.action === 'suspended') suspended++
-        else if (r.action === 'rejected') rejected++
-      }
-      preview.push(r.previewEntry)
-    }
-    const serviceErrors = allServiceErrors.size > 0 ? [...allServiceErrors] : undefined
+    const {
+      actioned, silenced, frozen, suspended, rejected, approved,
+      ipqsApiCalls, ipqsCacheHits, serviceErrors, preview, scopeErrorSeen,
+    } = tallyScanResults(scanResults)
     // Dry runs never attempt actions, so skip — a dry run in between two
     // real runs must not reset the streak.
     if (!dryRun) {
@@ -551,7 +698,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     if (!dryRun) {
       // Atomically commit all results and prune stale rows.
       await commitScanSnapshot(pendingUpserts, instanceId, scanRunId)
-      touchScannerLastRunAt(instanceId)
+      touchScannerLastRunAt(instanceId, listedAt)
       saveScanResult(instanceId, {
         checked: toScan.length, actioned, ipqs_api_calls: ipqsApiCalls,
         ipqs_cache_hits: ipqsCacheHits, service_errors: serviceErrors,
@@ -573,24 +720,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       warnings: warnings.length > 0 ? warnings : undefined,
     }
   } catch (err) {
-    let errorMsg: string
-    if (err instanceof RateLimitError) {
-      noteRateLimited(instanceId, err)
-      errorMsg = `Mastodon returned 429 (rate limited). Scanner paused — resumes after window reset.`
-    } else if (err instanceof Error && err.name === 'TimeoutError') {
-      errorMsg = `${err.message}. Will retry on next run.`
-      console.warn(`[scanner:${instanceId}] ${err.message}`)
-    } else if (isInstanceUnavailableError(err)) {
-      errorMsg = `${(err as Error).message} (instance unavailable). Will retry on next run.`
-      console.warn(`[scanner:${instanceId}] ${(err as Error).message}`)
-    } else {
-      errorMsg = err instanceof Error ? err.message : 'Unknown error'
-      console.error(`[scanner:${instanceId}] Scan error:`, err)
-      Sentry.withScope(scope => {
-        scope.setTag('instanceId', String(instanceId))
-        Sentry.captureException(err)
-      })
-    }
+    const errorMsg = scanErrorMessage(instanceId, err)
     state.lastRunError = errorMsg
     return { ...empty, error: errorMsg }
   } finally {
@@ -614,7 +744,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
   const access_token = accessTokenFor(instanceId, options)
-  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
+  if (!access_token) return { ...empty, service_errors: [noScannerAccountMessage(instanceId)] }
 
   const { instance_url } = instance
   let config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
@@ -681,7 +811,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       ipqs_cache_hits,
       service_errors,
       warnings: [
-        'Single-account check: signals that compare against other recent accounts (shared IP/display name, similar usernames, duplicate invite requests) are not included. A full scan may score this account higher.',
+        'Single-account check: signals that compare against other recent accounts (shared IP/subnet/display name/inbox/email domain, similar usernames, shared username templates, duplicate invite requests) are not included. A full scan may score this account higher.',
       ],
     }
   } catch (err) {
@@ -737,7 +867,7 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
   if (!instance) return { ...empty, service_errors: ['Instance not found'] }
 
   const access_token = accessTokenFor(instanceId, options)
-  if (!access_token) return { ...empty, service_errors: ['No authenticated token for this instance'] }
+  if (!access_token) return { ...empty, service_errors: [noScannerAccountMessage(instanceId)] }
 
   const { instance_url } = instance
 
@@ -767,11 +897,20 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
       }
     })
 
-    const found = lookups.filter((l): l is { username: string; error: null; account: NonNullable<typeof l.account> } => l.account !== null)
     const errors = lookups.filter((l) => l.account === null).map((l) => `@${l.username}: ${l.error}`)
+    // Username lookup ignores case, so @Bob and @bob can return one account: score it once, and say so.
+    const firstHandle = new Map<string, string>()
+    const found = lookups
+      .filter((l): l is { username: string; error: null; account: NonNullable<typeof l.account> } => l.account !== null)
+      .filter((l) => {
+        const first = firstHandle.get(l.account.id)
+        if (first === undefined) { firstHandle.set(l.account.id, l.username); return true }
+        errors.push(`@${l.username}: same account as @${first}`)
+        return false
+      })
 
     const foundAccounts = found.map((f) => f.account)
-    const { seenIps, seenDisplayNames, batchUsernames } = batchFrequencies(foundAccounts)
+    const { seenIps, seenDisplayNames, batchUsernames, emailBatch, seenSubnets } = batchFrequencies(foundAccounts)
     const inviteBatch = buildInviteRequestBatch(foundAccounts, registrationMode)
     const scoringOptions = scoringOptionsFor(instanceId, instance_url, config)
     await resolveInviteChain(scoringOptions, instanceId, foundAccounts, instance_url, access_token)
@@ -802,6 +941,8 @@ async function runScanByHandlesUnlocked(instanceId: string, handles: string[], d
         seenIps,
         seenDisplayNames,
         batchUsernames,
+        emailBatch,
+        seenSubnets,
         inviteBatch,
         crossInstanceContrib,
         history: historyOf(account),

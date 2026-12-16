@@ -28,6 +28,7 @@ export interface ScannerConfig {
   approve_enabled: boolean
   max_account_age_days: number
   last_run_at: number | null
+  last_listed_at: number | null  // when the last real run took its account listing
   timezone: string | null
   suspicious_tlds_custom: string[] | null
   not_common_provider_custom: string[] | null
@@ -67,8 +68,10 @@ export function clearScanAlerts(instanceId: string): void {
   db.prepare('UPDATE bot_scanner_config SET last_run_ipqs_error = NULL, last_run_service_errors = NULL, last_run_warnings = NULL WHERE instance_id = ?').run(instanceId)
 }
 
-export function touchScannerLastRunAt(instanceId: string): void {
-  db.prepare('UPDATE bot_scanner_config SET last_run_at = ? WHERE instance_id = ?').run(nowUnix(), instanceId)
+// `listedAt` (when given) is when the run took its account listing.
+export function touchScannerLastRunAt(instanceId: string, listedAt?: number): void {
+  db.prepare('UPDATE bot_scanner_config SET last_run_at = ?, last_listed_at = COALESCE(?, last_listed_at) WHERE instance_id = ?')
+    .run(nowUnix(), listedAt ?? null, instanceId)
 }
 
 // Updates only last_run_warnings, leaving summary stats intact. Used when
@@ -345,6 +348,7 @@ function loadScannerConfig(instanceId: string): { config: ScannerConfig; baselin
     approve_enabled: Boolean(row.approve_enabled ?? D.approve_enabled),
     max_account_age_days: Math.min(safeInt(row.max_account_age_days, 'max_account_age_days') ?? D.max_account_age_days, MAX_ACCOUNT_AGE_DAYS_LIMIT),
     last_run_at: row.last_run_at as number | null,
+    last_listed_at: (row.last_listed_at ?? null) as number | null,
     timezone: row.timezone as string | null,
     suspicious_tlds_custom: safeJsonParse<string[]>(row.suspicious_tlds_custom, isStringArray, 'suspicious_tlds_custom'),
     not_common_provider_custom: safeJsonParse<string[]>(row.not_common_provider_custom, isStringArray, 'not_common_provider_custom'),
@@ -421,26 +425,23 @@ export function updateScannerConfig(instanceId: string, patch: ScannerConfigPatc
   }
 }
 
-// Read the scanner's anointed user and the per-scope write requirements
-// from currently-enabled features. `ephemeral_token_mode` lets
-// /auth/callback suppress auto-elevate, since ephemeral scanning uses a
+// The per-scope write requirements of currently-enabled features (admin:write
+// for the bot scanner, write:statuses for onboarding). `ephemeral_token_mode`
+// lets /auth/callback suppress auto-elevate, since ephemeral scanning uses a
 // BYO token, not the stored session.
 export function getScannerUserIntent(instanceId: string): {
-  scanner_user_handle: string | null
   scanner_needs_admin_write: boolean
   scanner_needs_write_statuses: boolean
   ephemeral_token_mode: boolean
 } {
   const row = db
-    .prepare('SELECT scanner_user_handle, scanner_needs_admin_write, scanner_needs_write_statuses, ephemeral_token_mode FROM bot_scanner_config WHERE instance_id = ?')
+    .prepare('SELECT scanner_needs_admin_write, scanner_needs_write_statuses, ephemeral_token_mode FROM bot_scanner_config WHERE instance_id = ?')
     .get(instanceId) as {
-      scanner_user_handle: string | null
       scanner_needs_admin_write: number
       scanner_needs_write_statuses: number
       ephemeral_token_mode: number
     } | undefined
   return {
-    scanner_user_handle: row?.scanner_user_handle ?? null,
     scanner_needs_admin_write: Boolean(row?.scanner_needs_admin_write),
     scanner_needs_write_statuses: Boolean(row?.scanner_needs_write_statuses),
     ephemeral_token_mode: Boolean(row?.ephemeral_token_mode),
@@ -481,6 +482,13 @@ export function patchAffectsWriteIntent(patch: Record<string, unknown>): boolean
     if (WRITE_INTENT_COLUMNS.has(k)) return true
   }
   return false
+}
+
+// The instance's Ephemeral mode: every sign-out deletes the token, nothing
+// runs unattended, and admins trigger tools through the API. Stored on the
+// scanner's row for history; it applies to every tool on the instance.
+export function isEphemeralInstance(instanceId: string): boolean {
+  return Boolean(db.prepare('SELECT ephemeral_token_mode FROM bot_scanner_config WHERE instance_id = ?').pluck().get(instanceId))
 }
 
 export function getScannerEnabled(instanceId: string): boolean {

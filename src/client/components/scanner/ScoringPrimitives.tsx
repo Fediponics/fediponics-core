@@ -195,8 +195,28 @@ export function signalAccessor<T extends object>(cfg: T, set: (v: T) => void) {
   }
 }
 
-export function CollapsibleSection({ title, count, children, filterText, signals }: {
+// "● 5 on ● 3 off": grey at rest; hovering the section header (its `group`)
+// colours on in the toggles' indigo and off in light red.
+export function OnOffCount({ on, total }: { on: number; total: number }) {
+  const off = total - on
+  return (
+    <span className="inline-flex items-center gap-2 text-xs font-normal normal-case tracking-normal tabular-nums" title={`${on} on, ${off} off`}>
+      <span className={`inline-flex items-center gap-1 transition-colors ${on ? 'text-gray-400 group-hover:text-indigo-600' : 'text-gray-300'}`}>
+        <span aria-hidden className={`w-2 h-2 rounded-full transition-colors ${on ? 'bg-gray-300 group-hover:bg-indigo-400' : 'bg-gray-200'}`} />
+        {on} on
+      </span>
+      <span className={`inline-flex items-center gap-1 transition-colors ${off ? 'text-gray-400 group-hover:text-red-400' : 'text-gray-300'}`}>
+        <span aria-hidden className={`w-2 h-2 rounded-full border transition-colors ${off ? 'border-gray-300 group-hover:bg-red-100 group-hover:border-red-300' : 'border-gray-200'}`} />
+        {off} off
+      </span>
+    </span>
+  )
+}
+
+export function CollapsibleSection({ title, count, on, children, filterText, signals }: {
   title: string; count: number; children: React.ReactNode
+  // How many of the `count` checks are turned on; shows an on/off split when given.
+  on?: number
   filterText?: string
   signals?: Array<{ label: string; desc?: string }>
 }) {
@@ -219,7 +239,9 @@ export function CollapsibleSection({ title, count, children, filterText, signals
         <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide group-hover:text-gray-700 transition-colors">
           <Highlight text={title} filter={filterText} />
         </span>
-        <span className="text-xs text-gray-300 font-normal normal-case tracking-normal">{count}</span>
+        {on == null
+          ? <span className="text-xs text-gray-300 font-normal normal-case tracking-normal">{count}</span>
+          : <span className="ml-1"><OnOffCount on={on} total={count} /></span>}
       </button>
       {isOpen && (
         <div className="border border-gray-100 rounded-lg divide-y divide-gray-100">

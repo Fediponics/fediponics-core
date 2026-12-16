@@ -14,6 +14,8 @@ const result = (dryRun: boolean) => ({
 vi.mock('./scanner.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('./scanner.js')>(),
   getScannerState: () => ({ isScanning: false, isDryRunning: false, lastRunAt: null }),
+  // The original reads a database from an earlier module load.
+  broadcastState: vi.fn(),
   runScan: vi.fn(async (_id: string, dryRun: boolean) => result(dryRun)),
   runScanByHandles: vi.fn(async () => result(true)),
   runScanForAccountId: vi.fn(async () => result(true)),
@@ -25,9 +27,17 @@ async function loadApp() {
   initEncryption()
   const { buildTestApp, seedSession } = await import('./test-helpers.js')
   const { getDryRunScore } = await import('./dry-run-scores.js')
-  const { cookie, instanceId } = await seedSession()
-  return { app: buildTestApp(), cookie, remembered: (ref: string) => getDryRunScore(instanceId, ref, 'acct1') }
+  const db = await import('./db/index.js')
+  const { cookie, instanceId, tokenId } = await seedSession()
+  return { app: buildTestApp(), cookie, instanceId, tokenId, db, remembered: (ref: string) => getDryRunScore(instanceId, ref, 'acct1') }
 }
+
+const SCAN_ROUTES: [string, object][] = [
+  ['/api/scanner/run?dry_run=true', {}],
+  ['/api/scanner/preview', {}],
+  ['/api/scanner/run-handles', { handles: ['someone'] }],
+  ['/api/scanner/run-account/acct1', {}],
+]
 
 describe('scanner routes remember dry-run scores for the action log', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
@@ -36,12 +46,7 @@ describe('scanner routes remember dry-run scores for the action log', () => {
   const post = (path: string, body: object = {}) =>
     request(env.app).post(path).set('Cookie', env.cookie).set('x-requested-with', 'test').send(body)
 
-  it.each([
-    ['/api/scanner/run?dry_run=true', {}],
-    ['/api/scanner/preview', {}],
-    ['/api/scanner/run-handles', { handles: ['someone'] }],
-    ['/api/scanner/run-account/acct1', {}],
-  ])('%s', async (path, body) => {
+  it.each(SCAN_ROUTES)('%s', async (path, body) => {
     const res = await post(path, body)
     expect(res.status).toBe(200)
     expect(env.remembered(res.body.scores_ref)?.reasons).toEqual(['Bio added within 1 min (+10)'])
@@ -51,5 +56,26 @@ describe('scanner routes remember dry-run scores for the action log', () => {
     const res = await post('/api/scanner/run')
     expect(res.status).toBe(200)
     expect(res.body.scores_ref).toBeUndefined()
+  })
+})
+
+describe('scanner scans with no account chosen', () => {
+  let env: Awaited<ReturnType<typeof loadApp>>
+  beforeEach(async () => { env = await loadApp() })
+
+  const post = (path: string, body: object) =>
+    request(env.app).post(path).set('Cookie', env.cookie).set('x-requested-with', 'test').send(body)
+
+  it.each(SCAN_ROUTES)('%s runs as the caller', async (path, body) => {
+    expect((await post(path, body)).status).toBe(200)
+    expect(env.db.getScannerPreferredTokenId(env.instanceId)).toBe(env.tokenId)
+  })
+
+  it.each(SCAN_ROUTES)('%s keeps an account already chosen', async (path, body) => {
+    const botId = crypto.randomUUID()
+    env.db.default.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok-bot', 'Bearer', 'read', 'bot')").run(botId, env.instanceId)
+    env.db.setScannerPreferredToken(env.instanceId, botId)
+    expect((await post(path, body)).status).toBe(200)
+    expect(env.db.getScannerPreferredTokenId(env.instanceId)).toBe(botId)
   })
 })

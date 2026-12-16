@@ -1,12 +1,19 @@
 import { Router, Request, Response } from 'express'
-import db, { isFirstAppUser, hashSessionId, signOutToken, logSessionsEnded } from '../db/index.js'
+import db, { isFirstAppUser, hashSessionId, signOutToken, clearPreferredTokenReferences, logSessionsEnded } from '../db/index.js'
 import { newId } from '../db/ids.js'
 import { getAppRole, requireAppAdminOrOwner } from '../auth-roles.js'
 import { getSessionIdFromRequest } from '../session-cookie.js'
 import { escapeLikePattern } from '../db/like-utils.js'
 import { nowUnix } from '../db/time.js'
+import { broadcastState } from '../scanner-state.js'
 
 const router = Router()
+
+// An app admin removing someone: signed out, and no tool resumes as them.
+function removeFromTools(tokenId: string, reason: string): void {
+  clearPreferredTokenReferences(tokenId)
+  signOutToken(tokenId, { forfeitStaffEvidence: true, reason })
+}
 
 // Only an owner may act against an owner, so admins can't lock owners out.
 // Sends the 403 and returns false when refused.
@@ -139,10 +146,14 @@ router.delete('/app/tokens/:tokenId', (req: Request, res: Response) => {
     return
   }
   if (!mayActOnAppUsers(req, res, [appUserIdForToken(tokenId)])) return
-  if (!db.prepare('SELECT 1 FROM tokens WHERE id = ?').get(tokenId)) { res.status(404).json({ error: 'Token not found' }); return }
+  const instanceId = db.prepare('SELECT instance_id FROM tokens WHERE id = ?').pluck().get(tokenId) as string | undefined
+  if (!instanceId) { res.status(404).json({ error: 'Token not found' }); return }
   // Signed out, not deleted: the row keeps them the same app user on re-auth,
-  // but they act for no one until they sign in again.
-  signOutToken(tokenId, { forfeitStaffEvidence: true, reason: 'signed out by an app admin' })
+  // but they act for no one until they sign in again, and
+  // no tool resumes as them: an admin removed them, so each must be chosen again.
+  db.transaction(() => removeFromTools(tokenId, 'signed out by an app admin'))()
+  // Open dashboards show who each tool runs as.
+  broadcastState(instanceId)
   res.json({ ok: true })
 })
 
@@ -181,26 +192,29 @@ router.post('/app/blocked', (req: Request, res: Response) => {
     WHERE t.username = ? AND i.instance_url = ?
   `).all(username, instanceUrl) as { app_user_id: string | null }[]
   if (!mayActOnAppUsers(req, res, targets.map(t => t.app_user_id))) return
-  const { changes } = db.prepare(`
-    DELETE FROM sessions WHERE token_id IN (
-      SELECT t.id FROM tokens t
-      JOIN instances i ON t.instance_id = i.id
-      WHERE t.username = ? AND i.instance_url = ?
-    )
-  `).run(username, instanceUrl)
-  logSessionsEnded('blocked by an app admin', changes, `token ${target.id}`)
-  // created_at is bound explicitly rather than left to the column's
-  // DEFAULT (unixepoch()) — an omitted column left for ON CONFLICT's
-  // excluded.<col> to reference still resolves through that DB-side "now"
-  // call on every re-block, which is exactly the runtime dialect
-  // dependency this table's original INSERT OR REPLACE was converted to
-  // remove (see DATABASE_PORTABILITY_PLAN.md). Resetting it on conflict
-  // is intentional — matches old REPLACE's delete+reinsert semantics.
-  db.prepare(`
-    INSERT INTO blocked_app_users (id, username, instance_url, display_name, created_at) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT (username, instance_url) DO UPDATE SET
-      id = excluded.id, display_name = excluded.display_name, created_at = excluded.created_at
-  `).run(newId(), username, instanceUrl, display_name ?? null, nowUnix())
+  // Signed out like an admin's sign-out, so no tool keeps acting as them.
+  const blocked = db.prepare(`
+    SELECT t.id, t.instance_id FROM tokens t
+    JOIN instances i ON t.instance_id = i.id
+    WHERE t.username = ? AND i.instance_url = ?
+  `).all(username, instanceUrl) as { id: string; instance_id: string }[]
+  // One transaction, so they're never signed out but left unblocked.
+  db.transaction(() => {
+    for (const { id } of blocked) removeFromTools(id, 'blocked by an app admin')
+    // created_at is bound explicitly rather than left to the column's
+    // DEFAULT (unixepoch()) — an omitted column left for ON CONFLICT's
+    // excluded.<col> to reference still resolves through that DB-side "now"
+    // call on every re-block, which is exactly the runtime dialect
+    // dependency this table's original INSERT OR REPLACE was converted to
+    // remove (see DATABASE_PORTABILITY_PLAN.md). Resetting it on conflict
+    // is intentional — matches old REPLACE's delete+reinsert semantics.
+    db.prepare(`
+      INSERT INTO blocked_app_users (id, username, instance_url, display_name, created_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (username, instance_url) DO UPDATE SET
+        id = excluded.id, display_name = excluded.display_name, created_at = excluded.created_at
+    `).run(newId(), username, instanceUrl, display_name ?? null, nowUnix())
+  })()
+  for (const instanceId of new Set(blocked.map((b) => b.instance_id))) broadcastState(instanceId)
   res.json({ ok: true })
 })
 

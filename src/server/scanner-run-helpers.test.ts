@@ -17,6 +17,7 @@ vi.mock('./scanner-mastodon.js', () => ({
   isDuplicateEmailError: vi.fn().mockReturnValue(false),
   isRecordNotFoundError: vi.fn().mockReturnValue(false),
   isNotPermittedError: vi.fn().mockReturnValue(false),
+  isAccountWithoutUserError: vi.fn().mockReturnValue(false),
   isServerError: vi.fn().mockReturnValue(false),
 }))
 
@@ -30,7 +31,7 @@ import {
 import { failedScoreBatch } from './scanner-hooks.js'
 import { scoreAccount } from './scanner-scoring.js'
 import { recordScannerAction, getActionedAccountIds, deleteSignupQueueEntriesForAccount } from './db/index.js'
-import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isServerError } from './scanner-mastodon.js'
+import { mastodonRequest, mastodonFetch, RateLimitError, isOutsideScopesError, isDuplicateEmailError, isRecordNotFoundError, isNotPermittedError, isAccountWithoutUserError, isServerError } from './scanner-mastodon.js'
 
 describe('mapWithConcurrency', () => {
   it('returns results in input order', async () => {
@@ -561,18 +562,20 @@ describe('scoreAccountForPreview', () => {
     expect(result.previewEntry.predicted_action).toBe('suspended')
   })
 
-  it('passes seenIps/seenDisplayNames/inviteBatch/batchUsernames through to scoreAccount unchanged', async () => {
+  it('passes the batch signals through to scoreAccount unchanged', async () => {
     vi.mocked(scoreAccount).mockResolvedValueOnce(makeScoreResult())
     const account = makeAccount()
     const seenIps = new Map([['bucket', 3]])
     const seenDisplayNames = new Map([['test user', 2]])
     const inviteBatch = { registrationMode: 'approval' as const, exact: new Map(), skeleton: new Map() }
     const batchUsernames = ['victorinnoent', 'victorinnocen']
+    const emailBatch = { mailboxes: new Map([['jsmith@gmail.com', 2]]), domains: new Map([['gmail.com', new Set(['jsmith@gmail.com'])]]) }
+    const seenSubnets = new Map([['1.2.3.0/24', new Map([['123', new Set(['1.2.3.4'])]])]])
 
-    await scoreAccountForPreview({ ...baseParams, account, seenIps, seenDisplayNames, inviteBatch, batchUsernames })
+    await scoreAccountForPreview({ ...baseParams, account, seenIps, seenDisplayNames, inviteBatch, batchUsernames, emailBatch, seenSubnets })
 
     expect(scoreAccount).toHaveBeenCalledWith(
-      account, 'en', 'https://test.social', 'token', null, seenIps, seenDisplayNames, {}, inviteBatch, batchUsernames
+      account, 'en', 'https://test.social', 'token', null, seenIps, seenDisplayNames, {}, inviteBatch, batchUsernames, emailBatch, seenSubnets,
     )
   })
 
@@ -840,6 +843,71 @@ describe('applyAccountAction', () => {
       vi.mocked(isNotPermittedError).mockReturnValueOnce(true)
       expect(await reject()).toEqual({ didAction: false, scopeError: false })
       expect(mastodonRequest).toHaveBeenCalledTimes(1)
+      expect(recordScannerAction).not.toHaveBeenCalled()
+    })
+
+    it('skips quietly when a bare 403 comes from an account losing its user', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { ...pendingStatus, email: null }, next: null })
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await reject()).toEqual({ didAction: false, scopeError: false })
+        expect(spy).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+      expect(recordScannerAction).not.toHaveBeenCalled()
+    })
+
+    it('reports a bare 403 when the account still has its user', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: { ...pendingStatus, email: 'a@b.c' }, next: null })
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await reject()).toEqual({ didAction: false, scopeError: false })
+        expect(spy).toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it('reports a bare 403 when the lookup has no email field, rather than reading it as a deletion', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      const { email: _email, ...withoutEmail } = { ...pendingStatus, email: 'a@b.c' }
+      vi.mocked(mastodonFetch).mockResolvedValueOnce({ data: withoutEmail, next: null })
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await reject()).toEqual({ didAction: false, scopeError: false })
+        expect(spy).toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it('skips quietly when a bare 403 comes from an account already gone', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockRejectedValueOnce(new Error('Record not found'))
+      vi.mocked(isRecordNotFoundError).mockImplementation((e) => e instanceof Error && e.message === 'Record not found')
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        expect(await reject()).toEqual({ didAction: false, scopeError: false })
+        expect(spy).not.toHaveBeenCalled()
+        expect(recordScannerAction).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+        vi.mocked(isRecordNotFoundError).mockReturnValue(false)
+      }
+    })
+
+    it('lets a rate limit on the follow-up lookup stop the run', async () => {
+      vi.mocked(mastodonRequest).mockRejectedValueOnce(new Error('Forbidden'))
+      vi.mocked(isAccountWithoutUserError).mockReturnValueOnce(true)
+      vi.mocked(mastodonFetch).mockRejectedValueOnce(new RateLimitError('rate limited'))
+      await expect(reject()).rejects.toBeInstanceOf(RateLimitError)
       expect(recordScannerAction).not.toHaveBeenCalled()
     })
 

@@ -6,7 +6,7 @@ import * as Sentry from '@sentry/node'
 import { Router, Request, Response } from 'express'
 import { getInstanceIdByHostname, getOrCreateScannerConfig, countOrphanTokensForInstance } from './db/index.js'
 import { runScan, getScannerState, type RunScanOptions } from './scanner.js'
-import { MASTODON_TIMEOUT_MS } from './scanner-constants.js'
+import { SCANNER_MASTODON_TIMEOUT_MS } from './scanner-constants.js'
 import { recordRateLimitFromResponse } from './scanner-mastodon.js'
 import { assertPublicHostname, instanceFetch, isPrivateHost, SsrfBlockedError } from './ssrf.js'
 import { getScannerEntitlements } from './entitlements-hooks.js'
@@ -15,42 +15,48 @@ import { normalizeHttpsInstanceUrl } from './instance-lock.js'
 
 // Per-instance rate limit: 1/minute, keyed by instance_id resolved AFTER
 // token verification — the global IP limiter absorbs unverified noise.
+// One per external route, so each API keeps its own minute.
 const RATE_LIMIT_WINDOW_MS = 60_000
 const RATE_LIMIT_MAP_MAX = 10_000
-const lastCallByInstance = new Map<string, number>()
 
-function checkInstanceRateLimit(instanceId: string): number | null {
-  const last = lastCallByInstance.get(instanceId)
-  if (last && Date.now() - last < RATE_LIMIT_WINDOW_MS) {
-    return Math.ceil((RATE_LIMIT_WINDOW_MS - (Date.now() - last)) / 1000)
+export function instanceRateLimit() {
+  const lastCallByInstance = new Map<string, number>()
+  return {
+    // Seconds until this instance may call again, or null.
+    check(instanceId: string): number | null {
+      const last = lastCallByInstance.get(instanceId)
+      if (last && Date.now() - last < RATE_LIMIT_WINDOW_MS) {
+        return Math.ceil((RATE_LIMIT_WINDOW_MS - (Date.now() - last)) / 1000)
+      }
+      return null
+    },
+    note(instanceId: string): void {
+      // Bound memory: lazy-sweep entries older than 2x the window first; if
+      // that frees nothing, drop the least-recently-touched entry.
+      if (lastCallByInstance.size >= RATE_LIMIT_MAP_MAX && !lastCallByInstance.has(instanceId)) {
+        const cutoff = Date.now() - RATE_LIMIT_WINDOW_MS * 2
+        for (const [k, v] of lastCallByInstance) if (v < cutoff) lastCallByInstance.delete(k)
+        if (lastCallByInstance.size >= RATE_LIMIT_MAP_MAX) {
+          const oldest = lastCallByInstance.keys().next().value
+          if (oldest !== undefined) lastCallByInstance.delete(oldest)
+        }
+      }
+      // delete-then-set moves the entry to the end of insertion order,
+      // turning the eviction above into proper LRU instead of FIFO.
+      lastCallByInstance.delete(instanceId)
+      lastCallByInstance.set(instanceId, Date.now())
+    },
+    reset(): void { lastCallByInstance.clear() },
   }
-  return null
 }
 
-function noteInstanceCall(instanceId: string): void {
-  // Bound memory: lazy-sweep entries older than 2x the window first; if
-  // that frees nothing, drop the least-recently-touched entry.
-  if (lastCallByInstance.size >= RATE_LIMIT_MAP_MAX && !lastCallByInstance.has(instanceId)) {
-    const cutoff = Date.now() - RATE_LIMIT_WINDOW_MS * 2
-    for (const [k, v] of lastCallByInstance) if (v < cutoff) lastCallByInstance.delete(k)
-    if (lastCallByInstance.size >= RATE_LIMIT_MAP_MAX) {
-      const oldest = lastCallByInstance.keys().next().value
-      if (oldest !== undefined) lastCallByInstance.delete(oldest)
-    }
-  }
-  // delete-then-set moves the entry to the end of insertion order,
-  // turning the eviction above into proper LRU instead of FIFO.
-  lastCallByInstance.delete(instanceId)
-  lastCallByInstance.set(instanceId, Date.now())
-}
+const scanRateLimit = instanceRateLimit()
+const checkInstanceRateLimit = scanRateLimit.check
+const noteInstanceCall = scanRateLimit.note
 
 // Test-only: vitest clears the map between cases and exercises check/note
 // directly, kept off the default-export router surface.
-export const __testing = {
-  reset(): void { lastCallByInstance.clear() },
-  check: checkInstanceRateLimit,
-  note: noteInstanceCall,
-}
+export const __testing = scanRateLimit
 
 export type VerifyResult =
   | { ok: true; username: string; scope: string }
@@ -70,7 +76,7 @@ export async function verifyToken(
   try {
     verifyRes = await fetchImpl(`${instanceUrl}/api/v1/accounts/verify_credentials`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SCANNER_MASTODON_TIMEOUT_MS),
     })
   } catch {
     return { ok: false, status: 502, error: 'Failed to reach Mastodon instance' }
@@ -85,7 +91,7 @@ export async function verifyToken(
   try {
     probeRes = await fetchImpl(`${instanceUrl}/api/v1/admin/accounts?limit=1`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SCANNER_MASTODON_TIMEOUT_MS),
     })
   } catch {
     return { ok: false, status: 502, error: 'Failed to reach Mastodon admin endpoint' }
@@ -105,19 +111,30 @@ export async function verifyToken(
 
 const router = Router()
 
-router.post('/run', async (req: Request, res: Response) => {
+export interface ApiCaller {
+  accessToken: string
+  instanceUrl: string
+  instance: { id: string; instance_url: string }
+  verify: Extract<VerifyResult, { ok: true }>
+}
+
+// The checks every external API route starts with: a bearer token and an
+// https instance, neither pointing at a private address, the token held by
+// that instance's staff with admin:read, and the instance registered here.
+// Sends the error and returns null on failure.
+export async function authenticateApiCaller(req: Request, res: Response): Promise<ApiCaller | null> {
   const authHeader = req.header('Authorization') ?? ''
   const match = authHeader.match(/^Bearer\s+(.+)$/)
   const accessToken = match?.[1]?.trim() ?? ''
   if (!accessToken) {
     res.status(400).json({ error: 'Missing or malformed Authorization header (expected: Bearer <token>)' })
-    return
+    return null
   }
 
   const instanceUrl = normalizeHttpsInstanceUrl(req.header('X-Mastodon-Instance'))
   if (!instanceUrl) {
     res.status(400).json({ error: 'Missing or invalid X-Mastodon-Instance header (expected: https URL)' })
-    return
+    return null
   }
 
   // SSRF guard: never dial private addresses with a caller-supplied URL. Same
@@ -126,14 +143,14 @@ router.post('/run', async (req: Request, res: Response) => {
   const instanceHost = new URL(instanceUrl).hostname
   if (isPrivateHost(instanceHost)) {
     res.status(400).json({ error: 'Invalid X-Mastodon-Instance header' })
-    return
+    return null
   }
   try {
     await assertPublicHostname(instanceHost)
   } catch (err) {
     if (err instanceof SsrfBlockedError) {
       res.status(400).json({ error: 'Invalid X-Mastodon-Instance header' })
-      return
+      return null
     }
     throw err
   }
@@ -141,15 +158,22 @@ router.post('/run', async (req: Request, res: Response) => {
   const verify = await verifyToken(instanceUrl, accessToken)
   if (!verify.ok) {
     res.status(verify.status).json({ error: verify.error })
-    return
+    return null
   }
 
   const hostname = new URL(instanceUrl).host
   const instance = getInstanceIdByHostname(hostname)
   if (!instance) {
     res.status(404).json({ error: 'Instance is not registered in this app. Onboard via the UI first.' })
-    return
+    return null
   }
+  return { accessToken, instanceUrl, instance, verify }
+}
+
+router.post('/run', async (req: Request, res: Response) => {
+  const caller = await authenticateApiCaller(req, res)
+  if (!caller) return
+  const { accessToken, instanceUrl, instance, verify } = caller
 
   // Checked only after the token is verified, so an anonymous caller can't
   // use this to learn which instances have the API disabled.

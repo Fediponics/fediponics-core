@@ -401,6 +401,16 @@ describe('ReportDetailTab — moderation actions', () => {
     await screen.findByText('Report #7')
     expect(screen.getByRole('button', { name: 'Delete Posts' })).toBeDisabled()
   })
+
+  it('hides Mark Sensitive without a stray "0" when status_ids is empty', async () => {
+    vi.stubGlobal('fetch', routedFetch({ report: report({ status_ids: [], statuses: [] }) }))
+    renderTab()
+    await screen.findByText('Report #7')
+    expect(screen.queryByRole('button', { name: 'Mark Sensitive' })).toBeNull()
+    const rows = screen.getByText('Decide which action to take').parentElement as HTMLElement
+    const strayText = [...rows.childNodes].filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent)
+    expect(strayText).toEqual([])
+  })
 })
 
 describe('ReportDetailTab — blur level', () => {

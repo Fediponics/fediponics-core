@@ -12,7 +12,10 @@ function jsonResponse(body: unknown, ok = true) {
   return { ok, json: async () => body }
 }
 
-function counts(overrides: Partial<{ counts: { reason: string; count: number; points?: number }[]; debug: { total_actioned: number; has_signals: number } }> = {}) {
+function counts(overrides: Partial<{
+  counts: { reason: string; count: number; points?: number }[]
+  debug: { total_actioned: number; has_signals: number }
+}> = {}) {
   return {
     counts: [{ reason: 'Known bot pattern', count: 8, points: 8 }, { reason: 'Suspicious bio', count: 2, points: 30 }],
     debug: { total_actioned: 10, has_signals: 10 },

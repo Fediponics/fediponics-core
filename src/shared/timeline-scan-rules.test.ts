@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  canonicalGroups, conditionsKey, defaultCondition, evaluateCondition, highlightRanges, highlightTerms, isValidCondition, normalizeConditionValue, regexProblem, resolveRuleMode,
+  canonicalGroups, conditionsKey, defaultCondition, evaluateCondition, highlightRanges, highlightTerms,
+  isValidCondition, normalizeConditionValue, regexProblem, resolveRuleMode,
   type PostFacts, type RuleCondition,
 } from './timeline-scan-rules.ts'
 

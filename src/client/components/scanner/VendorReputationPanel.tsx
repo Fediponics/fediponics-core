@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { countryFlag } from '../../../shared/countryFlag.ts'
 import { CollapsiblePanel } from './CollapsiblePanel.tsx'
+import { InfoTooltip } from '../InfoTooltip.tsx'
 import type { IpReputationResult, EmailReputationResult } from './types.ts'
 
 function fraudScoreColor(score: number): string {
@@ -44,20 +45,6 @@ function VendorLookupLink({ vendor, ip, label }: { vendor: IpReputationResult['v
         <path d="M5 5a2 2 0 00-2 2v8a2 2 0 002 2h8a2 2 0 002-2v-3a1 1 0 10-2 0v3H5V7h3a1 1 0 000-2H5z" />
       </svg>
     </a>
-  )
-}
-
-// Small "?" affordance whose native tooltip carries the explanatory text.
-function InfoTooltip({ text }: { text: string }) {
-  return (
-    <span
-      title={text}
-      aria-label={text}
-      tabIndex={0}
-      className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-gray-300 text-gray-400 text-[9px] font-semibold leading-none cursor-help"
-    >
-      ?
-    </span>
   )
 }
 

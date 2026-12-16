@@ -2000,3 +2000,28 @@ describe('scoreAccount', () => {
     })
   })
 })
+
+describe('scoreAccount — batch username signals', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+  })
+
+  it('counts only the higher of similar username and username template when both match', async () => {
+    const { scoreAccount } = await import('./scanner-scoring.js')
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const batch = ['victor12345678', 'victor87654321', 'victor11223344']
+    const usernameSignals = {
+      ...Object.fromEntries(Object.entries(DEFAULT_USERNAME_SIGNALS).map(([k, v]) => [k, { ...v, enabled: false }])),
+      similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: true, score: 20 },
+      usernameTemplate: { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, enabled: true, score: 25 },
+    }
+    const { signals } = await scoreAccount(
+      makeAccount({ username: 'victor12345678' }), null, 'https://test.social', 'tok', null,
+      new Map(), new Map(), { usernameSignals } as ScoringOptions, undefined, batch,
+    )
+    const batchKeys = signals.filter((s) => s.key === 'similarUsername' || s.key === 'usernameTemplate')
+    // 2 others: half score on both, similar 10 and template 13; only the template counts.
+    expect(batchKeys).toEqual([expect.objectContaining({ key: 'usernameTemplate', score: 13 })])
+  })
+})

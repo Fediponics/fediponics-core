@@ -101,15 +101,12 @@ describe('onboarding config', () => {
       expect(await db.getOnboardingToken(instanceId)).toBeNull()
     })
 
-    it('falls back to the most recently created token when no preference is set', async () => {
-      db.default.prepare(
-        'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(globalThis.crypto.randomUUID(), instanceId, 'tok-old', 'Bearer', 'read', 'alice', 1000)
+    it('returns null with tokens stored but none chosen, rather than the newest', async () => {
       db.default.prepare(
         'INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run(globalThis.crypto.randomUUID(), instanceId, 'tok-new', 'Bearer', 'read', 'bob', 2000)
 
-      expect((await db.getOnboardingToken(instanceId))!.username).toBe('bob')
+      expect(await db.getOnboardingToken(instanceId)).toBeNull()
     })
 
     it('returns the pinned token even when it is not the most recent', async () => {
@@ -125,7 +122,7 @@ describe('onboarding config', () => {
       expect((await db.getOnboardingConfig(instanceId)).preferred_token_id).toBe(id1)
     })
 
-    it('falls back to the most recent token when the pinned token has been deleted', async () => {
+    it('returns null once the pinned token is signed out, rather than another token', async () => {
       const id1 = globalThis.crypto.randomUUID();
       db.default.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id1, instanceId, 'tok-first', 'Bearer', 'read', 'alice', 1000)
       db.default.prepare(
@@ -134,7 +131,7 @@ describe('onboarding config', () => {
       await db.setOnboardingPreferredToken(instanceId, id1)
       db.signOutToken(id1)
 
-      expect((await db.getOnboardingToken(instanceId))!.username).toBe('bob')
+      expect(await db.getOnboardingToken(instanceId)).toBeNull()
     })
 
     it('is independent of the bot scanner\'s preferred token', async () => {
@@ -146,7 +143,7 @@ describe('onboarding config', () => {
       db.setScannerPreferredToken(instanceId, id1)
       await db.setOnboardingPreferredToken(instanceId, id2)
 
-      expect(db.getLatestTokenForInstance(instanceId)!.username).toBe('alice')
+      expect(db.getScannerToken(instanceId)!.username).toBe('alice')
       expect((await db.getOnboardingToken(instanceId))!.username).toBe('bob')
     })
   })

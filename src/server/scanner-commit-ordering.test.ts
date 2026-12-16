@@ -96,6 +96,7 @@ async function setup() {
   const { tokenContext } = await import('./db/encryption-contexts.js')
   const tokenId = globalThis.crypto.randomUUID()
   rawDb.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)').run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read')
+  db.setScannerPreferredToken(instanceId, tokenId)
 
   const { runScan } = await import('./scanner.js')
   return { db, instanceId, runScan }
@@ -398,6 +399,20 @@ describe('scan results commit', () => {
       await scanWith({ ...pending, confirmed: false })
       await scanWith({ ...pending, disabled: true, confirmed: false })
       expect(logged(db, instanceId)).toEqual([{ action: 'frozen', source: 'admin' }])
+    })
+
+    it('counts a reject in the run summary and the stats', async () => {
+      const { db, instanceId, runScan } = await setup()
+      db.updateScannerConfig(instanceId, { enabled: true, reject_enabled: true, reject_threshold: 1 })
+      vi.stubGlobal('fetch', mockFetch([
+        { match: 'admin/accounts?limit=1', status: 200, body: [] },
+        { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+        { match: '/reject', status: 200, body: {} },
+        { match: '/api/v1/admin/accounts', status: 200, body: [pending] },
+      ]))
+      expect((await runScan(instanceId)).actioned).toBe(1)
+      expect(db.getScannerStats(instanceId).total).toMatchObject({ actioned: 1, rejected: 1, silenced: 0 })
+      expect(logged(db, instanceId)).toEqual([{ action: 'rejected', source: 'scanner' }])
     })
 
     it('counts and logs nothing when Mastodon refuses a reject', async () => {

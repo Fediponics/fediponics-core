@@ -26,15 +26,54 @@ function toggleFor(labelText: string): HTMLElement {
   return within(row as HTMLElement).getAllByRole('button')[0]
 }
 
+// [on, off] from each section header's "N on, M off" summary.
+function sectionCounts(container: HTMLElement): [number, number][] {
+  return [...container.querySelectorAll('[title$=" off"]')].map((el) => {
+    const [, on, off] = /^(\d+) on, (\d+) off$/.exec(el.getAttribute('title')!)!
+    return [Number(on), Number(off)]
+  })
+}
+function headerCount(title: string): [number, number] {
+  const header = screen.getByRole('button', { name: new RegExp(title) })
+  return sectionCounts(header)[0]
+}
+
 function expandSection(title: string) {
   return userEvent.click(screen.getByRole('button', { name: new RegExp(title) }))
 }
 
 describe('ScoringTestsSection — header and filter', () => {
-  it('shows the total scoring-checks count', () => {
-    renderSection(11)
-    const expected = 3 + 7 + (2 + DEFAULT_COMMERCIAL_KEYWORD_LISTS.length) + 0 + 7 + 4 + 1 + 12 + 16 + 8 + 6 + 2 + 11
-    expect(screen.getByText(String(expected))).toBeInTheDocument()
+  it('shows a total equal to the section counts plus the vendor checks', () => {
+    const { container } = renderSection(12)
+    const total = Number(container.querySelector('span.text-gray-300.normal-case')!.textContent)
+    const sections = sectionCounts(container).map(([on, off]) => on + off)
+    expect(sections).toHaveLength(11)
+    expect(total).toBe(sections.reduce((a, b) => a + b, 0) + 12)
+  })
+
+  // Flips one check and back: the header moves one between on and off, then returns.
+  async function expectToggleMovesCount(section: string, label: string) {
+    const [on, off] = headerCount(section)
+    await userEvent.click(toggleFor(label))
+    const [on2, off2] = headerCount(section)
+    expect(Math.abs(on2 - on)).toBe(1)
+    expect(on2 + off2).toBe(on + off)
+    await userEvent.click(toggleFor(label))
+    expect(headerCount(section)).toEqual([on, off])
+  }
+
+  it.each([
+    ['Email TLD & subdomain', 'Suspicious email TLD'],
+    ['Account & signup checks', 'Empty bio'],
+    ['Username pattern signals', 'Trailing digits'],
+    ['Account & profile signals', 'Decorative Unicode font'],
+    ['Activity & timing signals', 'Following fast'],
+    ['Post content signals', 'Hashtag spam'],
+    ['IP signals', 'Tor exit node'],
+  ])('updates the %s on/off split when "%s" is toggled', async (section, label) => {
+    renderSection()
+    await expandSection(section)
+    await expectToggleMovesCount(section, label)
   })
 
   it('shows a helper hint when the filter is empty', () => {
@@ -205,7 +244,9 @@ describe('ScoringTestsSection — decorative font tiers', () => {
   it('adds a new tier at a percentage that does not collide', async () => {
     renderSection()
     await expandSection('Account & profile signals')
-    await userEvent.click(screen.getByRole('button', { name: '+ Add tier' }))
+    // The last one: Shared display name's tier list comes first.
+    const addButtons = screen.getAllByRole('button', { name: '+ Add tier' })
+    await userEvent.click(addButtons[addButtons.length - 1])
     const values = thresholdInputs().map(i => Number(i.value))
     expect(values).toHaveLength(5)
     expect(new Set(values).size).toBe(5) // still all distinct
@@ -415,7 +456,18 @@ describe('ScoringTestsSection — Email domain signals', () => {
     await expandSection('Email domain signals')
     const useCustomToggle = screen.getByText(/Default list \(\d+ providers\)/).closest('div')!.querySelector('button')!
     await userEvent.click(useCustomToggle)
-    expect(screen.getByPlaceholderText(/gmail\.com yahoo\.com proton\.me/)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/gmail\.com yahoo\.com posteo\.de/)).toBeInTheDocument()
+  })
+
+  it('shows the common-provider list while either check that uses it is on', async () => {
+    renderSection()
+    await expandSection('Email domain signals')
+    const list = () => screen.queryByText(/Default list \(\d+ providers\)/)
+    expect(screen.getByText('Common email providers')).toBeInTheDocument()
+    await userEvent.click(toggleFor('Not a common provider'))
+    expect(list()).toBeInTheDocument()
+    await userEvent.click(toggleFor('Uncommon email domain shared with other new accounts'))
+    expect(list()).not.toBeInTheDocument()
   })
 })
 
@@ -424,6 +476,7 @@ describe('ScoringTestsSection — IP signals', () => {
     renderSection()
     await expandSection('IP signals')
     expect(screen.getByText('Tor exit node')).toBeInTheDocument()
-    expect(screen.getByText(/IP shared with other new accounts/)).toBeInTheDocument()
+    expect(screen.getByText('IP shared with other new accounts')).toBeInTheDocument()
+    expect(screen.getByText('IP subnet shared with other new accounts')).toBeInTheDocument()
   })
 })

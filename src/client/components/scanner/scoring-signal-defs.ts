@@ -66,11 +66,12 @@ export const USERNAME_SIGS: KeyedSigDef<keyof UsernameSignalsConfig>[] = [
   { key: 'trailingDigits', label: 'Trailing digits', desc: '6+ trailing digits (full score), 4+ (×0.72), 2+ (×0.32)' },
   { key: 'digitRatio', label: 'High digit ratio', desc: '>50% digits in username (full score), >35% (×0.5)' },
   { key: 'vowelRatio', label: 'Low vowel ratio', desc: '<10% vowels in username (full score), <20% (×0.48)' },
-  { key: 'hex', label: 'Hex/UUID-like', desc: 'Username looks like a UUID or hex string' },
+  { key: 'hex', label: 'Hex/UUID-like', desc: 'Username looks like a UUID or hex string, including one behind a short prefix (e.g. ms7788a59ecb77be6d)' },
   { key: 'length', label: 'Very long username', desc: '>24 characters (full score), >18 (×0.5)' },
   { key: 'consonantRun', label: 'Long consonant run', desc: '5+ consecutive consonants in a row' },
   { key: 'botPattern', label: 'Bot name pattern', desc: 'Matches FirstName_LastName or Name+NNxx templates' },
-  { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the minimum length and strictness below) — 1 other: ×0.5 score, 2+ others: full score' },
+  { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the score per number of matching accounts, minimum length and strictness below)' },
+  { key: 'usernameTemplate', label: 'Same username template in this batch', desc: 'Another account in this scan batch has a short prefix and a random tail of the same length and kind (hex characters or digits), e.g. ms7788a59ecb77be6d / bp0cf710b58930f48a. Set the score per number of matching accounts, tail and prefix lengths, prefix matching and tail kinds below. When a username also matches "Similar username", only the higher score counts' },
 ]
 
 export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
@@ -82,7 +83,7 @@ export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
 ]
 
 export const EMAIL_DOMAIN_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
-  { key: 'notCommonProvider', label: 'Not a common provider', desc: 'Domain is not a well-known email provider' },
+  { key: 'notCommonProvider', label: 'Not a common provider', desc: "Email domain isn't on your common email providers list (above)" },
   { key: 'noMx', label: 'No MX record', desc: 'Email domain has no mail exchange records' },
   { key: 'stopForumSpam', label: 'Stop Forum Spam', desc: "Email found in the Stop Forum Spam database. Turning this on sends a hash of each registrant's email address (or the address itself, if you choose) to Stop Forum Spam, an independent project with no data processing agreement.", link: { href: 'https://www.stopforumspam.com/', label: 'via stopforumspam.org API' } },
   { key: 'gravatar', label: 'Has Gravatar (good signal)', desc: "Subtracted from score: account has an established Gravatar. Turning this on sends a SHA-256 hash of each registrant's email address to Gravatar.", subtract: true, link: { href: 'https://docs.gravatar.com/api/avatars/images/', label: 'via Gravatar API' } },
@@ -94,6 +95,8 @@ export const EMAIL_DOMAIN_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [
   { key: 'domainNumbers', label: 'Digits in domain', desc: 'Email domain base contains 2+ consecutive digits' },
   { key: 'localDigits', label: 'Digits in local part', desc: '6+ digits in email local part (full score), 4+ (×0.67), 2+ (×0.33)' },
   { key: 'localVowelRatio', label: 'Low vowels in local part', desc: '<10% vowels in the local part of the email address' },
+  { key: 'sharedMailbox', label: 'Same inbox as other new accounts', desc: 'Another account in this scan batch uses an address that delivers to the same inbox, ignoring case, +tags and Gmail dots (j.smith+a@gmail.com and jsmith@googlemail.com match); set the score per number of matching accounts below' },
+  { key: 'sharedEmailDomain', label: 'Uncommon email domain shared with other new accounts', desc: "Several different inboxes in this scan batch use the same email domain, the sign of a spammer's catch-all domain. Domains on your common email providers list (above), alias services like Firefox Relay and domains already scored as disposable never count, so add any provider your members share. +tag variants of one address count as one inbox. Set the score per number of other inboxes below" },
 ]
 
 export const ACCOUNT_PROFILE_SIGS: KeyedSigDef<keyof AccountSignalsConfig>[] = [
@@ -107,7 +110,7 @@ export const ACCOUNT_PROFILE_SIGS: KeyedSigDef<keyof AccountSignalsConfig>[] = [
   { key: 'displayNameCaps', label: 'All-caps display name', desc: 'Display name is entirely uppercase' },
   { key: 'displayNameEmoji', label: 'Emoji-heavy display name', desc: 'Display name contains 5 or more emoji' },
   { key: 'displayNameBusiness', label: 'Business entity in name', desc: 'Display name contains a corporate suffix (Ltd, LLC, GmbH, Inc…)' },
-  { key: 'sharedDisplayName', label: 'Display name shared with other new accounts', desc: 'Same display name used by ≥2 accounts in this scan batch — 1 other: ×0.5 score, 2+ others: full score' },
+  { key: 'sharedDisplayName', label: 'Display name shared with other new accounts', desc: 'Same display name used by other accounts in this scan batch; set the score per number of matching accounts below' },
   { key: 'noDisplayName', label: 'No display name', desc: 'Account has not set a display name' },
   { key: 'profilePrice', label: 'Price/currency in profile', desc: 'Profile, first post, signup reason, or profile fields contain a price or currency pattern' },
   { key: 'profilePhone', label: 'Phone number in profile', desc: 'Profile, first post, or signup reason contains a phone number (including separator-less runs that start with + or 0, like a 10-digit mobile)' },
@@ -129,8 +132,8 @@ export const ACTIVITY_SIGS: KeyedSigDef<keyof ActivitySignalsConfig>[] = [
   { key: 'inviteRequestPromoKeywords', label: 'Promo/link in invite request', desc: 'Invite request contains promotional keywords or a link' },
   { key: 'inviteRequestRepeats', label: 'Repeated chars in invite', desc: 'Invite request contains repeated character sequences' },
   { key: 'inviteRequestEqualsUsername', label: 'Invite request matches username', desc: "Invite request text is identical to the account's username (low-effort signup)" },
-  { key: 'inviteRequestDuplicate', label: 'Duplicate invite request', desc: 'Identical invite request reused across this scan batch (2 accounts ×0.5, 3+ full)' },
-  { key: 'inviteRequestNearDuplicate', label: 'Near-duplicate invite request', desc: 'Same invite-request template (word-order/number variant) across the batch (2 ×0.5, 3+ full)' },
+  { key: 'inviteRequestDuplicate', label: 'Duplicate invite request', desc: 'Identical invite request reused across this scan batch; set the score per number of matching accounts below' },
+  { key: 'inviteRequestNearDuplicate', label: 'Near-duplicate invite request', desc: 'Same invite-request template (word-order/number variant) across the batch; set the score per number of matching accounts below. Identical requests match this too, so only the higher of the two duplicate scores counts' },
   { key: 'inviteRequestBurst', label: 'Invite request from signup burst', desc: 'Identical invite request from 3+ accounts created within 30 minutes (stacks with duplicate)' },
   { key: 'firstFollowBskyBridgy', label: 'First follow is Bluesky bridge', desc: 'First account followed is @bsky.brid.gy@bsky.brid.gy (Bluesky bridge bot)' },
 ]
@@ -143,11 +146,13 @@ export const POST_SIGS: KeyedSigDef<keyof PostSignalsConfig>[] = [
   { key: 'urlOnly', label: 'URL-only posts', desc: '>70% of posts contain only a URL with no other text' },
   { key: 'burstPosting', label: 'Burst posting', desc: '5+ posts in <2 minutes (full score), <10 min (×0.48)' },
   { key: 'strangerReplies', label: 'Reply-only activity, zero follows', desc: "Follows nobody but replies into 3+ distinct accounts' threads: all sampled posts are replies (full score), majority replies (×0.5)" },
+  { key: 'appNamedAfterUsername', label: 'App named after username', desc: "A sampled post was sent from an app whose name is the account's own username (ignoring case and _ . - separators), a sign of a bot script that registers one app per account. Usernames matching a well-known client (Web, Tusky, Ivory, …) are skipped. Can't fire when the account hides its posting app." },
 ]
 
 export const IP_SIGS: KeyedSigDef<keyof IpSignalsConfig>[] = [
   { key: 'torExit', label: 'Tor exit node', desc: "Signup IP is a known Tor exit node. Turning this on sends each registrant's signup IP address, in a DNS query, to the Tor Project's public exit list.", link: { href: 'https://2019.www.torproject.org/projects/tordnsel.html.en', label: 'via Tor Project DNS exit list' } },
   { key: 'sharedIp', label: 'IP shared with other new accounts', desc: 'Power-law score based on how many new accounts share this signup IP: 1 other account (×0.4), 3 others (×1.17), 6 others (×2.67), 8+ others (×3.33, capped).' },
+  { key: 'sharedSubnet', label: 'IP subnet shared with other new accounts', desc: 'Other accounts in this scan batch signed up or logged in from a different address in the same network (IPv4 /24 or IPv6 /48), the sign of a proxy pool that rotates addresses. An account that shares any exact IP with this one counts toward "IP shared with other new accounts" instead. Customers of one local internet provider can share a network too, so the score starts at several accounts; set the score per number of matching accounts below' },
   { key: 'knownVpsHost', label: 'Known VPS/hosting provider', desc: 'Signup IP is a datacenter/hosting address: ISP, reverse-DNS domain, or hostname (per IPQS/AbuseIPDB) matches a well-known cloud/VPS host (DigitalOcean, AWS, Hetzner, OVH, etc.), the vendor classifies its usage/connection type as Data Center/Web Hosting, or its ASN is on your blocklist' },
   { key: 'mobileNetwork', label: 'Mobile network (good signal)', desc: 'Subtracted from score: signup IP is a mobile carrier network per IPQS/AbuseIPDB. Bot/spam infrastructure runs on cheap VPS, proxy, or Tor hosts, not real mobile connections, so this is weak evidence of a real person. An assumption, not measured data, so off by default', subtract: true },
 ]

@@ -13,8 +13,8 @@ function renderPage(auth: { authenticated: boolean; instance_url?: string }) {
 describe('BotScannerApiDocsPage (core)', () => {
   it('shows the docs to a logged-out visitor, linking back home', () => {
     renderPage({ authenticated: false })
-    expect(screen.getByRole('heading', { name: 'Bot scanner API access' })).toBeInTheDocument()
-    expect(screen.getByText(/X-Mastodon-Instance: https:\/\/your\.instance/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'API access' })).toBeInTheDocument()
+    expect(screen.getAllByText(/X-Mastodon-Instance: https:\/\/your\.instance/)).toHaveLength(2)
     expect(screen.getByRole('link', { name: 'Back' })).toHaveAttribute('href', '/')
   })
 

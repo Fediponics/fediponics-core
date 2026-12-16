@@ -7,6 +7,8 @@ import { MAX_POSTS_PER_INSTANCE } from '../../shared/onboarding-limits.ts'
 import { PostFields, type OnboardingPost } from './OnboardingPostFields.tsx'
 import { usePostFormState } from './useOnboardingPostForm.ts'
 import { OnboardingPostListItem } from './OnboardingPostListItem.tsx'
+import { TokenStorageNote } from './TokenStorageNote.tsx'
+import { BOT_SCANNER_API_DOCS_PATH } from './BotScannerApiDocs.tsx'
 
 export default function OnboardingTab() {
   const [posts, setPosts] = useState<OnboardingPost[]>([])
@@ -248,6 +250,20 @@ export default function OnboardingTab() {
           )}
         </div>
 
+        {tokenInfo && (
+          <TokenStorageNote
+            ephemeral={tokenInfo.instance_ephemeral}
+            effect={tokenInfo.instance_ephemeral ? (
+              <>
+                Welcome posts aren&apos;t sent automatically: no token is kept to send them. Each call to{' '}
+                <Link to={`${BOT_SCANNER_API_DOCS_PATH}#welcome-posts`} className="underline">POST /onboarding/send</Link>{' '}
+                finds new sign-ups and sends what&apos;s due, from the account whose token makes the call.
+                Test sends and &ldquo;Onboard now&rdquo; still use the account chosen here.
+              </>
+            ) : "Welcome posts are sent automatically when due, from the account chosen here, even after it signs out."}
+          />
+        )}
+
         {tokenInfo?.last_send_warning && (
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800">
             {tokenInfo.last_send_warning}
@@ -285,6 +301,7 @@ export default function OnboardingTab() {
                 onToggleEnabled={toggleEnabled}
                 onRemove={remove}
                 onRemoveExistingImage={removeImage}
+                onTestSent={fetchTokenInfo}
               />
             ))}
           </div>
@@ -306,6 +323,7 @@ export default function OnboardingTab() {
               conditions={form.conditions} setConditions={form.setConditions}
               conditionMatch={form.conditionMatch} setConditionMatch={form.setConditionMatch}
               isDraft={form.isDraft} setIsDraft={form.setIsDraft}
+              onTestSent={fetchTokenInfo}
             />
             {form.error && <p className="text-xs text-red-600 mt-2">{form.error}</p>}
             <div className="flex gap-2 mt-3">

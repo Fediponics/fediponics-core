@@ -10,7 +10,8 @@ export const ISO6393_TO_6391: Record<string, string> = {
   lit: 'lt', lav: 'lv', est: 'et', slv: 'sl', glg: 'gl',
 }
 
-export const MASTODON_TIMEOUT_MS = 20_000
+// Scanner runs allow slower Mastodon replies than interactive calls (MASTODON_TIMEOUT_MS).
+export const SCANNER_MASTODON_TIMEOUT_MS = 20_000
 
 // Requests left in a token's rate-limit window for the interactive session.
 export const INTERACTIVE_RESERVE = 100

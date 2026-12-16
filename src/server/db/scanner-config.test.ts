@@ -151,6 +151,7 @@ describe('scanner config', () => {
       expect(config.username_signals).toEqual({
         ...DEFAULT_USERNAME_SIGNALS, hex: { enabled: false, score: 30 },
         similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
+        usernameTemplate: { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, enabled: false },
       })
       expect(config.email_signals.stopForumSpam).toEqual({ enabled: true, score: 90, useBlacklist: false, hashEmail: true })
       // A corrupt group falls back to the baseline, not to all-off.
@@ -212,6 +213,7 @@ describe('scanner config', () => {
       expect(baseline.username_signals).toEqual({
         ...LEGACY_SIGNAL_BASELINE.username_signals,
         similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
+        usernameTemplate: { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, enabled: false },
       })
     })
   })
@@ -882,6 +884,16 @@ describe('scanner config', () => {
         last_run_at: expect.any(Number),
         interval_minutes: 15,
       })
+    })
+
+    it('stores the finish time as last_run_at and keeps the listing time apart', () => {
+      db.updateScannerConfig(instanceId, { enabled: true })
+      db.touchScannerLastRunAt(instanceId, 1000)
+      const config = db.getOrCreateScannerConfig(instanceId)
+      expect(config.last_listed_at).toBe(1000)
+      expect(config.last_run_at).toBeGreaterThan(1000)
+      db.touchScannerLastRunAt(instanceId)
+      expect(db.getOrCreateScannerConfig(instanceId).last_listed_at).toBe(1000)
     })
 
     it('defaults interval_minutes to 5 when unset', () => {

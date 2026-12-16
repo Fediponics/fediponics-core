@@ -1,5 +1,6 @@
 import { SCANNER_CONFIG_DEFAULTS as D } from './scanner-config-defaults.js'
 import { getScannerConfigWithBaseline, type ScannerConfig } from './scanner-config.js'
+import { effectiveMatchTiers, isMatchTierSignal, type MatchTier } from '../../shared/scanner-signal-configs.js'
 
 interface PublicDiffItem {
   key: string
@@ -69,7 +70,12 @@ const MISC_FIELDS: MiscFieldMeta[] = [
   { configKey: 'ipqs_ip_signals', signalKey: 'recentAbuse', section: 'IPQS', label: 'IP recent abuse', hasScore: true },
 ]
 
-type SignalRecord = Record<string, { enabled: boolean; score: number }>
+type SignalRecord = Record<string, { enabled: boolean; score: number; matchTiers?: unknown }>
+
+// e.g. "1+ others: 10, 2+ others: 20", lowest count first.
+function describeMatchTiers(tiers: MatchTier[]): string {
+  return [...tiers].sort((a, b) => a.count - b.count).map((t) => `${t.count}+ other${t.count === 1 ? '' : 's'}: ${t.score}`).join(', ')
+}
 type SignalConfigKey = keyof Pick<ScannerConfig, 'username_signals' | 'email_signals' | 'account_signals' | 'activity_signals' | 'post_signals' | 'ip_signals'>
 
 const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels: Record<string, string> }> = [
@@ -78,7 +84,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
     labels: {
       trailingDigits: 'Trailing digits', digitRatio: 'High digit ratio', vowelRatio: 'Low vowel ratio',
       hex: 'Hex/UUID-like username', length: 'Long username', consonantRun: 'Consonant run', botPattern: 'Bot name pattern',
-      similarUsername: 'Similar username in batch',
+      similarUsername: 'Similar username in batch', usernameTemplate: 'Username template in batch',
     },
   },
   {
@@ -89,6 +95,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       spfMissing: 'Missing SPF record', spfPermissive: 'Permissive SPF policy', dmarcMissing: 'Missing DMARC',
       dmarcPolicyNone: 'DMARC monitoring only', domainUnreachable: 'Unreachable domain',
       domainNumbers: 'Numbers in domain', localDigits: 'Digits in email local part', localVowelRatio: 'Low vowels in email local part',
+      sharedMailbox: 'Shared inbox in batch', sharedEmailDomain: 'Shared email domain in batch',
     },
   },
   {
@@ -98,7 +105,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       bioRandomChars: 'Random bio characters', bioConsonantRun: 'Consonant run in bio',
       botSelfReport: 'Self-identified bot', displayNameUrl: 'URL in display name',
       displayNameCaps: 'All-caps display name', displayNameEmoji: 'Heavy emoji display name',
-      displayNameBusiness: 'Business entity suffix', noDisplayName: 'No display name',
+      displayNameBusiness: 'Business entity suffix', sharedDisplayName: 'Shared display name', noDisplayName: 'No display name',
       profilePrice: 'Price/currency in profile', profilePhone: 'Phone number in profile',
       profileBusinessEmoji: 'Business emoji in profile', languageMismatch: 'Language mismatch',
       commercialPromo: 'Commercial promo link', invisibleChars: 'Invisible/zero-width chars',
@@ -111,6 +118,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       fastConfirmation: 'Fast email confirmation', inviteRequestShort: 'Short invite request',
       inviteRequestRepeats: 'Repeated chars in invite',
       inviteRequestEqualsUsername: 'Invite request matches username',
+      inviteRequestDuplicate: 'Duplicate invite request', inviteRequestNearDuplicate: 'Near-duplicate invite request',
       firstFollowBskyBridgy: 'Bluesky bridge follow',
     },
   },
@@ -120,11 +128,12 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       duplicatePosts: 'Duplicate posts', hashtagSpam: 'Hashtag spam', mentionSpam: 'Mention spam',
       paymentLink: 'Payment links in posts', urlOnly: 'URL-only posts', burstPosting: 'Burst posting',
       strangerReplies: 'Reply-only activity, zero follows',
+      appNamedAfterUsername: 'App named after username',
     },
   },
   {
     configKey: 'ip_signals', section: 'IP signals',
-    labels: { torExit: 'Tor exit node', sharedIp: 'Shared IP address', knownVpsHost: 'Known VPS/hosting provider' },
+    labels: { torExit: 'Tor exit node', sharedIp: 'Shared IP address', sharedSubnet: 'Shared IP subnet', knownVpsHost: 'Known VPS/hosting provider' },
   },
 ]
 
@@ -172,7 +181,14 @@ export function getPublicScannerProfile(instanceId: string, instanceUrl: string)
       if (cur.enabled !== def.enabled) {
         push(group.section, { key: `${group.configKey}.${signalKey}.enabled`, label, value: cur.enabled, default_value: def.enabled })
       }
-      if (cur.score !== def.score) {
+      // Batch-match signals score by tiers instead of a single score.
+      if (isMatchTierSignal(signalKey)) {
+        const curTiers = describeMatchTiers(effectiveMatchTiers(cur, signalKey))
+        const defTiers = describeMatchTiers(effectiveMatchTiers(def, signalKey))
+        if (curTiers !== defTiers) {
+          push(group.section, { key: `${group.configKey}.${signalKey}.matchTiers`, label: `${label} match scores`, value: curTiers, default_value: defTiers })
+        }
+      } else if (cur.score !== def.score) {
         push(group.section, { key: `${group.configKey}.${signalKey}.score`, label: `${label} score`, value: cur.score, default_value: def.score })
       }
     }
@@ -192,6 +208,24 @@ export function getPublicScannerProfile(instanceId: string, instanceUrl: string)
     push('Username signals', {
       key: 'username_signals.similarUsername.strictness', label: 'Similar username strictness',
       value: cap(similarCur.strictness), default_value: cap(similarDef.strictness),
+    })
+  }
+
+  // The username-template signal's own options.
+  const tplCur = config.username_signals.usernameTemplate
+  const tplDef = baseline.username_signals.usernameTemplate
+  const tplLabels = {
+    minTailLength: 'Username template minimum tail length',
+    maxPrefixLength: 'Username template maximum prefix length',
+    prefixMatch: 'Username template prefix matching',
+    hexTails: 'Username template counts hex tails',
+    digitTails: 'Username template counts digit tails',
+  } as const
+  const show = (v: boolean | number | string) => v === 'exact' ? 'Exact prefix' : v === 'length' ? 'Same prefix length' : v
+  for (const [field, label] of Object.entries(tplLabels) as [keyof typeof tplLabels, string][]) {
+    if (tplCur[field] === tplDef[field]) continue
+    push('Username signals', {
+      key: `username_signals.usernameTemplate.${field}`, label, value: show(tplCur[field]), default_value: show(tplDef[field]),
     })
   }
 

@@ -3,8 +3,8 @@
 // `requireAppAdminOrOwner` here — that's for cross-tenant app-admin
 // actions only.
 import { Router, Request, Response } from 'express'
-import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, getInstanceSetting, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getLatestTokenForInstance, getScannerPreferredTokenId, clearOrphanTokensForInstance } from './db/index.js'
-import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState } from './scanner.js'
+import { isSessionLive, getOrCreateScannerConfig, updateScannerConfig, getScannerEnabled, getInstanceSetting, setInstanceSetting, clearScanAlerts, getScannerActionLog, getScannerActionsForAccount, getScannerToken, getScannerPreferredTokenId, setScannerPreferredToken, isUsableToken, clearOrphanTokensForInstance } from './db/index.js'
+import { startScanner, disableScanner, runScan, runScanByHandles, runScanForAccountId, getScannerState, clearScannerError, buildScannerStatePayload, withTokenFate, willDeleteTokenOnLogout, broadcastState, noScannerAccountMessage } from './scanner.js'
 import { registerSseClient, startSseHeartbeat } from './scanner-sse.js'
 import { getSessionIdFromRequest } from './auth.js'
 import { ACTION_MESSAGE_MAX_LENGTH } from '../shared/scanner-defaults.js'
@@ -19,7 +19,8 @@ import {
 } from './scanner-config-patch.js'
 import type { AnyPatch, ConfigPatch } from './scanner-config-patch.js'
 import type { ScannerConfig } from './db/scanner-config.js'
-import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
+import { getScannerEntitlements, applyCustomListEntitlement, getEntitledScoringConfig, effectiveIntervalMinutes, type ScannerEntitlements } from './entitlements-hooks.js'
+import type { Token } from './db/sessions.js'
 import { nowUnix } from './db/time.js'
 import { reportSettingDiff } from './setting-change-hooks.js'
 import { isDryRunScanRequest, isNarrowed, parseDryRunTarget } from './scanner-dry-run.js'
@@ -49,6 +50,16 @@ function thirdPartySettings(config: ScannerConfig, instanceUrl: string): Record<
 
 router.use(statsRouter)
 router.use(keysRouter)
+
+// With no account chosen yet, the scanner runs as whoever switches it on or
+// runs a scan. True if that made the session's token the scanner's account.
+function adoptScannerAccount(req: Request): boolean {
+  const { instance, token } = req.session!
+  if (getScannerPreferredTokenId(instance.id) !== null || !isUsableToken(instance.id, token.id)) return false
+  setScannerPreferredToken(instance.id, token.id)
+  broadcastState(instance.id)
+  return true
+}
 
 // GET /api/scanner/status
 router.get('/status', (req: Request, res: Response) => {
@@ -97,6 +108,164 @@ router.post('/clear-orphan-tokens', (req: Request, res: Response) => {
   broadcastState(instanceId)
   res.json({ ok: true, removed })
 })
+
+type Body = Record<string, unknown>
+interface RouteError { status: number; body: Record<string, unknown> }
+
+function applyKeywordListFields(patch: ConfigPatch, body: Body, prevConfig: ScannerConfig, entitlements: ScannerEntitlements): void {
+  // Custom lists/keyword groups are a plan entitlement — silently drop
+  // these fields when ungated, same convention as an out-of-range value.
+  // Not the primary enforcement (scanner.ts strips stale saved values at
+  // scoring time regardless), just avoids a "saved but silently ignored"
+  // UX while gated.
+  if (entitlements.customListsEnabled) {
+    for (const key of CUSTOM_LIST_FIELDS) applyStringArray(patch, body, key)
+
+    if ('custom_keyword_groups' in body) {
+      const v = (body.custom_keyword_groups ?? null) as unknown
+      if (isValidCustomKeywordGroups(v)) patch.custom_keyword_groups = v
+    }
+  }
+
+  // commercial_keyword_lists is not all-or-nothing: built-in lists (en/vi/ru)
+  // can still be toggled/scored without custom-list access. When ungated,
+  // the client only ever saw the restricted GET view, so its submission
+  // can't be trusted as the new source of truth; merge only the editable
+  // bits onto what's stored instead of overwriting real custom content.
+  if ('commercial_keyword_lists' in body) {
+    const v = (body.commercial_keyword_lists ?? null) as unknown
+    if (isValidCommercialKeywordLists(v)) {
+      patch.commercial_keyword_lists = entitlements.customListsEnabled
+        ? v
+        : applyBuiltInCommercialKeywordListChanges(prevConfig.commercial_keyword_lists, v)
+    }
+  }
+}
+
+function applySignalGroupChanges(patch: ConfigPatch, body: Body, prevConfig: ScannerConfig, entitlements: ScannerEntitlements): void {
+  // Each signal group is resolved in full, the same way as /preview, but only
+  // the checks this save changed are stored (see updateScannerConfig).
+  const resolved: Record<string, object> = { ...mergeFlatSignalGroups(prevConfig, body) }
+  if (resolved.email_signals) {
+    resolved.email_signals = keepStoredStopForumSpamOptions(resolved.email_signals as EmailSignalsConfig, prevConfig.email_signals)
+  }
+  for (const entry of NESTED_SIGNAL_GROUPS) {
+    if (entry.key in body) resolved[entry.key] = resolveNestedSignalGroup(entry, prevConfig[entry.key], body[entry.key])
+  }
+  // misc_signals.mxCustomProviders is a custom-list entitlement (an
+  // admin-authored scored host list), same category as CUSTOM_LIST_FIELDS
+  // above, but it rides inside the generic NESTED_SIGNAL_GROUPS merge, so
+  // it needs its own guard when ungated — otherwise it'd save fine even
+  // though the client visually locks this exact control. Left as stored,
+  // so an upgrade brings the entries back.
+  if (!entitlements.customListsEnabled && resolved.misc_signals) {
+    resolved.misc_signals = { ...resolved.misc_signals, mxCustomProviders: prevConfig.misc_signals.mxCustomProviders }
+  }
+  for (const [key, next] of Object.entries(resolved)) {
+    const changes = changedChecks(prevConfig[key as keyof ScannerConfig] as object, next)
+    if (changes) (patch as Record<string, unknown>)[key] = changes
+  }
+}
+
+// Refuses a save that turns on auto-actions when the account the scanner runs as can't take them.
+function autoActionScopeError(
+  body: Body,
+  prevConfig: ScannerConfig,
+  instanceId: string,
+  callerToken: Token,
+  { willBeEnabled, willBeEphemeral, adoptsCaller }: { willBeEnabled: boolean; willBeEphemeral: boolean; adoptsCaller: boolean },
+): RouteError | null {
+  // Auto-actions need admin:write, but only once the scanner can run
+  // unattended (willBeEnabled) and isn't in ephemeral/BYO mode. Computed
+  // against effective (merged with prevConfig) values, not just this
+  // request's body — otherwise enabling an auto-action and enabling the
+  // scanner in two separate requests would dodge the check, since neither
+  // request alone would show both conditions true.
+  const effectiveSilenceEnabled = typeof body.silence_enabled === 'boolean' ? body.silence_enabled : prevConfig.silence_enabled
+  const effectiveFreezeEnabled = typeof body.freeze_enabled === 'boolean' ? body.freeze_enabled : prevConfig.freeze_enabled
+  const effectiveSuspendEnabled = typeof body.suspend_enabled === 'boolean' ? body.suspend_enabled : prevConfig.suspend_enabled
+  const effectiveRejectEnabled = typeof body.reject_enabled === 'boolean' ? body.reject_enabled : prevConfig.reject_enabled
+  const effectiveApproveEnabled = typeof body.approve_enabled === 'boolean' ? body.approve_enabled : prevConfig.approve_enabled
+  const enablingAutoAction = effectiveSilenceEnabled === true || effectiveFreezeEnabled === true
+    || effectiveSuspendEnabled === true || effectiveRejectEnabled === true || effectiveApproveEnabled === true
+  if (!(enablingAutoAction && !willBeEphemeral && willBeEnabled)) return null
+  const scannerToken = adoptsCaller ? callerToken : getScannerToken(instanceId)
+  if (!scannerToken) {
+    // A chosen account that's signed out, or unusable, says so rather than "choose one".
+    return {
+      status: 409,
+      body: {
+        error: getScannerPreferredTokenId(instanceId) !== null
+          ? noScannerAccountMessage(instanceId)
+          : 'The bot scanner has no account it can run as. Choose one before turning on auto-actions.',
+      },
+    }
+  }
+  if (!tokenHasScope(scannerToken.scope, 'admin:write')) {
+    const tokenLabel = adoptsCaller
+      ? `Your token (@${scannerToken.username ?? 'unknown'})`
+      : `The bot scanner's account (@${scannerToken.username ?? 'unknown'})`
+    return {
+      status: 403,
+      body: {
+        error: 'elevation_required',
+        needed: 'admin:write',
+        detail: `${tokenLabel} needs write access to take auto-actions on accounts.`,
+        code: 'missing_admin_write_scope',
+      },
+    }
+  }
+  return null
+}
+
+// Returns an error message, or null once every action message in the body is in the patch.
+function applyActionMessages(patch: ConfigPatch, body: Body): string | null {
+  for (const key of ['silence_action_message', 'freeze_action_message', 'suspend_action_message'] as const) {
+    if (!(key in body)) continue
+    const raw = body[key]
+    if (raw !== null && typeof raw !== 'string') {
+      return `${key} must be a string or null`
+    }
+    const trimmed = typeof raw === 'string' ? raw.trim() : ''
+    if (trimmed.length > ACTION_MESSAGE_MAX_LENGTH) {
+      return `${key} must be ${ACTION_MESSAGE_MAX_LENGTH} characters or fewer.`
+    }
+    patch[key] = trimmed.length > 0 ? trimmed : null
+  }
+  return null
+}
+
+// IP-reputation vendor + flags live in instance_settings, staged
+// through the same Save flow for consistency. Vendor 400s on garbage
+// rather than silently ignoring it — a leftover contract from when it
+// had its own dedicated endpoint.
+const isIpReputationVendor = (v: unknown): v is 'ipqs' | 'abuseipdb' => v === 'ipqs' || v === 'abuseipdb'
+const isSfsRegion = (v: unknown): v is 'global' | 'eu' => v === 'global' || v === 'eu'
+
+// Returns an error message and writes nothing, or writes the settings and returns null.
+// Both are validated before either is written: a 400 must not leave a
+// half-applied, unrecorded change behind.
+function saveVendorSettings(instanceUrl: string, body: Body): string | null {
+  if (body.ip_reputation_vendor !== undefined && !isIpReputationVendor(body.ip_reputation_vendor)) {
+    return 'ip_reputation_vendor must be "ipqs" or "abuseipdb"'
+  }
+  if (body.sfs_region !== undefined && !isSfsRegion(body.sfs_region)) {
+    return 'sfs_region must be "global" or "eu"'
+  }
+  if (isIpReputationVendor(body.ip_reputation_vendor)) {
+    setInstanceSetting(instanceUrl, 'ip_reputation_vendor', body.ip_reputation_vendor)
+  }
+  if (typeof body.ipqs_enabled === 'boolean') {
+    setInstanceSetting(instanceUrl, 'ipqs_enabled', body.ipqs_enabled ? '1' : '0')
+  }
+  if (typeof body.abuseipdb_enabled === 'boolean') {
+    setInstanceSetting(instanceUrl, 'abuseipdb_enabled', body.abuseipdb_enabled ? '1' : '0')
+  }
+  if (isSfsRegion(body.sfs_region)) {
+    setInstanceSetting(instanceUrl, 'sfs_region', body.sfs_region)
+  }
+  return null
+}
 
 // POST /api/scanner/config — Mastodon admin/moderator only (per-instance).
 // When adding new scoring-relevant fields here, also add them to
@@ -148,62 +317,14 @@ router.post('/config', (req: Request, res: Response) => {
     if (tz === null || isValidTimezone(tz)) patch.timezone = tz
   }
 
-  // Custom lists/keyword groups are a plan entitlement — silently drop
-  // these fields when ungated, same convention as an out-of-range value.
-  // Not the primary enforcement (scanner.ts strips stale saved values at
-  // scoring time regardless), just avoids a "saved but silently ignored"
-  // UX while gated.
-  if (entitlements.customListsEnabled) {
-    for (const key of CUSTOM_LIST_FIELDS) applyStringArray(patch, body, key)
-
-    if ('custom_keyword_groups' in body) {
-      const v = (body.custom_keyword_groups ?? null) as unknown
-      if (isValidCustomKeywordGroups(v)) patch.custom_keyword_groups = v
-    }
-  }
-
-  // commercial_keyword_lists is not all-or-nothing: built-in lists (en/vi/ru)
-  // can still be toggled/scored without custom-list access. When ungated,
-  // the client only ever saw the restricted GET view, so its submission
-  // can't be trusted as the new source of truth; merge only the editable
-  // bits onto what's stored instead of overwriting real custom content.
-  if ('commercial_keyword_lists' in body) {
-    const v = (body.commercial_keyword_lists ?? null) as unknown
-    if (isValidCommercialKeywordLists(v)) {
-      patch.commercial_keyword_lists = entitlements.customListsEnabled
-        ? v
-        : applyBuiltInCommercialKeywordListChanges(prevConfig.commercial_keyword_lists, v)
-    }
-  }
-
-  // Each signal group is resolved in full, the same way as /preview, but only
-  // the checks this save changed are stored (see updateScannerConfig).
-  const resolved: Record<string, object> = { ...mergeFlatSignalGroups(prevConfig, body) }
-  if (resolved.email_signals) {
-    resolved.email_signals = keepStoredStopForumSpamOptions(resolved.email_signals as EmailSignalsConfig, prevConfig.email_signals)
-  }
-  for (const entry of NESTED_SIGNAL_GROUPS) {
-    if (entry.key in body) resolved[entry.key] = resolveNestedSignalGroup(entry, prevConfig[entry.key], body[entry.key])
-  }
-  // misc_signals.mxCustomProviders is a custom-list entitlement (an
-  // admin-authored scored host list), same category as CUSTOM_LIST_FIELDS
-  // above, but it rides inside the generic NESTED_SIGNAL_GROUPS merge, so
-  // it needs its own guard when ungated — otherwise it'd save fine even
-  // though the client visually locks this exact control. Left as stored,
-  // so an upgrade brings the entries back.
-  if (!entitlements.customListsEnabled && resolved.misc_signals) {
-    resolved.misc_signals = { ...resolved.misc_signals, mxCustomProviders: prevConfig.misc_signals.mxCustomProviders }
-  }
-  for (const [key, next] of Object.entries(resolved)) {
-    const changes = changedChecks(prevConfig[key as keyof ScannerConfig] as object, next)
-    if (changes) (patch as Record<string, unknown>)[key] = changes
-  }
+  applyKeywordListFields(patch, body, prevConfig, entitlements)
+  applySignalGroupChanges(patch, body, prevConfig, entitlements)
 
   // Ephemeral mode's scans run via a caller-supplied BYO token (see
   // bot-scanner-routes.ts's tokenOverride), so the session's own token
-  // scope doesn't gate anything below. Read from the raw body since it's
-  // needed ahead of the ephemeral_token_mode patch assignment.
-  const willBeEphemeral = typeof body.ephemeral_token_mode === 'boolean' ? body.ephemeral_token_mode : prevConfig.ephemeral_token_mode
+  // scope doesn't gate anything below. The mode is set instance-wide
+  // (token-storage-routes.ts), never here.
+  const willBeEphemeral = prevConfig.ephemeral_token_mode
 
   // `enabled` gates both scheduled and webhook scans (create-app.ts's
   // account.created handler checks the same flag) — the two unattended
@@ -213,84 +334,19 @@ router.post('/config', (req: Request, res: Response) => {
   // the only safety net.
   const willBeEnabled = typeof body.enabled === 'boolean' ? body.enabled : prevConfig.enabled
 
-  // Auto-actions need admin:write, but only once the scanner can run
-  // unattended (willBeEnabled) and isn't in ephemeral/BYO mode. Computed
-  // against effective (merged with prevConfig) values, not just this
-  // request's body — otherwise enabling an auto-action and enabling the
-  // scanner in two separate requests would dodge the check, since neither
-  // request alone would show both conditions true.
-  const effectiveSilenceEnabled = typeof body.silence_enabled === 'boolean' ? body.silence_enabled : prevConfig.silence_enabled
-  const effectiveFreezeEnabled = typeof body.freeze_enabled === 'boolean' ? body.freeze_enabled : prevConfig.freeze_enabled
-  const effectiveSuspendEnabled = typeof body.suspend_enabled === 'boolean' ? body.suspend_enabled : prevConfig.suspend_enabled
-  const effectiveRejectEnabled = typeof body.reject_enabled === 'boolean' ? body.reject_enabled : prevConfig.reject_enabled
-  const effectiveApproveEnabled = typeof body.approve_enabled === 'boolean' ? body.approve_enabled : prevConfig.approve_enabled
-  const enablingAutoAction = effectiveSilenceEnabled === true || effectiveFreezeEnabled === true
-    || effectiveSuspendEnabled === true || effectiveRejectEnabled === true || effectiveApproveEnabled === true
-  if (enablingAutoAction && !willBeEphemeral && willBeEnabled) {
-    const scannerToken = getLatestTokenForInstance(instanceId)
-    const needsAdminWrite = !tokenHasScope(scannerToken?.scope, 'admin:write')
-    if (needsAdminWrite) {
-      const preferredId = getScannerPreferredTokenId(instanceId)
-      const isPreferred = scannerToken != null && preferredId === scannerToken.id
-      const tokenLabel = isPreferred
-        ? `The bot scanner token (@${scannerToken.username ?? 'unknown'})`
-        : `Your token (@${scannerToken?.username ?? 'unknown'})`
-      res.status(403).json({
-        error: 'elevation_required',
-        needed: 'admin:write',
-        detail: `${tokenLabel} needs write access to take auto-actions on accounts.`,
-        code: 'missing_admin_write_scope',
-      })
-      return
-    }
-  }
+  // Switching it on with no account chosen makes it run as the caller (below).
+  const adoptsCaller = willBeEnabled && !prevConfig.enabled && !willBeEphemeral && getScannerPreferredTokenId(instanceId) === null
+  const scopeError = autoActionScopeError(body, prevConfig, instanceId, req.session!.token, { willBeEnabled, willBeEphemeral, adoptsCaller })
+  if (scopeError) { res.status(scopeError.status).json(scopeError.body); return }
 
-  for (const key of ['silence_action_message', 'freeze_action_message', 'suspend_action_message'] as const) {
-    if (!(key in body)) continue
-    const raw = body[key]
-    if (raw !== null && typeof raw !== 'string') {
-      res.status(400).json({ error: `${key} must be a string or null` })
-      return
-    }
-    const trimmed = typeof raw === 'string' ? raw.trim() : ''
-    if (trimmed.length > ACTION_MESSAGE_MAX_LENGTH) {
-      res.status(400).json({ error: `${key} must be ${ACTION_MESSAGE_MAX_LENGTH} characters or fewer.` })
-      return
-    }
-    patch[key] = trimmed.length > 0 ? trimmed : null
-  }
+  const messageError = applyActionMessages(patch, body)
+  if (messageError) { res.status(400).json({ error: messageError }); return }
 
   if (typeof body.public_scanner_profile === 'boolean') patch.public_scanner_profile = body.public_scanner_profile
 
-  // IP-reputation vendor + flags live in instance_settings, staged
-  // through the same Save flow for consistency. Vendor 400s on garbage
-  // rather than silently ignoring it — a leftover contract from when it
-  // had its own dedicated endpoint.
-  // Both validated before either is written: a 400 must not leave a
-  // half-applied, unrecorded change behind.
   const instanceUrl = req.session!.instance.instance_url
-  if (body.ip_reputation_vendor !== undefined && body.ip_reputation_vendor !== 'ipqs' && body.ip_reputation_vendor !== 'abuseipdb') {
-    res.status(400).json({ error: 'ip_reputation_vendor must be "ipqs" or "abuseipdb"' }); return
-  }
-  if (body.sfs_region !== undefined && body.sfs_region !== 'global' && body.sfs_region !== 'eu') {
-    res.status(400).json({ error: 'sfs_region must be "global" or "eu"' }); return
-  }
-  if (body.ip_reputation_vendor !== undefined) {
-    setInstanceSetting(instanceUrl, 'ip_reputation_vendor', body.ip_reputation_vendor)
-  }
-  if (typeof body.ipqs_enabled === 'boolean') {
-    setInstanceSetting(instanceUrl, 'ipqs_enabled', body.ipqs_enabled ? '1' : '0')
-  }
-  if (typeof body.abuseipdb_enabled === 'boolean') {
-    setInstanceSetting(instanceUrl, 'abuseipdb_enabled', body.abuseipdb_enabled ? '1' : '0')
-  }
-  if (body.sfs_region !== undefined) {
-    setInstanceSetting(instanceUrl, 'sfs_region', body.sfs_region)
-  }
-
-  // INTEGER NOT NULL DEFAULT 0, so applyBool/stored() (which write NULL
-  // at the default) would violate the constraint.
-  if (typeof body.ephemeral_token_mode === 'boolean') patch.ephemeral_token_mode = body.ephemeral_token_mode
+  const vendorError = saveVendorSettings(instanceUrl, body)
+  if (vendorError) { res.status(400).json({ error: vendorError }); return }
 
   // Ephemeral mode is incompatible with both scheduled interval polling
   // (no token survives logout) and the master enable (no real scans would
@@ -304,15 +360,9 @@ router.post('/config', (req: Request, res: Response) => {
   // updateScannerConfig recomputes write-intent flags automatically when
   // the patch touches an auto-action toggle.
   updateScannerConfig(instanceId, patch)
+  if (adoptsCaller) adoptScannerAccount(req)
   const config = getOrCreateScannerConfig(instanceId)
   reportSettingDiff(req.session!, prevThirdParty, thirdPartySettings(config, instanceUrl))
-
-  // Turning ephemeral mode on: clear prior-session tokens now, or the
-  // user would see the orphan-token warning instantly, which is
-  // misleading (they predate the mode change). Keep the caller's own token.
-  if (config.ephemeral_token_mode && !prevConfig.ephemeral_token_mode) {
-    clearOrphanTokensForInstance(instanceId, req.session!.token.id)
-  }
 
   const schedulerChanged =
     config.enabled !== prevConfig.enabled ||
@@ -371,6 +421,7 @@ router.post('/run', async (req: Request, res: Response) => {
     res.status(429).json({ error: `Please wait at least ${Math.ceil(SCAN_RUN_DEBOUNCE_MS / 1000)} seconds between manual scans` })
     return
   }
+  adoptScannerAccount(req)
   const result = await runScan(instanceId, dryRun, { trigger: 'manual', scope, filter })
   // Only a dry run's results offer actions (a live run's already happened).
   res.json(dryRun ? { ...result, scores_ref: rememberDryRun(instanceId, result.preview) } : result)
@@ -426,6 +477,7 @@ router.post('/preview', async (req: Request, res: Response) => {
   // defense in depth alongside runScan's own strip before scoring.
   const restrictedPreviewConfig = getEntitledScoringConfig(instanceId, previewConfig)
 
+  adoptScannerAccount(req)
   try {
     const result = await runScan(instanceId, true, { configOverride: restrictedPreviewConfig, scope, filter })
     res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })
@@ -471,6 +523,7 @@ router.post('/run-handles', async (req: Request, res: Response) => {
     res.status(429).json({ error: `Please wait at least ${Math.ceil(PREVIEW_DEBOUNCE_MS / 1000)} seconds between previews` })
     return
   }
+  adoptScannerAccount(req)
   try {
     const result = await runScanByHandles(instanceId, handles, true, { configOverride })
     res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })
@@ -498,6 +551,7 @@ router.post('/run-account/:accountId', async (req: Request, res: Response) => {
     res.status(429).json({ error: `Please wait at least ${Math.ceil(PREVIEW_DEBOUNCE_MS / 1000)} seconds between previews` })
     return
   }
+  adoptScannerAccount(req)
   try {
     const result = await runScanForAccountId(instanceId, accountId)
     res.json({ ...result, scores_ref: rememberDryRun(instanceId, result.preview) })

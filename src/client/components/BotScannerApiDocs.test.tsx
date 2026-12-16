@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals())
 describe('BotScannerApiDocs', () => {
   it('shows the page heading', () => {
     render(<BotScannerApiDocs instanceUrl="https://mastodon.example.com" />)
-    expect(screen.getByRole('heading', { name: 'Bot scanner API access' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'API access' })).toBeInTheDocument()
   })
 
   it('includes the instance URL in the "create application" link', () => {
@@ -18,16 +18,23 @@ describe('BotScannerApiDocs', () => {
       .toHaveAttribute('href', 'https://mastodon.example.com/settings/applications/new')
   })
 
-  it('includes the X-Mastodon-Instance header in the curl example', () => {
+  it('includes the X-Mastodon-Instance header in both curl examples', () => {
     render(<BotScannerApiDocs instanceUrl="https://mastodon.example.com" />)
-    expect(screen.getByText(/X-Mastodon-Instance: https:\/\/mastodon\.example\.com/)).toBeInTheDocument()
+    expect(screen.getAllByText(/X-Mastodon-Instance: https:\/\/mastodon\.example\.com/)).toHaveLength(2)
+  })
+
+  it('documents POST /onboarding/send for welcome posts in Ephemeral mode', () => {
+    render(<BotScannerApiDocs />)
+    expect(screen.getByRole('heading', { name: 'Welcome posts: POST /onboarding/send' })).toBeInTheDocument()
+    expect(screen.getByText(/\/onboarding\/send \\/)).toBeInTheDocument()
+    expect(screen.getByText(/posted as the account whose token makes the call/)).toBeInTheDocument()
   })
 
   it('uses a placeholder instance, not a link, without a signed-in instance', () => {
     render(<BotScannerApiDocs />)
-    expect(screen.getByText(/X-Mastodon-Instance: https:\/\/your\.instance/)).toBeInTheDocument()
+    expect(screen.getAllByText(/X-Mastodon-Instance: https:\/\/your\.instance/)).toHaveLength(2)
     expect(screen.getByText('https://your.instance/settings/applications/new')).toBeInTheDocument()
-    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /your\.instance/ })).not.toBeInTheDocument()
   })
 
   it('copies the curl example and shows "Copied" temporarily', async () => {

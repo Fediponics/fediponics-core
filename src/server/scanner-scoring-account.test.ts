@@ -28,11 +28,11 @@ const onlySharedDn: AccountSignalsConfig = Object.fromEntries(
 ) as unknown as AccountSignalsConfig
 onlySharedDn.sharedDisplayName = { enabled: true, score: 30 }
 
-function run(displayName: string, seenDisplayNames: Map<string, number>) {
+function run(displayName: string, seenDisplayNames: Map<string, number>, accountSignalConfig = onlySharedDn) {
   return scoreAccountSignals({
     account: makeAccount(displayName),
     posts: [], instanceLanguage: null, timezone: null, opts: {},
-    accountSignalConfig: onlySharedDn,
+    accountSignalConfig,
     activitySignalConfig: Object.fromEntries(
       Object.keys(DEFAULT_ACTIVITY_SIGNALS).map((k) => [k, { enabled: false, score: 0 }])
     ) as unknown as typeof DEFAULT_ACTIVITY_SIGNALS,
@@ -328,6 +328,12 @@ describe('scoreAccountSignals — sharedDisplayName', () => {
   it('scores full for count=4+', () => {
     expect(run('Alice', new Map([['alice', 4]])).score).toBe(30)
     expect(run('Alice', new Map([['alice', 10]])).score).toBe(30)
+  })
+
+  it('scores by match tiers, counting the other accounts', () => {
+    const config: AccountSignalsConfig = { ...onlySharedDn, sharedDisplayName: { enabled: true, score: 40, matchTiers: [{ count: 3, score: 40 }] } }
+    expect(run('Alice', new Map([['alice', 3]]), config).score).toBe(0)
+    expect(run('Alice', new Map([['alice', 4]]), config).score).toBe(40)
   })
 
   it('matches case-insensitively', () => {
@@ -626,6 +632,65 @@ describe('scoreAccountSignals — strangerReplies', () => {
   })
 })
 
+describe('scoreAccountSignals — appNamedAfterUsername', () => {
+  const allOff = <T,>(defaults: T) =>
+    Object.fromEntries(Object.keys(defaults as object).map((k) => [k, { enabled: false, score: 0 }])) as unknown as T
+  const APP_SCORE = 35
+
+  function run(username: string, appNames: (string | null | undefined)[], enabled = true) {
+    const account = makeAccount('Tester')
+    account.username = username
+    const posts = appNames.map((name, i) => ({
+      content: `post ${i}`, tags: [], mentions: [], reblog: null, language: null,
+      in_reply_to_id: null, in_reply_to_account_id: null,
+      created_at: new Date(Date.now() - i * 60_000).toISOString(),
+      ...(name === undefined ? {} : { application: name === null ? null : { name } }),
+    }))
+    return scoreAccountSignals({
+      account, posts, instanceLanguage: null, timezone: null, opts: {},
+      accountSignalConfig: allOff(DEFAULT_ACCOUNT_SIGNALS as AccountSignalsConfig),
+      activitySignalConfig: allOff(DEFAULT_ACTIVITY_SIGNALS),
+      postSignalConfig: { ...allOff(DEFAULT_POST_SIGNALS), appNamedAfterUsername: { enabled, score: APP_SCORE } },
+      firstFollowing: null,
+      seenDisplayNames: new Map(),
+    })
+  }
+
+  it('fires when a post comes from an app named exactly after the username', () => {
+    const { score, reasons, signals } = run('firawkoxol', ['Web', 'firawkoxol'])
+    expect(score).toBe(APP_SCORE)
+    expect(reasons.some((r) => r.includes('"firawkoxol"'))).toBe(true)
+    expect(signals).toEqual([{ key: 'appNamedAfterUsername', score: APP_SCORE, detail: 'firawkoxol' }])
+  })
+
+  it('ignores case and _ . - and space separators', () => {
+    expect(run('americo_koch', ['Americo Koch']).score).toBe(APP_SCORE)
+    expect(run('americo.koch', ['AMERICO-KOCH']).score).toBe(APP_SCORE)
+  })
+
+  it('scores once however many posts match', () => {
+    expect(run('firawkoxol', ['firawkoxol', 'firawkoxol', 'firawkoxol']).score).toBe(APP_SCORE)
+  })
+
+  it('does not fire for ordinary clients or partial matches', () => {
+    expect(run('alice', ['Web', 'Ivory for iOS', 'Phanpy']).score).toBe(0)
+    expect(run('alice', ['alice app', 'Alice\'s bot']).score).toBe(0)
+  })
+
+  it('does not fire for a user named after a real client', () => {
+    expect(run('web', ['Web']).score).toBe(0)
+    expect(run('ice_cubes', ['Ice Cubes']).score).toBe(0)
+  })
+
+  it('does not fire when the app is hidden or missing', () => {
+    expect(run('alice', [null, undefined]).score).toBe(0)
+  })
+
+  it('does not fire when turned off', () => {
+    expect(run('firawkoxol', ['firawkoxol'], false).score).toBe(0)
+  })
+})
+
 describe('scoreAccountSignals — invite request signals', () => {
   const allOffActivity = Object.fromEntries(
     Object.keys(DEFAULT_ACTIVITY_SIGNALS).map((k) => [k, { enabled: false, score: 0 }])
@@ -796,6 +861,14 @@ describe('scoreAccountSignals — invite request signals', () => {
       expect(run(makeInviteAccount(REASON), enable).score).toBe(0)
     })
 
+    it('scores by match tiers, counting the other accounts', () => {
+      const tiered = { inviteRequestDuplicate: { enabled: true, score: 60, matchTiers: [{ count: 2, score: 60 }] } }
+      const two = [makeInviteAccount(REASON), makeInviteAccount(REASON)]
+      const three = [...two, makeInviteAccount(REASON)]
+      expect(run(two[0], tiered, two).score).toBe(0)
+      expect(run(three[0], tiered, three).score).toBe(60)
+    })
+
     it('does not fire for a short generic phrase shared by several accounts', () => {
       // "I want to join" is 4 tokens but under the 25-char substance bar, so
       // genuine users who type the same common phrase are not flagged.
@@ -836,6 +909,44 @@ describe('scoreAccountSignals — invite request signals', () => {
       }, batch)
       expect(reasons.some((r) => /Near-identical/.test(r))).toBe(false)
       expect(reasons.some((r) => /Identical/.test(r))).toBe(true)
+    })
+
+    it('scores identical text as near-duplicate when the exact tiers give less', () => {
+      const REASON = 'the exact same reason text here'
+      const batch = [makeInviteAccount(REASON), makeInviteAccount(REASON)]
+      const { score, reasons } = run(batch[0], {
+        inviteRequestDuplicate: { enabled: true, score: 50, matchTiers: [{ count: 5, score: 50 }] },
+        inviteRequestNearDuplicate: { enabled: true, score: 30 },
+      }, batch)
+      expect(score).toBe(15)
+      expect(reasons).toEqual(['Near-identical invite request to another account in this scan batch (identical) (+15)'])
+    })
+
+    it('says how many near-duplicate matches are identical', () => {
+      const REASON = 'I would really like to join this great community 111'
+      const batch = [
+        makeInviteAccount(REASON), makeInviteAccount(REASON),
+        makeInviteAccount('I would really like to join this great community 222'),
+      ]
+      const { reasons } = run(batch[0], { inviteRequestNearDuplicate: { enabled: true, score: 30 } }, batch)
+      expect(reasons).toEqual(['Near-identical invite request to 2 other accounts in this scan batch, 1 of them identical (+30)'])
+    })
+
+    it('counts only the exact signal when it scores at least as much', () => {
+      const REASON = 'the exact same reason text here'
+      const batch = [makeInviteAccount(REASON), makeInviteAccount(REASON)]
+      expect(run(batch[0], {
+        inviteRequestDuplicate: { enabled: true, score: 50 },
+        inviteRequestNearDuplicate: { enabled: true, score: 30 },
+      }, batch).score).toBe(25)
+    })
+
+    it('scores by match tiers', () => {
+      const batch = [
+        makeInviteAccount('I would really like to join this great community 111'),
+        makeInviteAccount('I would really like to join this great community 222'),
+      ]
+      expect(run(batch[0], { inviteRequestNearDuplicate: { enabled: true, score: 30, matchTiers: [{ count: 1, score: 30 }] } }, batch).score).toBe(30)
     })
   })
 

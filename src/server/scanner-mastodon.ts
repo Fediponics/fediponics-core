@@ -1,5 +1,5 @@
 import { FormData } from 'undici'
-import { MASTODON_TIMEOUT_MS } from './scanner-constants.js'
+import { SCANNER_MASTODON_TIMEOUT_MS } from './scanner-constants.js'
 import { assertAllowedMastodonMutation } from './mastodon-guards.js'
 import { instanceFetch } from './ssrf.js'
 import type { AdminAccount } from './scanner-types.js'
@@ -101,6 +101,12 @@ export function isRecordNotFoundError(err: unknown): boolean {
   return err instanceof MastodonHttpError && err.status === 404 && err.body.includes('Record not found')
 }
 
+// A bare 403 "Forbidden" on approve/reject: usually the local account has no
+// user row, i.e. it's mid-deletion (a reject drops the user first). Confirm by lookup.
+export function isAccountWithoutUserError(err: unknown): boolean {
+  return err instanceof MastodonHttpError && err.status === 403 && err.body.includes('"error":"Forbidden"')
+}
+
 // A 403 "This action is not allowed" is Mastodon's policy refusal — on an
 // account action, the target's role outranks the token owner's.
 export function isNotPermittedError(err: unknown): boolean {
@@ -153,11 +159,11 @@ export async function mastodonFetch(
   try {
     res = await instanceFetch(url, {
       headers: { Authorization: `Bearer ${accessToken}` },
-      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SCANNER_MASTODON_TIMEOUT_MS),
     })
   } catch (err) {
     if (err instanceof Error && err.name === 'TimeoutError') {
-      throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: GET ${path}`), { name: 'TimeoutError' })
+      throw Object.assign(new Error(`Mastodon API timed out after ${SCANNER_MASTODON_TIMEOUT_MS / 1000}s: GET ${path}`), { name: 'TimeoutError' })
     }
     // The instance is down or unreachable: transient like a timeout, not our bug.
     const code = unreachableCode(err)
@@ -196,12 +202,12 @@ export async function mastodonRequest(
         ...(body ? { 'Content-Type': 'application/json' } : {}),
         ...extraHeaders,
       },
-      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SCANNER_MASTODON_TIMEOUT_MS),
       ...(body ? { body: JSON.stringify(body) } : {}),
     })
   } catch (err) {
     if (err instanceof Error && err.name === 'TimeoutError') {
-      throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: ${method} ${path}`), { name: 'TimeoutError' })
+      throw Object.assign(new Error(`Mastodon API timed out after ${SCANNER_MASTODON_TIMEOUT_MS / 1000}s: ${method} ${path}`), { name: 'TimeoutError' })
     }
     const code = unreachableCode(err)
     if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): ${method} ${path}`), { name: 'TimeoutError' })
@@ -299,11 +305,11 @@ export async function uploadMedia(
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}` },
       body: form,
-      signal: AbortSignal.timeout(MASTODON_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SCANNER_MASTODON_TIMEOUT_MS),
     })
   } catch (err) {
     if (err instanceof Error && err.name === 'TimeoutError') {
-      throw Object.assign(new Error(`Mastodon API timed out after ${MASTODON_TIMEOUT_MS / 1000}s: POST /api/v2/media`), { name: 'TimeoutError' })
+      throw Object.assign(new Error(`Mastodon API timed out after ${SCANNER_MASTODON_TIMEOUT_MS / 1000}s: POST /api/v2/media`), { name: 'TimeoutError' })
     }
     const code = unreachableCode(err)
     if (code) throw Object.assign(new Error(`Could not reach ${new URL(instanceUrl).host} (${code}): POST /api/v2/media`), { name: 'TimeoutError' })

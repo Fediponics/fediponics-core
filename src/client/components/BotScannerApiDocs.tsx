@@ -33,12 +33,12 @@ export default function BotScannerApiDocs({ instanceUrl }: { instanceUrl?: strin
   return (
     <div className="space-y-5">
       <div className="bg-white border border-gray-200 rounded-xl p-5">
-        <h1 className="text-2xl font-semibold text-gray-900">Bot scanner API access</h1>
+        <h1 className="text-2xl font-semibold text-gray-900">API access</h1>
         <p className="text-sm text-gray-600 mt-1">
-          Trigger a scan from outside the app — cron job, CI, your own bot — by passing a Mastodon admin token per
-          request. The token is never stored; possession of a valid admin token IS the auth. Works in any token storage
-          mode, but pairs naturally with Ephemeral mode if you want this app to hold no long-lived credential for your
-          instance.
+          Trigger a bot scan, or send due <a href="#welcome-posts" className="text-indigo-600 hover:underline">welcome posts</a>,
+          from outside the app — cron job, CI, your own bot — by passing a Mastodon admin token per request. The token is
+          never stored; possession of a valid admin token IS the auth. Scans work in any token storage mode; the API is how the
+          tools run in Ephemeral mode, where this app holds no long-lived credential for your instance.
         </p>
       </div>
 
@@ -121,6 +121,29 @@ export default function BotScannerApiDocs({ instanceUrl }: { instanceUrl?: strin
           <li><code className="font-mono bg-gray-50 px-1 rounded">409</code> — a scan is already in progress for this instance</li>
           <li><code className="font-mono bg-gray-50 px-1 rounded">429</code> — rate limited; check the <code className="font-mono bg-gray-50 px-1 rounded">Retry-After</code> header</li>
         </ul>
+      </section>
+
+      <section id="welcome-posts" className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">
+        <h2 className="text-base font-semibold text-gray-800">Welcome posts: POST /onboarding/send</h2>
+        <p className="text-sm text-gray-600">
+          In Ephemeral token storage nothing sends welcome posts automatically, since no token is kept. Call this
+          instead, for example from the same cron job: each call finds new sign-ups and sends the welcome posts that
+          are due. They&apos;re posted as the account whose token makes the call, so use the account you want new
+          members welcomed by. The token needs <code className="font-mono bg-gray-50 px-1 rounded">admin:read</code> and{' '}
+          <code className="font-mono bg-gray-50 px-1 rounded">write:statuses</code>, plus{' '}
+          <code className="font-mono bg-gray-50 px-1 rounded">write:media</code> for posts with an image. It's for Ephemeral
+          mode only: with a stored token, welcome posts already send automatically from the account chosen in Settings.
+        </p>
+        <pre className="text-xs font-mono bg-gray-50 border border-gray-100 rounded p-3 overflow-x-auto whitespace-pre">{`curl -X POST ${appOrigin}/onboarding/send \\
+  -H "Authorization: Bearer YOUR_MASTODON_TOKEN" \\
+  -H "X-Mastodon-Instance: ${exampleInstance}"`}</pre>
+        <p className="text-sm text-gray-600">
+          It returns <code className="font-mono bg-gray-50 px-1 rounded">sent</code> (how many posts went out) and{' '}
+          <code className="font-mono bg-gray-50 px-1 rounded">warnings</code> (for example a missing permission, or the
+          hourly limit). Errors are as above, except <code className="font-mono bg-gray-50 px-1 rounded">409</code>, which
+          means welcome posts are off, none is switched on, or the instance isn&apos;t in Ephemeral mode. It has its own
+          limit of 1 request a minute per instance.
+        </p>
       </section>
 
       <section className="bg-white border border-gray-200 rounded-xl p-5 space-y-2">

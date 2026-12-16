@@ -582,3 +582,37 @@ describe('sign-in against a non-Mastodon server', () => {
     expect(res.body.error).toMatch(/Failed to register app/)
   })
 })
+
+describe("re-registering an instance's OAuth app", () => {
+  let env: Env
+  beforeEach(async () => { env = await loadApp() })
+
+  const appsAnswer = (res: () => Response) => {
+    instanceFetchSpy.mockClear()
+    instanceFetchSpy.mockImplementation(async (url: string) => url.endsWith('/api/v1/apps') ? res() : new Response('{}', { status: 200 }))
+  }
+  const instanceRow = (id: string) => env.rawDb.prepare('SELECT client_id, prev_client_id, registered_scope FROM instances WHERE id = ?')
+    .get(id) as { client_id: string; prev_client_id: string | null; registered_scope: string }
+
+  it('registers a new app when the stored one has old scopes, keeping the old one to revoke its tokens', async () => {
+    const id = insertInstance(env, 'http://mock.test')
+    env.rawDb.prepare("UPDATE instances SET registered_scope = 'read' WHERE id = ?").run(id)
+    appsAnswer(() => new Response(JSON.stringify({ client_id: 'cid-2', client_secret: 'csec-2' }), { status: 200 }))
+
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance: 'http://mock.test' })
+    expect(res.status).toBe(200)
+    expect(new URL(res.body.url).searchParams.get('client_id')).toBe('cid-2')
+    expect(instanceRow(id)).toEqual({ client_id: 'cid-2', prev_client_id: 'cid', registered_scope: FULL_SCOPES })
+  })
+
+  it('sends elevation back with an error when the app has to be re-registered and the instance is down', async () => {
+    const { cookie, instanceId } = await env.seedSession()
+    env.rawDb.prepare("UPDATE instances SET registered_scope = 'read' WHERE id = ?").run(instanceId)
+    appsAnswer(() => new Response('', { status: 503 }))
+
+    const res = await request(env.app).get('/auth/elevate?return_to=/settings').set('Cookie', cookie)
+    expect(res.status).toBe(302)
+    expect(res.headers.location).toMatch(/\/settings\?.*error=instance_unreachable/)
+    expect(env.rawDb.prepare('SELECT 1 FROM pending_oauth_states WHERE instance_id = ?').get(instanceId)).toBeUndefined()
+  })
+})

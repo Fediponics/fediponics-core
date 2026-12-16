@@ -121,9 +121,11 @@ describe('the scheduled scanner', () => {
 
   function seedEnabledInstance() {
     const inst = db.insertInstance('https://a.test', 'cid', 'sec', 'read admin:read admin:write')
+    const tokenId = db.newId()
     db.default.prepare(
       "INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'tok', 'Bearer', 'read', 'alice')"
-    ).run(db.newId(), inst.id)
+    ).run(tokenId, inst.id)
+    db.setScannerPreferredToken(inst.id, tokenId)
     db.updateScannerConfig(inst.id, { enabled: true })
     return inst
   }

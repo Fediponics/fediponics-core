@@ -6,8 +6,8 @@
 // staged through the main POST /config Save settings flow.
 import crypto from 'crypto'
 import { Router, Request, Response } from 'express'
-import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getLatestTokenForInstance, tokenBelongsToInstance } from './db/index.js'
-import { broadcastState } from './scanner.js'
+import { getInstanceSetting, setInstanceSetting, getTokensForInstance, setScannerPreferredToken, getScannerPreferredTokenId, getScannerToken, isUsableToken, releaseReplacedToken, releasedOnSwitch, tokenUsername, chosenState } from './db/index.js'
+import { broadcastState, disableScanner } from './scanner.js'
 import { reportSettingChanges } from './setting-change-hooks.js'
 import { getRemoteSignalsStatus } from './signals-remote-hook.js'
 
@@ -20,31 +20,38 @@ router.get('/shared-signals', (_req: Request, res: Response) => {
   res.json(getRemoteSignalsStatus())
 })
 
-// GET /api/scanner/token — returns current token user and all available tokens
+function tokenInfo(instanceId: string) {
+  const current = getScannerToken(instanceId)
+  const preferred = getScannerPreferredTokenId(instanceId)
+  return {
+    current_token_id: current?.id ?? null, preferred_token_id: preferred, chosen_username: tokenUsername(instanceId, preferred),
+    chosen_state: chosenState(preferred, current !== null),
+    username: current?.username ?? null, available: getTokensForInstance(instanceId),
+    releases_on_switch: releasedOnSwitch(instanceId, current?.id ?? null, 'bot_scanner_config'),
+  }
+}
+
+// GET /api/scanner/token — the scanner's chosen account and the ones it could use
 router.get('/token', (req: Request, res: Response) => {
-  const instanceId = req.session!.instance.id
-  const current = getLatestTokenForInstance(instanceId)
-  const preferredId = getScannerPreferredTokenId(instanceId)
-  const available = getTokensForInstance(instanceId)
-  res.json({ current_token_id: current?.id ?? null, preferred_token_id: preferredId, username: current?.username ?? null, available })
+  res.json(tokenInfo(req.session!.instance.id))
 })
 
-// POST /api/scanner/token — set preferred token (or null to revert to latest)
+// POST /api/scanner/token — choose the scanner's account, or none (which
+// switches the scanner off). The token it stops using is signed out if
+// nothing else keeps it and nobody is signed in with it.
 router.post('/token', (req: Request, res: Response) => {
   const instanceId = req.session!.instance.id
   const { token_id } = req.body as { token_id: string | null }
-  if (token_id !== null && (typeof token_id !== 'string' || !tokenBelongsToInstance(token_id, instanceId))) {
-    res.status(400).json({ error: 'token_id must be one of this instance\'s tokens, or null' })
+  if (token_id !== null && (typeof token_id !== 'string' || !isUsableToken(instanceId, token_id))) {
+    res.status(400).json({ error: 'token_id must be one of this instance\'s signed-in accounts, or null' })
     return
   }
-  setScannerPreferredToken(instanceId, token_id)
-  const current = getLatestTokenForInstance(instanceId)
-  const available = getTokensForInstance(instanceId)
-  // Pinning changes what counts as "in use" for this instance — broadcast
-  // so every open dashboard tab's Sign-out indicator updates, not just
-  // the one that made the change.
+  if (token_id === null) disableScanner(instanceId)
+  const previous = setScannerPreferredToken(instanceId, token_id)
+  releaseReplacedToken(instanceId, previous, token_id)
+  // What counts as kept changed: update every open Sign out tooltip.
   broadcastState(instanceId)
-  res.json({ current_token_id: current?.id ?? null, preferred_token_id: token_id, username: current?.username ?? null, available })
+  res.json(tokenInfo(instanceId))
 })
 
 // Tells one key from another in the settings change record without storing either.

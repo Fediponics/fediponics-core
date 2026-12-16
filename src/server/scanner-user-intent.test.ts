@@ -24,33 +24,9 @@ async function loadApp() {
   return { app: buildTestApp(), db, seedSession }
 }
 
-describe('schema migration backfills scanner_user_handle and write-intent flags', () => {
+describe('schema migration backfills write-intent flags', () => {
   let env: Awaited<ReturnType<typeof loadApp>>
   beforeEach(async () => { env = await loadApp() })
-
-  // Simulates an existing deployment: a pinned token + scanner_user_handle
-  // wiped to NULL (as if we just added the column), then re-running the
-  // backfill UPDATEs that the schema migration block runs once on first
-  // boot post-deploy.
-  it('backfills scanner_user_handle from existing preferred_token_id', async () => {
-    const { instanceId, tokenId } = await env.seedSession()
-    const rawDb = (await import('./db/index.js')).default
-    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
-    rawDb.prepare('INSERT OR IGNORE INTO bot_scanner_config (instance_id) VALUES (?)').run(instanceId)
-    rawDb.prepare('UPDATE bot_scanner_config SET preferred_token_id = ?, scanner_user_handle = NULL WHERE instance_id = ?')
-      .run(tokenId, instanceId)
-
-    // Re-run the same UPDATE the migration runs.
-    rawDb.exec(`
-      UPDATE bot_scanner_config
-      SET scanner_user_handle = (
-        SELECT username FROM tokens WHERE tokens.id = bot_scanner_config.preferred_token_id
-      )
-      WHERE preferred_token_id IS NOT NULL AND scanner_user_handle IS NULL
-    `)
-
-    expect(env.db.getScannerUserIntent(instanceId).scanner_user_handle).toBe('scanner-bot')
-  })
 
   it('backfills scanner_needs_admin_write=1 for the default scanner config (silence + freeze on)', async () => {
     const { instanceId } = await env.seedSession()
@@ -152,32 +128,6 @@ describe('patchAffectsWriteIntent', () => {
   it('returns false for an empty patch', async () => {
     const { patchAffectsWriteIntent } = await import('./db/scanner-config.js')
     expect(patchAffectsWriteIntent({})).toBe(false)
-  })
-})
-
-describe('setScannerPreferredToken anoints scanner_user_handle', () => {
-  let env: Awaited<ReturnType<typeof loadApp>>
-  beforeEach(async () => { env = await loadApp() })
-
-  it('records the pinned token user\'s username as scanner_user_handle', async () => {
-    const { instanceId, tokenId } = await env.seedSession()
-    const rawDb = (await import('./db/index.js')).default
-    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
-
-    env.db.setScannerPreferredToken(instanceId, tokenId)
-
-    expect(env.db.getScannerUserIntent(instanceId).scanner_user_handle).toBe('scanner-bot')
-  })
-
-  it('clears scanner_user_handle on EXPLICIT unpin (asymmetry with signOutToken which preserves it)', async () => {
-    const { instanceId, tokenId } = await env.seedSession()
-    const rawDb = (await import('./db/index.js')).default
-    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
-    env.db.setScannerPreferredToken(instanceId, tokenId)
-    expect(env.db.getScannerUserIntent(instanceId).scanner_user_handle).toBe('scanner-bot')
-
-    env.db.setScannerPreferredToken(instanceId, null)
-    expect(env.db.getScannerUserIntent(instanceId).scanner_user_handle).toBeNull()
   })
 })
 
@@ -322,11 +272,11 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     expectReconsentRedirect(res)
   })
 
-  it('sends the browser to re-consent for write scopes when scanner needs write:statuses (onboarding posts) and granted scope lacks it', async () => {
+  it("sends onboarding's account to re-consent when onboarding posts need write:statuses and granted scope lacks it", async () => {
     const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
     rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
-    env.db.setScannerPreferredToken(instanceId, tokenId)
+    await env.db.setOnboardingPreferredToken(instanceId, tokenId)
     // Turn off auto-actions, leave only an onboarding post enabled with the
     // master toggle on.
     env.db.updateScannerConfig(instanceId, {
@@ -347,6 +297,59 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     expect(res.status).toBe(302)
     expectReconsentRedirect(res)
+  })
+
+  it("sends timeline scan's account to re-consent only while a rule files reports", async () => {
+    const { instanceId, tokenId } = await env.seedSession({ scope: 'read admin:read' })
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('timeline-bot', tokenId)
+    const timeline = await import('./db/timeline-scan.js')
+    timeline.setTimelineScanAccount(instanceId, tokenId)
+    timeline.setTimelineScanEnabled(instanceId, true, null)
+    const signIn = async () => {
+      scriptMastodon({ scope: 'read admin:read', username: 'timeline-bot' })
+      const state = await startOauthState(instanceId, 'read admin:read')
+      return request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+    }
+
+    expect((await signIn()).headers.location).not.toMatch(/\/oauth\/authorize/)
+    timeline.createRule(instanceId, {
+      name: 'spam', enabled: true, mode: 'report', groups: [[{ field: 'link_domain', operator: 'contains', value: 'spam.example' }]],
+      report_comment: 'spam', forward: false,
+    }, null)
+    expectReconsentRedirect(await signIn())
+
+    // Not in the instance's Ephemeral mode, nor on a plan without timeline scan.
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: true })
+    expect((await signIn()).headers.location).not.toMatch(/\/oauth\/authorize/)
+    env.db.updateScannerConfig(instanceId, { ephemeral_token_mode: false })
+    const { setEntitlementsHook, getScannerEntitlements } = await import('./entitlements-hooks.js')
+    const defaults = getScannerEntitlements(instanceId)
+    setEntitlementsHook(() => ({ ...defaults, timelineScanEnabled: false }))
+    try {
+      expect((await signIn()).headers.location).not.toMatch(/\/oauth\/authorize/)
+    } finally {
+      setEntitlementsHook(null)
+    }
+  })
+
+  it("does NOT elevate the bot scanner's account for onboarding's needs", async () => {
+    const { instanceId, tokenId } = await env.seedSession({ scope: 'read admin:read admin:write' })
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
+    env.db.setScannerPreferredToken(instanceId, tokenId)
+    env.db.createOnboardingPost(instanceId, { template: 'Welcome!', visibility: 'unlisted', delayMinutes: 0, enabled: true })
+    await env.db.setOnboardingEnabled(instanceId, true)
+    env.db.recomputeScannerWriteIntent(instanceId)
+    expect(env.db.getScannerUserIntent(instanceId).scanner_needs_write_statuses).toBe(true)
+
+    scriptMastodon({ scope: 'read admin:read admin:write', username: 'scanner-bot' })
+    const state = await startOauthState(instanceId, 'read admin:read admin:write')
+
+    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(res.status).toBe(302)
+    expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
   it('does NOT auto-elevate when both write-intent flags are false and previous token had no write scope', async () => {
@@ -404,20 +407,6 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
-  it('matches the anointed handle case-insensitively', async () => {
-    const { instanceId, tokenId } = await env.seedSession()
-    const rawDb = (await import('./db/index.js')).default
-    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('Scanner-Bot', tokenId)
-    env.db.setScannerPreferredToken(instanceId, tokenId)
-
-    // verify_credentials returns mixed case different from what we anointed.
-    scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
-    const state = await startOauthState(instanceId, 'read admin:read')
-
-    const res = await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
-    expectReconsentRedirect(res)
-  })
-
   it('does NOT auto-elevate when the scanner user already has full write scope', async () => {
     const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
@@ -433,37 +422,46 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
     expect(res.headers.location).not.toMatch(/\/oauth\/authorize/)
   })
 
-  it('re-pins the anointed user to their new token row when the previous pin was cleared', async () => {
-    const { instanceId } = await env.seedSession()
+  it('every tool that chose a signed-out person runs as them again once they sign in', async () => {
+    const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
-    env.db.getOrCreateScannerConfig(instanceId)
-    rawDb.prepare('UPDATE bot_scanner_config SET scanner_user_handle = ? WHERE instance_id = ?')
-      .run('scanner-bot', instanceId)
-    expect(env.db.getScannerUserIntent(instanceId).scanner_user_handle).toBe('scanner-bot')
-    expect(env.db.getScannerPreferredTokenId(instanceId)).toBeNull()
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
+    env.db.setScannerPreferredToken(instanceId, tokenId)
+    await env.db.setOnboardingPreferredToken(instanceId, tokenId)
+    env.db.signOutToken(tokenId)
+    expect(env.db.getScannerToken(instanceId)).toBeNull()
+    expect(env.db.getScannerPreferredTokenId(instanceId)).toBe(tokenId)
 
     scriptMastodon({ scope: 'read write:statuses admin:read admin:write', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read write:statuses admin:read admin:write')
-
     await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
 
-    const pin = env.db.getScannerPreferredTokenId(instanceId)
-    expect(pin).not.toBeNull()
-    const pinnedUsername = (rawDb.prepare('SELECT username FROM tokens WHERE id = ?').get(pin) as { username: string }).username
-    expect(pinnedUsername).toBe('scanner-bot')
+    expect(env.db.getScannerToken(instanceId)?.id).toBe(tokenId)
+    expect((await env.db.getOnboardingToken(instanceId))?.id).toBe(tokenId)
   })
 
-  // Regression: re-pin should fire EVEN WHEN auto-elevate also fires, so that
-  // on the elevation-callback round-trip the pin is already restored to the
-  // new token (instead of staying NULL until the second callback).
-  it('re-pins AND auto-elevates in a single callback', async () => {
-    const { instanceId } = await env.seedSession()
+  it('resumes as the chosen person even when Mastodon returns their username in another case', async () => {
+    const { instanceId, tokenId } = await env.seedSession()
     const rawDb = (await import('./db/index.js')).default
-    env.db.getOrCreateScannerConfig(instanceId)
-    rawDb.prepare('UPDATE bot_scanner_config SET scanner_user_handle = ? WHERE instance_id = ?')
-      .run('scanner-bot', instanceId)
-    // Defaults set scanner_needs_admin_write=true; pin is null (deleted).
-    expect(env.db.getScannerPreferredTokenId(instanceId)).toBeNull()
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('Scanner-Bot', tokenId)
+    env.db.setScannerPreferredToken(instanceId, tokenId)
+    env.db.signOutToken(tokenId)
+
+    scriptMastodon({ scope: 'read write:statuses admin:read admin:write', username: 'scanner-bot' })
+    const state = await startOauthState(instanceId, 'read write:statuses admin:read admin:write')
+    await request(env.app).get(`/auth/callback?code=fake&state=${state}`).set('Cookie', `oauth_state_${state}=1`)
+
+    expect(env.db.getScannerToken(instanceId)?.id).toBe(tokenId)
+    expect(rawDb.prepare('SELECT COUNT(*) FROM tokens WHERE instance_id = ?').pluck().get(instanceId)).toBe(1)
+    expect(rawDb.prepare('SELECT username FROM tokens WHERE id = ?').pluck().get(tokenId)).toBe('scanner-bot')
+  })
+
+  it('a signed-out scanner account that signs back in read-only is sent to re-consent', async () => {
+    const { instanceId, tokenId } = await env.seedSession()
+    const rawDb = (await import('./db/index.js')).default
+    rawDb.prepare('UPDATE tokens SET username = ? WHERE id = ?').run('scanner-bot', tokenId)
+    env.db.setScannerPreferredToken(instanceId, tokenId)
+    env.db.signOutToken(tokenId)
 
     scriptMastodon({ scope: 'read admin:read', username: 'scanner-bot' })
     const state = await startOauthState(instanceId, 'read admin:read')
@@ -472,7 +470,7 @@ describe('GET /auth/callback — auto-elevate for anointed scanner user', () => 
 
     expect(res.status).toBe(302)
     expectReconsentRedirect(res)
-    expect(env.db.getScannerPreferredTokenId(instanceId)).not.toBeNull()
+    expect(env.db.getScannerPreferredTokenId(instanceId)).toBe(tokenId)
   })
 
   // The elevation mismatch check refuses to overwrite a session's token

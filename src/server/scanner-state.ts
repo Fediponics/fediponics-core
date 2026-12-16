@@ -1,4 +1,4 @@
-import { getOrCreateScannerConfig, getInstanceById, getInstanceSetting, countOrphanTokensForInstance, isTokenInUseByAnyFeature, tokenKeepersForInstance, tokensSignedInOnSeveralBrowsers, tokenSignedInOnSeveralBrowsers } from './db/index.js'
+import { getOrCreateScannerConfig, getInstanceById, getInstanceSetting, countOrphanTokensForInstance, isTokenInUseByAnyFeature, tokenKeepersForInstance, tokensSignedInOnSeveralBrowsers, tokenSignedInOnSeveralBrowsers, getScannerPreferredTokenId } from './db/index.js'
 import { getAppSetting } from './db/app-settings.js'
 import { broadcastConfig } from './scanner-sse.js'
 import { getScannerEntitlements, applyCustomListEntitlement, effectiveIntervalMinutes } from './entitlements-hooks.js'
@@ -74,6 +74,8 @@ export function buildScannerStatePayload(instanceId: string) {
     ipqs_enabled,
     abuseipdb_enabled,
     sfs_region,
+    // Lets open tabs reload the account picker when the scanner's account changes.
+    scanner_token_id: getScannerPreferredTokenId(instanceId),
   }
 }
 

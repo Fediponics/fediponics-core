@@ -3,13 +3,13 @@ import { checkDomainMx, checkStopForumSpam, checkGravatar, checkDomainHttps, che
 import { getIpqsCacheEntry, setIpqsCacheEntry, getSfsCacheEntry, setSfsCacheEntry } from './db/index.js'
 import type { IpqsEmailResult, IpqsIpResult } from './scanner-dns.js'
 import { mastodonFetch } from './scanner-mastodon.js'
-import type { AdminAccount, MastodonStatus, ScoreResult, DomainDnsResult, ScoringOptions } from './scanner-types.js'
-import type { ScoredSignal } from '../shared/scanner-action-types.js'
+import type { AdminAccount, MastodonStatus, ScoreResult, ScoringOptions } from './scanner-types.js'
+import { createSignalTally } from './scanner-signal-tally.js'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
-import { scoreUsernameSignals, scoreSimilarUsernames } from './scanner-scoring-username.js'
-import { scoreEmailSignals, normalizeEmail } from './scanner-scoring-email.js'
+import { scoreUsernameSignals, scoreSimilarUsernames, scoreUsernameTemplates } from './scanner-scoring-username.js'
+import { scoreEmailSignals, normalizeEmail, type EmailBatch, type EmailDnsResult } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
-import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry } from './scanner-scoring-ip.js'
+import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry, type SubnetBatch } from './scanner-scoring-ip.js'
 import { MAX_COUNTRY_LOOKUPS_PER_RUN } from '../shared/scanner-defaults.js'
 
 // Hashed and plain lookups can answer differently, so they're cached apart.
@@ -30,6 +30,8 @@ export async function scoreAccount(
   options?: ScoringOptions,
   inviteBatch?: InviteRequestBatch,
   batchUsernames: readonly string[] = [],
+  emailBatch?: EmailBatch,
+  seenSubnets?: SubnetBatch,
 ): Promise<ScoreResult> {
   const usernameSignalConfig = options?.usernameSignals ?? DEFAULT_USERNAME_SIGNALS
   const emailSignalConfig = options?.emailSignals ?? DEFAULT_EMAIL_SIGNALS
@@ -164,7 +166,7 @@ export async function scoreAccount(
         })
   }
 
-  let dnsChecksPromise: Promise<[boolean, DomainDnsResult, number, boolean] | null> = Promise.resolve(null)
+  let dnsChecksPromise: Promise<EmailDnsResult | null> = Promise.resolve(null)
   if (pre) {
     if (pre.domain_mx !== null) {
       dnsChecksPromise = Promise.resolve([
@@ -172,7 +174,7 @@ export async function scoreAccount(
         pre.domain_mx,
         pre.stop_forum_spam ?? 0,
         pre.gravatar ?? false,
-      ] as [boolean, DomainDnsResult, number, boolean])
+      ] as EmailDnsResult)
     }
   } else if (emailDomain && !TOP_EMAIL_DOMAINS.has(emailDomain)) {
     dnsChecksPromise = (Promise.all([
@@ -181,7 +183,7 @@ export async function scoreAccount(
       checkDomainMx(emailDomainLower),
       sfsPromise,
       emailSignalConfig.gravatar.enabled ? checkGravatar(emailNorm!, onServiceError) : Promise.resolve(false),
-    ]) as Promise<[boolean, DomainDnsResult, number, boolean]>).catch(() => null)
+    ]) as Promise<EmailDnsResult>).catch(() => null)
   }
   // ─────────────────────────────────────────────────────────────────────────
 
@@ -237,48 +239,45 @@ export async function scoreAccount(
 
   // ── Score each signal group ───────────────────────────────────────────────
 
-  let score = 0
-  const reasons: string[] = []
-  const signals: ScoredSignal[] = []
+  const { result, add, merge } = createSignalTally()
 
-  const usResult = scoreUsernameSignals(account.username.toLowerCase(), account.username, usernameSignalConfig)
-  score += usResult.score; reasons.push(...usResult.reasons); signals.push(...usResult.signals)
+  merge(scoreUsernameSignals(account.username.toLowerCase(), account.username, usernameSignalConfig))
   // A missing check (caller-built options) reads as off; invalid options fall back to defaults.
   const simResult = scoreSimilarUsernames(account.username, batchUsernames, usernameSignalConfig.similarUsername)
-  score += simResult.score; reasons.push(...simResult.reasons); signals.push(...simResult.signals)
+  const tplResult = scoreUsernameTemplates(account.username, batchUsernames, usernameSignalConfig.usernameTemplate)
+  // Name+digits batches (victor12345678 / victor87654321) match both, so only the higher counts.
+  merge(tplResult.score > simResult.score ? tplResult : simResult)
 
   if (emailNorm) {
-    const emResult = scoreEmailSignals({
+    merge(scoreEmailSignals({
       email: emailNorm,
       ipqsEmail,
       dnsResult,
       opts: options ?? {},
       emailSignalConfig: emailSignalConfig,
-    })
-    score += emResult.score; reasons.push(...emResult.reasons); signals.push(...emResult.signals)
+      batch: emailBatch,
+    }))
   }
 
-  const acResult = scoreAccountSignals({
+  merge(scoreAccountSignals({
     account, posts, instanceLanguage, timezone, opts: options ?? {},
     accountSignalConfig, activitySignalConfig, postSignalConfig, firstFollowing, seenDisplayNames,
     inviteBatch,
-  })
-  score += acResult.score; reasons.push(...acResult.reasons); signals.push(...acResult.signals)
+  }))
 
-  const ipResult = scoreIpSignals({
+  merge(scoreIpSignals({
     ip: account.ip, uniqueIps, isTorExit, ipqsIp, seenIps, opts: options ?? {}, ipSignalConfig, ipVendor: options?.ipVendor,
-    ipHistory: account.ips, ipCountries,
-  })
-  score += ipResult.score; reasons.push(...ipResult.reasons); signals.push(...ipResult.signals)
+    ipHistory: account.ips, ipCountries, seenSubnets, accountId: account.id,
+  }))
 
   if (options?.inviteChain?.enabled && account.invited_by_account?.id) {
     if (options.inviteChain.actionedInviterIds?.has(account.invited_by_account.id)) {
-      score += options.inviteChain.score
-      signals.push({ key: 'inviteChain', score: options.inviteChain.score })
-      reasons.push(`Invited by previously actioned account (@${account.invited_by_account.acct ?? account.invited_by_account.username})`)
+      add('inviteChain', options.inviteChain.score,
+        `Invited by previously actioned account (@${account.invited_by_account.acct ?? account.invited_by_account.username})`)
     }
   }
 
+  const { score, reasons, signals } = result
   const rawScore = Math.max(0, score)
   return {
     score: Math.min(100, rawScore), raw_score: rawScore, net_score: score, reasons, signals,

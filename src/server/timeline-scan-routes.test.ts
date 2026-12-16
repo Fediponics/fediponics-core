@@ -66,7 +66,7 @@ describe('timeline scan routes', () => {
   })
 
   it('is open to every instance, switched off until a moderator turns it on', async () => {
-    expect((await send(user, 'get', '/api/timeline-scan')).body.config).toMatchObject({ enabled: false, account_username: null })
+    expect((await send(user, 'get', '/api/timeline-scan')).body).toMatchObject({ config: { enabled: false }, account: { token_id: null, username: null } })
     expect((await send(other, 'get', '/api/timeline-scan')).body.config).toMatchObject({ enabled: false })
     expect((await send(user, 'get', '/auth/status')).body).toMatchObject({ timeline_scan_active: false, timeline_scan_in_use: false })
   })
@@ -89,7 +89,7 @@ describe('timeline scan routes', () => {
       env.db.prepare("INSERT INTO tokens (id, instance_id, access_token, scope, username) SELECT 'bob-token', instance_id, access_token, scope, 'bob' FROM tokens WHERE id = ?")
         .run(user.tokenId)
       env.store.setTimelineScanAccount(user.instanceId, 'bob-token')
-      env.store.setTimelineScanEphemeral(user.instanceId, true)
+      env.core.updateScannerConfig(user.instanceId, { ephemeral_token_mode: true })
       await send(user, 'post', '/api/timeline-scan/rules', rule)
       const signedOut = await send(user, 'post', '/api/timeline-scan/test', { mode: 'timeline' })
       expect(signedOut.status).toBe(409)
@@ -301,9 +301,26 @@ describe('timeline scan routes', () => {
     }
     const tokenStored = (id: string) => env.db.prepare(`SELECT 1 FROM tokens WHERE id = ? AND ${env.core.storedTokenSql()}`).get(id) !== undefined
 
-    it('needs a chosen account before it can be switched on, and never picks one itself', async () => {
-      expect((await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })).status).toBe(409)
-      expect((await send(user, 'get', '/api/timeline-scan')).body.account).toMatchObject({ token_id: null, username: null })
+    it('runs as whoever switches it on when no account is chosen yet', async () => {
+      expect((await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })).body).toMatchObject({
+        config: { enabled: true }, account: { token_id: user.tokenId, is_you: true },
+      })
+    })
+
+    it('keeps the chosen account when switched on by someone else', async () => {
+      const bob = await otherToken('bob')
+      await send(user, 'put', '/api/timeline-scan/account', { token_id: bob })
+      expect((await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })).body.account).toMatchObject({ token_id: bob })
+    })
+
+    it('switches on for a chosen account that is signed out, waiting for them rather than picking another', async () => {
+      const bob = await otherToken('bob')
+      await send(user, 'put', '/api/timeline-scan/account', { token_id: bob })
+      env.core.signOutToken(bob)
+      const res = await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })
+      expect(res.status).toBe(200)
+      expect(res.body).toMatchObject({ config: { enabled: true }, account: { token_id: null, username: 'bob' } })
+      expect(env.store.getTimelineScanChoice(user.instanceId)).toBe(bob)
     })
 
     it('lists the signed-in accounts it can run as, and what each can do', async () => {
@@ -342,43 +359,43 @@ describe('timeline scan routes', () => {
       const carol = await otherToken('carol', { signedIn: true })
       await send(user, 'put', '/api/timeline-scan/account', { token_id: carol })
       expect((await send(user, 'put', '/api/timeline-scan/account', { token_id: null })).body).toMatchObject({
-        removed_token: null, config: { enabled: false, account_username: null },
+        removed_token: null, config: { enabled: false }, account: { token_id: null, username: null },
       })
       expect(tokenStored(carol)).toBe(true)
     })
 
-    it('in its own ephemeral mode, lets sign-out erase the token, and signs it out now if nobody is signed in', async () => {
-      await send(user, 'put', '/api/timeline-scan/account', { token_id: user.tokenId })
-      const on = await send(user, 'put', '/api/timeline-scan/ephemeral', { on: true })
-      expect(on.body).toMatchObject({ config: { ephemeral_token_mode: true }, removed_token: null })
-      expect(env.core.isTokenInUseByAnyFeature(user.instanceId, user.tokenId)).toBe(false)
-
-      const bob = await otherToken('bob')
-      await send(user, 'put', '/api/timeline-scan/ephemeral', { on: false })
-      await send(user, 'put', '/api/timeline-scan/account', { token_id: bob })
-      expect((await send(user, 'put', '/api/timeline-scan/ephemeral', { on: true })).body.removed_token).toBe('bob')
-      expect(tokenStored(bob)).toBe(false)
-      // The account is remembered for its next sign-in.
-      expect((await send(user, 'get', '/api/timeline-scan')).body).toMatchObject({ config: { account_username: 'bob' }, account: { token_id: null } })
+    it('has no storage setting of its own any more', async () => {
+      expect((await send(user, 'put', '/api/timeline-scan/ephemeral', { on: true })).status).toBe(404)
     })
 
-    it('sign-out keeps the chosen token, unless timeline scan or the bot scanner is ephemeral', async () => {
+    it('shows the notice that its own Ephemeral toggle was replaced, until dismissed', async () => {
+      env.store.setTimelineScanEnabled(user.instanceId, false, null)
+      env.db.prepare('UPDATE timeline_scan_config SET storage_notice = 1 WHERE instance_id = ?').run(user.instanceId)
+      expect((await send(user, 'get', '/api/timeline-scan')).body.config.storage_notice).toBe(true)
+      expect((await send(user, 'delete', '/api/timeline-scan/storage-notice')).body.config.storage_notice).toBe(false)
+    })
+
+    it('remembers a signed-out choice, and forgetting it says nothing was removed', async () => {
+      const bob = await otherToken('bob')
+      await send(user, 'put', '/api/timeline-scan/account', { token_id: bob })
+      env.core.signOutToken(bob)
+      expect((await send(user, 'get', '/api/timeline-scan')).body).toMatchObject({ account: { token_id: null, username: 'bob' } })
+      expect((await send(user, 'put', '/api/timeline-scan/account', { token_id: null })).body.removed_token).toBeNull()
+    })
+
+    it("sign-out keeps the chosen token, unless the instance's Ephemeral mode is on", async () => {
       const signOut = (s: { cookie: string }) => send(s, 'post', '/auth/logout')
       await send(user, 'put', '/api/timeline-scan/account', { token_id: user.tokenId })
       await signOut(user)
       expect(tokenStored(user.tokenId)).toBe(true)
 
-      const again = { cookie: `session=${await env.core.createSession(user.tokenId)}` }
-      await send(again, 'put', '/api/timeline-scan/ephemeral', { on: true })
-      await signOut(again)
-      expect(tokenStored(user.tokenId)).toBe(false)
-
       const bob = await otherToken('bob')
       const asBob = { cookie: `session=${await env.core.createSession(bob)}` }
-      await send(asBob, 'put', '/api/timeline-scan/ephemeral', { on: false })
       await send(asBob, 'put', '/api/timeline-scan/account', { token_id: bob })
       env.core.updateScannerConfig(user.instanceId, { ephemeral_token_mode: true })
-      expect((await send(asBob, 'get', '/api/timeline-scan')).body.account.all_tokens_ephemeral).toBe(true)
+      expect((await send(asBob, 'get', '/api/timeline-scan')).body).toMatchObject({
+        config: { ephemeral_token_mode: true }, account: { all_tokens_ephemeral: true },
+      })
       await signOut(asBob)
       expect(tokenStored(bob)).toBe(false)
     })
@@ -510,6 +527,24 @@ describe('timeline scan routes', () => {
     const addPost = (statusId: string, ruleId: string) => env.store.upsertPost({
       instanceId: user.instanceId, statusId, statusUrl: null, accountId: 'a1', accountAcct: 's@bad.example', text: 'x',
     }, [{ rule_id: ruleId, rule_name: rule.name, matched_group: 0 }])!.id
+
+    it("can't report while the chosen account is signed out, or its token won't decrypt, and says which", async () => {
+      const created = (await send(user, 'post', '/api/timeline-scan/rules', rule)).body as { id: string }
+      const post = addPost('20', created.id)
+      const bob = env.core.newId()
+      env.db.prepare("INSERT INTO tokens (id, instance_id, access_token, token_type, scope, username) VALUES (?, ?, 'enc:v1:not-ciphertext', 'Bearer', ?, 'bob')")
+        .run(bob, user.instanceId, env.FULL_SCOPES)
+      env.store.setTimelineScanAccount(user.instanceId, bob)
+      const broken = await send(user, 'post', `/api/timeline-scan/posts/${post}/report`)
+      expect(broken.status).toBe(409)
+      expect(broken.body.error).toBe("Timeline scan's account @bob has a token that can't be used. They need to sign in to Fediponics again, or you choose another account.")
+      // Nor will it switch on with it: it would never start by itself.
+      expect((await send(user, 'put', '/api/timeline-scan/enabled', { enabled: true })).status).toBe(409)
+
+      env.core.signOutToken(bob)
+      expect((await send(user, 'post', `/api/timeline-scan/posts/${post}/report`)).body.error)
+        .toBe("Timeline scan's account @bob is signed out. It resumes when they sign in to Fediponics again, or you choose another account.")
+    })
 
     it('reports a post by hand, with an edited comment, and retries a failed one', async () => {
       env.store.setTimelineScanAccount(user.instanceId, user.tokenId)

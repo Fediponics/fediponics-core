@@ -5,7 +5,7 @@ import type { Token } from './sessions.js'
 import { SESSION_MAX_AGE_SECONDS, logSessionsEnded } from './sessions.js'
 import { clearInstanceCredentials } from './instances.js'
 import { nowUnix } from './time.js'
-import { ensureScannerConfigRow } from './scanner-config.js'
+import { ensureScannerConfigRow, isEphemeralInstance } from './scanner-config.js'
 
 export interface TokenSummary {
   id: string
@@ -15,17 +15,12 @@ export interface TokenSummary {
   scope: string
 }
 
-// An instance's tokens that can still be used, the preferred one first and
-// then newest first. One whose credential was erased (see
-// clearStoredCredential) keeps its row but is left out: it can't run a scan,
-// so it must not be chosen, protected or offered either. Single source of
-// truth for that rule.
-//
-// Lazy, so picking one token decrypts only until the first usable row, and a
-// row that can't be decrypted is skipped rather than failing the others.
-function* usableTokenRows(instanceId: string, preferredId: string | null, columns = '*'): Generator<Record<string, unknown> & { accessToken: string }> {
-  const rows = db.prepare(`SELECT ${columns} FROM tokens WHERE instance_id = ? AND ${storedTokenSql()} ORDER BY (id = ?) DESC, created_at DESC`)
-    .all(instanceId, preferredId) as Record<string, unknown>[]
+// An instance's usable tokens (see usableTokenSql), newest first, or just
+// `tokenId` if given. Lazy, so a row that can't be decrypted is skipped
+// rather than failing the others.
+function* usableTokenRows(instanceId: string, tokenId: string | null = null, columns = '*'): Generator<Record<string, unknown> & { accessToken: string }> {
+  const rows = db.prepare(`SELECT ${columns} FROM tokens WHERE instance_id = ? AND (? IS NULL OR id = ?) AND ${usableTokenSql()} ORDER BY created_at DESC`)
+    .all(instanceId, tokenId, tokenId) as Record<string, unknown>[]
   for (const row of rows) {
     const accessToken = readCredential(row.access_token as string, row.id as string)
     if (accessToken) yield { ...row, accessToken }
@@ -48,6 +43,11 @@ export function assertTokenAlias(alias: TokenAlias): TokenAlias {
 // SQL: the row still holds a token (it isn't signed out or erased).
 export const storedTokenSql = (alias: TokenAlias = 'tokens') => `${assertTokenAlias(alias)}.access_token != '${ERASED_CREDENTIAL}'`
 
+// SQL: a feature may run as this token. Not erased, and not downgraded
+// (scope NULL: /auth/downgrade revoked it at Mastodon). The one rule every
+// feature chooses, offers and protects tokens by; it must also decrypt.
+export const usableTokenSql = (alias: TokenAlias = 'tokens') => `${storedTokenSql(alias)} AND ${assertTokenAlias(alias)}.scope IS NOT NULL`
+
 // Tokens on an instance that can still be revoked; signed-out rows don't count.
 export function countStoredTokensForInstance(instanceId: string): number {
   return db.prepare(`SELECT COUNT(*) FROM tokens WHERE instance_id = ? AND ${storedTokenSql()}`).pluck().get(instanceId) as number
@@ -68,16 +68,16 @@ export function isStoredToken(instanceId: string, accessToken: string): boolean 
   return false
 }
 
-// Which token id a feature should use: the pinned one if it is still usable,
-// else the most recently created usable one for the instance.
-function resolvePreferredOrLatestTokenId(instanceId: string, preferredId: string | null): string | null {
-  return (usableTokenRows(instanceId, preferredId, 'id, access_token').next().value?.id as string | undefined) ?? null
+// Whether a feature may be pointed at this token.
+export function isUsableToken(instanceId: string, tokenId: string): boolean {
+  return !usableTokenRows(instanceId, tokenId, 'id, access_token').next().done
 }
 
-// The same choice with the full (decrypted) row. Shared by the bot scanner
-// and onboarding, so the mapping can't drift between them.
-export function resolvePreferredOrLatestToken(instanceId: string, preferredId: string | null): Token | null {
-  const row = usableTokenRows(instanceId, preferredId).next().value
+// A feature's chosen token, if it can still be used. Never another token:
+// whose token it is decides who the feature acts as.
+export function resolvePinnedToken(instanceId: string, tokenId: string | null): Token | null {
+  if (!tokenId) return null
+  const row = usableTokenRows(instanceId, tokenId).next().value
   if (!row) return null
   return {
     id: row.id as string,
@@ -93,17 +93,37 @@ export function resolvePreferredOrLatestToken(instanceId: string, preferredId: s
   }
 }
 
-// The bot scanner's effective token: preferred if still valid, else latest.
-export function getLatestTokenForInstance(instanceId: string): Token | null {
-  const config = db
-    .prepare('SELECT preferred_token_id FROM bot_scanner_config WHERE instance_id = ?')
-    .get(instanceId) as { preferred_token_id: string | null } | undefined
-  return resolvePreferredOrLatestToken(instanceId, config?.preferred_token_id ?? null)
+// The bot scanner's chosen token, if it can still be used.
+export function getScannerToken(instanceId: string): Token | null {
+  return resolvePinnedToken(instanceId, getScannerPreferredTokenId(instanceId))
+}
+
+// Where a feature's chosen account stands. signed_out resumes at that person's
+// next sign-in; unusable (stored but won't decrypt) needs them to sign out and in again.
+export type ChosenState = 'none' | 'ok' | 'signed_out' | 'unusable'
+export function chosenState(chosenId: string | null, usable: boolean): ChosenState {
+  if (!chosenId) return 'none'
+  if (usable) return 'ok'
+  return tokenStored(chosenId) ? 'unusable' : 'signed_out'
+}
+
+// What to tell someone when a feature can't run as its chosen account.
+export function chosenAccountProblem(feature: string, state: ChosenState, username: string | null): string | null {
+  const who = `@${username ?? 'its account'}`
+  if (state === 'signed_out') return `${feature}'s account ${who} is signed out. It resumes when they sign in to Fediponics again, or you choose another account.`
+  if (state === 'unusable') return `${feature}'s account ${who} has a token that can't be used. They need to sign in to Fediponics again, or you choose another account.`
+  return null
+}
+
+// Who a chosen token belongs to, even while they're signed out.
+export function tokenUsername(instanceId: string, tokenId: string | null): string | null {
+  if (!tokenId) return null
+  return (db.prepare('SELECT username FROM tokens WHERE id = ? AND instance_id = ?').pluck().get(tokenId, instanceId) as string | null | undefined) ?? null
 }
 
 // The accounts a feature can be pinned to: usable tokens only, newest first.
 export function getTokensForInstance(instanceId: string): TokenSummary[] {
-  return [...usableTokenRows(instanceId, null)].map(row => ({
+  return [...usableTokenRows(instanceId)].map(row => ({
     id: row.id as string,
     username: row.username as string | null,
     display_name: row.display_name as string | null,
@@ -112,30 +132,20 @@ export function getTokensForInstance(instanceId: string): TokenSummary[] {
   }))
 }
 
-// Features that pin a token via a `preferred_token_id` column, plus how to
-// tell whether that feature is live enough to also protect its unpinned
-// "latest" fallback token (see getProtectedTokenIdsForInstance). One list
-// drives clearPreferredTokenReferences and getProtectedTokenIdsForInstance,
-// so a new pinnable feature needs only one new entry here.
+// Features that run as a chosen token, held in a `preferred_token_id`
+// column. One list drives clearPreferredTokenReferences and
+// tokenKeepersForInstance, so a new feature needs only one entry here.
 export interface PinnableFeature {
   table: string
   // Names the feature where sign-out explains why a token is kept.
   label: string
-  isActive(instanceId: string): boolean
-  // False when the feature uses only its pin, never the latest token.
-  fallsBackToLatest?: boolean
   // False when the feature's own setting lets sign-out delete its token.
   keepsToken?(instanceId: string): boolean
 }
 
-function isEnabledColumnSet(table: string, instanceId: string): boolean {
-  const row = db.prepare(`SELECT enabled FROM ${table} WHERE instance_id = ?`).get(instanceId) as { enabled: number } | undefined
-  return Boolean(row?.enabled)
-}
-
 const PINNABLE_FEATURES: PinnableFeature[] = [
-  { table: 'bot_scanner_config', label: 'Bot scanner', isActive: (id) => isEnabledColumnSet('bot_scanner_config', id) },
-  { table: 'onboarding_config', label: 'Onboarding', isActive: (id) => isEnabledColumnSet('onboarding_config', id) },
+  { table: 'bot_scanner_config', label: 'Bot scanner' },
+  { table: 'onboarding_config', label: 'Onboarding' },
 ]
 
 // For features outside core. Its table needs a preferred_token_id column.
@@ -151,20 +161,24 @@ export function tokenBelongsToInstance(tokenId: string, instanceId: string): boo
   return db.prepare('SELECT 1 FROM tokens WHERE id = ? AND instance_id = ?').get(tokenId, instanceId) !== undefined
 }
 
-function clearPreferredTokenReferences(tokenId: string): void {
+// Only for deleting the token's row: a pin is to the person, so it outlives
+// sign-out and resumes when they sign in again and the row is refilled.
+export function clearPreferredTokenReferences(tokenId: string): void {
   for (const { table } of PINNABLE_FEATURES) {
     db.prepare(`UPDATE ${table} SET preferred_token_id = NULL WHERE preferred_token_id = ?`).run(tokenId)
   }
 }
 
-// Every token id that's protected for this instance: an explicit pin always
-// counts, even while its feature is toggled off. Absent a pin, the unpinned
-// "latest" fallback token is protected while its feature is active — most
-// instances never visit a token picker and rely on that fallback, so
-// treating "unpinned" as "unused" would break their live scans or posts at
-// next logout. Scoped to instanceId's own config rows rather than checking
-// preferred_token_id globally, since a feature can only ever pin a token
-// belonging to its own instance.
+// Labels of the features that chose this token, whatever their storage
+// setting: unlike tokenKeepersForInstance, which asks what sign-out keeps.
+export function featuresChoosing(instanceId: string, tokenId: string): string[] {
+  return PINNABLE_FEATURES
+    .filter(({ table }) => db.prepare(`SELECT 1 FROM ${table} WHERE instance_id = ? AND preferred_token_id = ?`).get(instanceId, tokenId) !== undefined)
+    .map(({ label }) => label)
+}
+
+// Every token id a feature has chosen on this instance, even while that
+// feature is switched off, so sign-out keeps it.
 export function getProtectedTokenIdsForInstance(instanceId: string): Set<string> {
   return new Set(tokenKeepersForInstance(instanceId).keys())
 }
@@ -177,18 +191,31 @@ export function tokenKeepersForInstance(instanceId: string): Map<string, string[
     if (!labels.includes(label)) labels.push(label)
     keepers.set(tokenId, labels)
   }
+  // In Ephemeral mode nothing runs unattended, so no tool keeps a token: a
+  // chosen one nobody is signed in with is a leak, and cleared as one. The
+  // choice itself stays, so the tool resumes at that person's next sign-in.
+  if (isEphemeralInstance(instanceId)) return keepers
   for (const feature of PINNABLE_FEATURES) {
     if (feature.keepsToken && !feature.keepsToken(instanceId)) continue
     const row = db.prepare(`SELECT preferred_token_id FROM ${feature.table} WHERE instance_id = ?`)
       .get(instanceId) as { preferred_token_id: string | null } | undefined
-    const preferredId = row?.preferred_token_id ?? null
-    if (preferredId) keep(preferredId, feature.label)
-    if (feature.fallsBackToLatest !== false && feature.isActive(instanceId)) {
-      const resolved = resolvePreferredOrLatestTokenId(instanceId, preferredId)
-      if (resolved) keep(resolved, feature.label)
-    }
+    if (row?.preferred_token_id) keep(row.preferred_token_id, feature.label)
   }
   return keepers
+}
+
+// After a feature stops using `previous` (for `next`, or for none): signs
+// `previous` out if nothing else keeps it and nobody is signed in with it.
+export function releaseReplacedToken(instanceId: string, previous: string | null, next: string | null): boolean {
+  return previous !== null && previous !== next && signOutTokenIfUnneeded(instanceId, previous)
+}
+
+// Whether the feature in `table` choosing another account (or none) would sign
+// `tokenId` out now, so its picker can warn first.
+export function releasedOnSwitch(instanceId: string, tokenId: string | null, table: string): boolean {
+  if (tokenId === null || tokenHasLiveSession(tokenId)) return false
+  const label = PINNABLE_FEATURES.find((f) => f.table === table)?.label
+  return (tokenKeepersForInstance(instanceId).get(tokenId) ?? []).every((l) => l === label)
 }
 
 // True when deleting this token would break a live feature (auth.ts's
@@ -221,11 +248,18 @@ export function tokensSignedInOnSeveralBrowsers(instanceId: string): Set<string>
 
 // For a feature letting go of a token: signs it out if nothing else keeps it
 // and nobody is signed in with it, as logout would have. True if signed out.
+// False for one already signed out: a pin can outlive sign-out, so a feature
+// may let go of a token that holds nothing.
 export function signOutTokenIfUnneeded(instanceId: string, tokenId: string, reason?: string): boolean {
   if (isTokenInUseByAnyFeature(instanceId, tokenId) || tokenHasLiveSession(tokenId)) return false
-  if (!tokenBelongsToInstance(tokenId, instanceId)) return false
+  if (!tokenBelongsToInstance(tokenId, instanceId) || !tokenStored(tokenId)) return false
   signOutToken(tokenId, { reason })
   return true
+}
+
+// The row still holds a credential (it isn't signed out).
+export function tokenStored(tokenId: string): boolean {
+  return db.prepare(`SELECT 1 FROM tokens WHERE id = ? AND ${storedTokenSql()}`).get(tokenId) !== undefined
 }
 
 // Every sign-out drops the display name and role, even when a feature keeps
@@ -234,13 +268,13 @@ export function clearTokenProfile(tokenId: string): void {
   db.prepare('UPDATE tokens SET display_name = NULL, role = NULL WHERE id = ?').run(tokenId)
 }
 
-// Logout: erases the credential, sessions, pins and profile, but keeps the
-// row and username so the next sign-in is the same app user. `forfeitStaffEvidence`
+// Logout: erases the credential, sessions and profile, but keeps the row,
+// username and pins, so the next sign-in is the same app user and every tool
+// that chose them resumes. `forfeitStaffEvidence`
 // (an operator's forced sign-out) also drops the last staff confirmation, so
 // nothing they hold through it outlasts the sign-out.
 export function signOutToken(tokenId: string, { forfeitStaffEvidence = false, reason = 'token signed out' } = {}): void {
   db.transaction(() => {
-    clearPreferredTokenReferences(tokenId)
     clearStoredCredential(tokenId, reason)
     clearTokenProfile(tokenId)
     db.prepare(`UPDATE tokens SET is_instance_admin = NULL${forfeitStaffEvidence ? ', staff_verified_at = NULL' : ''} WHERE id = ?`).run(tokenId)
@@ -276,8 +310,8 @@ export function disconnectToken(tokenId: string, reason = 'instance disconnected
 // /auth/login look like a stranger signing up under invite-only
 // signup_mode. Clearing scope instead keeps existingRole lookups working
 // while still blocking self-heal auto-elevate (which checks scope).
-// preferred_token_id is nulled too: a downgraded token can't do write, so
-// each feature should fall back to another admin's token.
+// Tools that chose them let go: they gave up the access those tools need,
+// so no tool resumes as them, or asks them to re-grant it, at their next sign-in.
 export function downgradeToken(tokenId: string): void {
   const ended = db.transaction(() => {
     clearPreferredTokenReferences(tokenId)
@@ -315,43 +349,33 @@ function orphanTokenIds(instanceId: string, exceptTokenId?: string): string[] {
           AND s.last_used_at > ?
       )
   `).all(instanceId, nowUnix() - SESSION_MAX_AGE_SECONDS) as { id: string }[]
-  return rows.filter(r => r.id !== exceptTokenId).map(r => r.id)
+  // A token a tool chose and keeps isn't leaked: it's why it's stored.
+  const kept = getProtectedTokenIdsForInstance(instanceId)
+  return rows.filter(r => r.id !== exceptTokenId && !kept.has(r.id)).map(r => r.id)
 }
 
 export function countOrphanTokensForInstance(instanceId: string): number {
   return orphanTokenIds(instanceId).length
 }
 
-// Deletes every orphan token for this instance and any sessions still
-// pointing at them. `exceptTokenId` protects the caller's own current
-// token from being reaped if a race briefly made it look orphaned.
+// Signs out every orphan token for this instance, as logout would have,
+// keeping the rows so pins and the link to the app user survive.
+// `exceptTokenId` protects the caller's own current token from being
+// reaped if a race briefly made it look orphaned.
 export function clearOrphanTokensForInstance(instanceId: string, exceptTokenId?: string): number {
   return db.transaction(() => {
     const ids = orphanTokenIds(instanceId, exceptTokenId)
-    if (ids.length === 0) return 0
-    const placeholders = ids.map(() => '?').join(',')
-    db.prepare(`DELETE FROM sessions WHERE token_id IN (${placeholders})`).run(...ids)
-    db.prepare(`DELETE FROM tokens WHERE id IN (${placeholders})`).run(...ids)
+    for (const id of ids) signOutToken(id, { reason: 'orphan token cleared' })
     return ids.length
   })()
 }
 
-// Pinning a token also anoints that user's handle as the scanner's
-// expected identity. The handle outlives the token, so /auth/callback can
-// recognize the same user next login and auto-elevate if needed.
-//
-// An explicit unpin here clears the handle (the operator is removing the
-// identity), but signOutToken (logout) leaves it in place — the
-// user is just churning credentials — so "log out, log back in, scanner
-// still bound to me" works without re-pinning.
-export function setScannerPreferredToken(instanceId: string, tokenId: string | null): void {
+// Returns the token it replaced, for releaseReplacedToken.
+export function setScannerPreferredToken(instanceId: string, tokenId: string | null): string | null {
   ensureScannerConfigRow(instanceId)
-  const handle = tokenId !== null
-    ? (db.prepare('SELECT username FROM tokens WHERE id = ? AND instance_id = ?')
-        .get(tokenId, instanceId) as { username: string | null } | undefined)?.username ?? null
-    : null
-  db.prepare('UPDATE bot_scanner_config SET preferred_token_id = ?, scanner_user_handle = ? WHERE instance_id = ?')
-    .run(tokenId, handle, instanceId)
+  const previous = getScannerPreferredTokenId(instanceId)
+  db.prepare('UPDATE bot_scanner_config SET preferred_token_id = ? WHERE instance_id = ?').run(tokenId, instanceId)
+  return previous
 }
 
 export function getScannerPreferredTokenId(instanceId: string): string | null {

@@ -74,6 +74,7 @@ async function setup() {
   const tokenId = globalThis.crypto.randomUUID()
   db.default.prepare('INSERT INTO tokens (id, instance_id, access_token, token_type, scope) VALUES (?, ?, ?, ?, ?)')
     .run(tokenId, instanceId, encrypt('test-token', tokenContext(tokenId)), 'Bearer', 'read write admin:read admin:write')
+  db.setScannerPreferredToken(instanceId, tokenId)
   const { runScan } = await import('./scanner.js')
   return { db, instanceId, runScan }
 }

@@ -174,6 +174,19 @@ describe('remote shared signals hook', () => {
     await hook.recordReversed!({ instanceId: 'i1', instanceUrl: 'https://self.example', accountIds: ids })
     expect(calls.map((c) => c.url.split('/').pop())).toEqual(['held', 'held', 'reversed', 'reversed'])
   })
+
+  it('keeps the held ids it already got when the API fails partway', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ids = Array.from({ length: 250 }, (_, i) => String(i))
+    let n = 0
+    const fetchImpl = vi.fn(async () => {
+      if (n++ > 0) throw new TypeError('fetch failed')
+      return new Response(JSON.stringify({ account_ids: ['0', 'not-asked', 7] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as unknown as typeof fetch
+    // Only well-formed ids come back; the second chunk never answered, so none of its ids are held.
+    expect(await hookWith(fetchImpl).heldAccountIds!({ instanceId: 'i1', instanceUrl: 'https://self.example', among: ids }))
+      .toEqual(['0', 'not-asked'])
+  })
 })
 
 describe('chunkForRequest', () => {
@@ -206,5 +219,17 @@ describe('registerRemoteSignalsHook', () => {
     expect(warn).toHaveBeenCalled()
     expect(registerRemoteSignalsHook({ FEDIPONICS_API_KEY: 'fps_x', INSTANCE_DOMAIN: 'self.example' })).toBe(true)
     expect(getScannerScoringHook()).not.toBeNull()
+  })
+
+  it('tells the settings page whether a key is set, with no calls made yet', async () => {
+    // A fresh copy: registering is once per process, and earlier tests registered one.
+    vi.resetModules()
+    const fresh = await import('./signals-remote-hook.js')
+    expect(fresh.registerRemoteSignalsHook({})).toBe(false)
+    expect(fresh.getRemoteSignalsStatus()).toEqual({ configured: false, calls: {} })
+    fresh.registerRemoteSignalsHook({ FEDIPONICS_API_KEY: 'fps_x', INSTANCE_DOMAIN: 'self.example' })
+    expect(fresh.getRemoteSignalsStatus()).toEqual({ configured: true, calls: {} })
+    const { setScannerScoringHook: clear } = await import('./scanner-hooks.js')
+    clear(null)
   })
 })

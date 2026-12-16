@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { ipBucket, scoreIpSignals, sharedIpScore, recentAbuseWeight, countryLookupIps } from './scanner-scoring-ip.js'
+import {
+  ipBucket, ipSubnet, addToSubnetBatch, scoreIpSignals, sharedIpScore, recentAbuseWeight, countryLookupIps, type SubnetBatch,
+} from './scanner-scoring-ip.js'
 import { MAX_COUNTRY_LOOKUP_IPS } from '../shared/scanner-defaults.js'
 import { DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { IpqsIpResult } from './scanner-dns.js'
@@ -601,5 +603,85 @@ describe('scoreIpSignals — multipleCountries', () => {
   it('does not fire when disabled or unconfigured', () => {
     expect(score(['US', 'DE', 'RU'], { multipleCountries: { enabled: false, bands: BANDS } }).score).toBe(0)
     expect(score(['US', 'DE', 'RU'], {}).score).toBe(0)
+  })
+})
+
+describe('ipSubnet', () => {
+  it('groups IPv4 by /24 and IPv6 by /48', () => {
+    expect(ipSubnet('203.0.113.77')).toBe('203.0.113.0/24')
+    expect(ipSubnet('2405:201:5c03:16e:31ab:c65f:ad25:e484')).toBe('2405:201:5c03::/48')
+    expect(ipSubnet('2405:201:5c03::1')).toBe('2405:201:5c03::/48')
+  })
+
+  it('returns null for anything it cannot parse, including IPv4-mapped IPv6', () => {
+    expect(ipSubnet('300.1.2.3')).toBeNull()
+    expect(ipSubnet('1.2.3')).toBeNull()
+    expect(ipSubnet('::ffff:1.2.3.4')).toBeNull()
+    expect(ipSubnet('not-an-ip')).toBeNull()
+  })
+})
+
+describe('scoreIpSignals — sharedSubnet', () => {
+  const config = {
+    ...Object.fromEntries(Object.entries(DEFAULT_IP_SIGNALS).map(([k, v]) => [k, { ...v, enabled: false }])),
+    sharedSubnet: { enabled: true, score: 20 },
+  } as typeof DEFAULT_IP_SIGNALS
+
+  function batchOf(accounts: Record<string, string[]>): SubnetBatch {
+    const batch: SubnetBatch = new Map()
+    for (const [id, ips] of Object.entries(accounts)) addToSubnetBatch(batch, id, ips)
+    return batch
+  }
+  function run(accountId: string, ips: string[], seenSubnets: SubnetBatch | undefined, ipSignalConfig = config) {
+    return scoreIpSignals({
+      ip: ips[0], uniqueIps: ips, isTorExit: false, ipqsIp: null, seenIps: new Map(), opts: {}, ipSignalConfig,
+      seenSubnets, accountId,
+    })
+  }
+  const pts = (r: ReturnType<typeof run>) => r.signals.find((s) => s.key === 'sharedSubnet')?.score ?? 0
+
+  it('scores half from 3 other accounts on different IPs in the /24, full from 5', () => {
+    const accounts = (n: number) => Object.fromEntries(Array.from({ length: n + 1 }, (_, i) => [`a${i}`, [`203.0.113.${i + 1}`]]))
+    expect(pts(run('a0', ['203.0.113.1'], batchOf(accounts(2))))).toBe(0)
+    const r = run('a0', ['203.0.113.1'], batchOf(accounts(3)))
+    expect(pts(r)).toBe(10)
+    expect(r.reasons).toEqual(['IP subnet 203.0.113.0/24 used by 3 other accounts on a different IP in this scan batch (+10)'])
+    expect(pts(run('a0', ['203.0.113.1'], batchOf(accounts(5))))).toBe(20)
+  })
+
+  it('leaves accounts on the very same IP to sharedIp', () => {
+    const batch = batchOf({ a0: ['203.0.113.1'], a1: ['203.0.113.1'], a2: ['203.0.113.1'], a3: ['203.0.113.1'] })
+    expect(pts(run('a0', ['203.0.113.1'], batch))).toBe(0)
+  })
+
+  it('leaves an account that shares any exact IP to sharedIp, even if it also used other addresses here', () => {
+    const batch = batchOf({
+      a0: ['203.0.113.11'], b: ['203.0.113.11', '203.0.113.12'], c: ['203.0.113.13'], d: ['203.0.113.14'],
+    })
+    // b shares .11 with a0, so only c and d count: below the first tier.
+    expect(pts(run('a0', ['203.0.113.11'], batch))).toBe(0)
+    // The same IP shared in another subnet still keeps b out.
+    const elsewhere = batchOf({
+      a0: ['198.51.100.1', '203.0.113.11'], b: ['198.51.100.1', '203.0.113.12'], c: ['203.0.113.13'], d: ['203.0.113.14'],
+    })
+    expect(pts(run('a0', ['198.51.100.1', '203.0.113.11'], elsewhere))).toBe(0)
+  })
+
+  it('counts an account once however many addresses it used in the subnet', () => {
+    const batch = batchOf({ a0: ['203.0.113.1'], a1: ['203.0.113.2', '203.0.113.3', '203.0.113.4', '203.0.113.5'] })
+    expect(pts(run('a0', ['203.0.113.1'], batch))).toBe(0)
+  })
+
+  it('groups IPv6 by /48 across different /64s', () => {
+    const batch = batchOf({
+      a0: ['2001:db8:1:1::1'], a1: ['2001:db8:1:2::1'], a2: ['2001:db8:1:3::1'], a3: ['2001:db8:1:4::1'],
+    })
+    expect(pts(run('a0', ['2001:db8:1:1::1'], batch))).toBe(10)
+  })
+
+  it('does nothing when disabled or without a batch', () => {
+    const batch = batchOf({ a0: ['203.0.113.1'], a1: ['203.0.113.2'], a2: ['203.0.113.3'], a3: ['203.0.113.4'] })
+    expect(pts(run('a0', ['203.0.113.1'], batch, { ...config, sharedSubnet: { enabled: false, score: 20 } }))).toBe(0)
+    expect(pts(run('a0', ['203.0.113.1'], undefined))).toBe(0)
   })
 })

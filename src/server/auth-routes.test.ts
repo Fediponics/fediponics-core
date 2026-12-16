@@ -420,6 +420,62 @@ describe('POST /auth/login — SSRF guards on user-supplied instance hostname', 
   })
 })
 
+// The sign-in route's own checks, before it talks to the host at all: other
+// tests use an exempt test instance, which skips them.
+describe('POST /auth/login — refuses unsafe instance URLs before contacting them', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  async function attempt(instance: string) {
+    // Multi-tenant, as hosted: no single-instance lock to refuse these first.
+    const env = await loadApp({ multiTenant: true })
+    const rawDb = (await import('./db/index.js')).default
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const res = await request(env.app).post('/auth/login').set('x-requested-with', 'test').send({ instance })
+    const stored = rawDb.prepare('SELECT COUNT(*) AS n FROM instances').get() as { n: number }
+    const pending = rawDb.prepare('SELECT COUNT(*) AS n FROM pending_oauth_states').get() as { n: number }
+    return { res, stored: stored.n, pending: pending.n, fetched: fetchSpy.mock.calls.length }
+  }
+
+  it('refuses a plain HTTP instance', async () => {
+    const r = await attempt('http://plain.social')
+    expect(r.res.status).toBe(400)
+    expect(r.res.body.error).toBe('Instance URL must use HTTPS')
+    expect(r).toMatchObject({ stored: 0, pending: 0, fetched: 0 })
+  })
+
+  it.each(['https://10.0.0.5', 'https://169.254.169.254', 'https://localhost'])('refuses the private host %s', async (instance) => {
+    const r = await attempt(instance)
+    expect(r.res.status).toBe(400)
+    expect(r.res.body.error).toBe('Invalid instance URL')
+    expect(r).toMatchObject({ stored: 0, pending: 0, fetched: 0 })
+  })
+
+  it('refuses a public-looking name that resolves to a private address', async () => {
+    const lookup = vi.spyOn(dnsPromises, 'lookup').mockResolvedValue([{ address: '192.168.1.10', family: 4 }] as unknown as dns.LookupAddress)
+    const r = await attempt('https://sneaky.example')
+    expect(lookup).toHaveBeenCalledWith('sneaky.example', expect.objectContaining({ all: true }))
+    expect(r.res.status).toBe(400)
+    expect(r.res.body.error).toBe('Invalid instance URL')
+    expect(r).toMatchObject({ stored: 0, pending: 0, fetched: 0 })
+  })
+
+  it('lets the same name through this check when it resolves to a public address', async () => {
+    vi.spyOn(dnsPromises, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as unknown as dns.LookupAddress)
+    // The connect-time lookup then answers privately, so registering the app is blocked
+    // at the socket and nothing leaves the test.
+    vi.spyOn(dns, 'lookup').mockImplementation(
+      ((_h: string, opts: dns.LookupOptions, cb: (...a: unknown[]) => void) => {
+        if (opts.all) cb(null, [{ address: '127.0.0.1', family: 4 }])
+        else cb(null, '127.0.0.1', 4)
+      }) as unknown as typeof dns.lookup,
+    )
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const r = await attempt('https://sneaky.example')
+    expect(r.res.body.error).not.toBe('Invalid instance URL')
+    expect(r.stored).toBe(0)
+  })
+})
+
 // Sign-in must not be startable from another site: a cross-site GET could
 // run the whole flow against an attacker-run Mastodon that approves
 // instantly, signing the victim into the attacker's account (login CSRF).
