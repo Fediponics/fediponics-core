@@ -44,6 +44,7 @@ import { migration as migration042 } from './042-scanner-last-listed-at.js'
 import { migration as migration043 } from './043-pin-fallback-tokens.js'
 import { migration as migration044 } from './044-pins-outlive-sign-out.js'
 import { migration as migration045 } from './045-timeline-scan-instance-ephemeral.js'
+import { migration as migration046 } from './046-timeline-scan-author-signals.js'
 
 export const migrations: IMigration[] = [
   migration001,
@@ -91,4 +92,5 @@ export const migrations: IMigration[] = [
   migration043,
   migration044,
   migration045,
+  migration046,
 ]
