@@ -25,6 +25,7 @@ import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices
 import SharedSignalsStatus from './scanner/SharedSignalsStatus.tsx'
 import { ScannerStatusPill } from './scanner/ScannerStatusPill.tsx'
 import { ScanAlertsPanel } from './scanner/ScanAlertsPanel.tsx'
+import { RecentRunsPanel } from './scanner/RecentRunsPanel.tsx'
 import { QuickStartGuide } from './scanner/QuickStartGuide.tsx'
 import { AutoScanCard } from './scanner/AutoScanCard.tsx'
 import { ActionRulesSection } from './scanner/ActionRulesSection.tsx'
@@ -399,6 +400,7 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
       {/* Scan alerts — real errors and service warnings */}
       <ScanAlertsPanel config={config} isRateLimited={isRateLimited} onClear={clearAlerts} />
+      <RecentRunsPanel runs={config.recent_runs} />
 
       {guideOpen && (
         <QuickStartGuide

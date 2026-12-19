@@ -3,6 +3,7 @@ import { getAppSetting } from './db/app-settings.js'
 import { broadcastConfig } from './scanner-sse.js'
 import { getScannerEntitlements, applyCustomListEntitlement, effectiveIntervalMinutes } from './entitlements-hooks.js'
 import type { InstanceScannerState } from './scanner-types.js'
+import { RECENT_RUNS_LIMIT, type RecentScanRun } from '../shared/scanner-run-history.js'
 
 const instanceStates = new Map<string, InstanceScannerState>()
 
@@ -13,6 +14,8 @@ export function getState(instanceId: string): InstanceScannerState {
       lastRunAt: null,
       lastRunAccountsChecked: 0,
       lastRunError: null,
+      lastRunErrorAt: null,
+      recentRuns: [],
       isScanning: false,
       isDryRunning: false,
       rateLimitedUntil: null,
@@ -34,9 +37,19 @@ export function getScannerState(instanceId: string) {
   }
 }
 
+export function setRunError(state: InstanceScannerState, message: string | null): void {
+  state.lastRunError = message
+  state.lastRunErrorAt = message ? new Date() : null
+}
+
+export function recordRecentRun(state: InstanceScannerState, run: Omit<RecentScanRun, 'at'>): void {
+  state.recentRuns.unshift({ at: new Date().toISOString(), ...run })
+  if (state.recentRuns.length > RECENT_RUNS_LIMIT) state.recentRuns.length = RECENT_RUNS_LIMIT
+}
+
 export function clearScannerError(instanceId: string): void {
   const state = instanceStates.get(instanceId)
-  if (state) state.lastRunError = null
+  if (state) setRunError(state, null)
 }
 
 export function buildScannerStatePayload(instanceId: string) {
@@ -68,6 +81,8 @@ export function buildScannerStatePayload(instanceId: string) {
     last_run_at: state.lastRunAt?.toISOString() ?? (config.last_run_at != null ? new Date(config.last_run_at * 1000).toISOString() : null),
     last_run_accounts_checked: state.lastRunAccountsChecked,
     last_run_error: state.lastRunError,
+    last_run_error_at: state.lastRunErrorAt?.toISOString() ?? null,
+    recent_runs: state.recentRuns,
     rate_limited_until: state.rateLimitedUntil?.toISOString() ?? null,
     orphan_token_count,
     ip_reputation_vendor,

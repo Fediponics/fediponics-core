@@ -12,7 +12,7 @@ import { buildScoringOptions, getActiveIpReputationConfig, getSfsRegion } from '
 import { getScannerEntitlements, getEntitledScoringConfig, effectiveIntervalMinutes } from './entitlements-hooks.js'
 import type { ScannerConfig } from './db/scanner-config.js'
 import type { DryRunEntry, ScanRunResult } from './scanner-types.js'
-import { getState, broadcastState, isScannerGloballyDisabled } from './scanner-state.js'
+import { getState, broadcastState, isScannerGloballyDisabled, setRunError, recordRecentRun } from './scanner-state.js'
 import { approveHeldReason, approveHoldsFor, restrictedWhilePending, frozenByModerator, isNegativeAction, statusAfterAction } from './scanner-run-helpers.js'
 import { type AdminAccount, type Action, type LadderAction, type AccountStatus, buildPreviewEntry, applyAccountAction, decideAction, skipForAssignedRole, actionedWithoutHook, resolveActionedInviterIds, reversalActionToRecord, mapWithConcurrency, scoreAccountForPreview, combineScore } from './scanner-run-helpers.js'
 import { wasReversed, retractReversals } from './scanner-reversals.js'
@@ -21,6 +21,7 @@ import { INTERACTIVE_RESERVE, SCAN_CONCURRENCY, SCANNER_MASTODON_TIMEOUT_MS, STA
 import { fetchActiveMonth } from './mastodon-instance.js'
 import { DEFAULT_ACTIVITY_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { ScannerAction, ScannerActionTrigger } from '../shared/scanner-action-types.js'
+import type { RecentScanRun } from '../shared/scanner-run-history.js'
 
 export type { DryRunEntry, ScanRunResult } from './scanner-types.js'
 export { getScannerState, clearScannerError, buildScannerStatePayload, isScannerGloballyDisabled, willDeleteTokenOnLogout, withTokenFate, broadcastState } from './scanner-state.js'
@@ -160,7 +161,7 @@ function recordScopeErrorOutcome(instanceId: string, scopeErrorSeen: boolean, us
 
   disableScanner(instanceId)
   state.scopeErrorStreak = 0
-  state.lastRunError = SCOPE_ERROR_DISABLED_MESSAGE
+  setRunError(state, SCOPE_ERROR_DISABLED_MESSAGE)
   console.warn(`[scanner:${instanceId}] Disabling scanner — token lacks admin:write scope (confirmed on ${SCOPE_ERROR_STREAK_THRESHOLD} consecutive runs)`)
   return SCOPE_ERROR_DISABLED_MESSAGE
 }
@@ -403,8 +404,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
   // Before the lock: broadcastState creates a config row, which a deleted instance can't have.
   const instance = getInstanceById(instanceId)
   if (!instance) {
-    state.lastRunError = 'Instance not found'
-    return { ...empty, error: state.lastRunError }
+    setRunError(state, 'Instance not found')
+    return { ...empty, error: 'Instance not found' }
   }
 
   // Claim the lock synchronously (before any await) so concurrent callers can't both pass the check.
@@ -418,10 +419,20 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
   broadcastState(instanceId)
 
   const warnings: string[] = []
+  const logRun = (result: ScanRunResult): ScanRunResult => {
+    if (!dryRun) {
+      recordRecentRun(state, {
+        kind: 'recent', trigger: options.trigger ?? null, ok: !result.error,
+        checked: result.checked, actioned: result.actioned, error: result.error ?? null,
+      })
+    }
+    return result
+  }
 
   try {
     if (state.rateLimitedUntil) {
       // A targeted scan may have hit the limit, so say why nothing ran.
+      // Not logged: repeated skips during the window would push real failures out of the list.
       if (Date.now() < state.rateLimitedUntil.getTime()) return { ...empty, error: RATE_LIMITED_ERROR }
       // Window has reset — clear it so the state payload stops broadcasting a
       // stale timestamp.
@@ -430,8 +441,9 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
 
     const access_token = accessTokenFor(instanceId, options)
     if (!access_token) {
-      state.lastRunError = noScannerAccountMessage(instanceId)
-      return { ...empty, error: state.lastRunError }
+      const error = noScannerAccountMessage(instanceId)
+      setRunError(state, error)
+      return logRun({ ...empty, error })
     }
 
     const { instance_url } = instance
@@ -439,7 +451,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     // Opportunistically keep the admin instances page's active-users count fresh.
     void maybeRefreshActiveUsers(instanceId, instance_url)
 
-    state.lastRunError = null
+    setRunError(state, null)
 
     let config = options.configOverride ?? getOrCreateScannerConfig(instanceId)
     const scope: DryRunScope = dryRun ? options.scope ?? 'recent' : 'recent'
@@ -500,7 +512,8 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     const rl = getRateLimitForToken(access_token)
     if (rl && rl.remaining < needed) {
       state.rateLimitedUntil = new Date(rl.reset)
-      state.lastRunError = `Rate limit budget too low to scan ${toScore.length} accounts (${rl.remaining} of ${rl.limit} remaining, ${needed} needed). Scanner deferred until window reset.`
+      const error = `Rate limit budget too low to scan ${toScore.length} accounts (${rl.remaining} of ${rl.limit} remaining, ${needed} needed). Scanner deferred until window reset.`
+      setRunError(state, error)
       console.warn(`[scanner:${instanceId}] Deferring — only ${rl.remaining} requests remain, need ${needed}`)
       // Persist the deferral so it survives a restart and shows in the run
       // warnings banner, not just the in-memory lastRunError. Onboarding
@@ -511,7 +524,7 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
       if (!dryRun) {
         setScannerLastRunWarnings(instanceId, [`Scan deferred this cycle: only ${rl.remaining} of ${rl.limit} API requests remained, ${needed} needed to scan ${toScore.length} accounts. If onboarding shares this token, give one of them a dedicated account to stop them competing. Resumes after the rate-limit window resets.`])
       }
-      return { ...empty, error: state.lastRunError }
+      return logRun({ ...empty, error })
     }
 
     // A narrowed listing skews batch-wide signals (an IP filter makes every IP shared).
@@ -714,15 +727,15 @@ export async function runScan(instanceId: string, dryRun = false, options: RunSc
     console.log(
       `[scanner:${instanceId}] ${dryRun ? 'DRY RUN' : 'Checked'} ${toScore.length} accounts, ${dryRun ? 'would action' : 'actioned'} ${actioned}`
     )
-    return {
+    return logRun({
       checked: toScore.length, actioned, dry_run: dryRun, preview,
       ipqs_api_calls: ipqsApiCalls, ipqs_cache_hits: ipqsCacheHits, service_errors: serviceErrors,
       warnings: warnings.length > 0 ? warnings : undefined,
-    }
+    })
   } catch (err) {
     const errorMsg = scanErrorMessage(instanceId, err)
-    state.lastRunError = errorMsg
-    return { ...empty, error: errorMsg }
+    setRunError(state, errorMsg)
+    return logRun({ ...empty, error: errorMsg })
   } finally {
     if (dryRun) state.isDryRunning = false
     else state.isScanning = false
@@ -848,8 +861,24 @@ export async function runScanByHandles(instanceId: string, handles: string[], dr
   }
   state.isScanning = true
   broadcastState(instanceId)
+  const trigger = options.trigger ?? null
+  // Like runScan: a global switch-off is a quiet no-op, not a failed run.
+  const record = (run: Omit<RecentScanRun, 'at' | 'kind' | 'trigger'>) => {
+    if (!isScannerGloballyDisabled()) recordRecentRun(state, { kind: 'handles', trigger, ...run })
+  }
   try {
-    return await runScanByHandlesUnlocked(instanceId, handles, dryRun, options)
+    const result = await runScanByHandlesUnlocked(instanceId, handles, dryRun, options)
+    // Early-outs (no token, no valid handles) report through service_errors with nothing checked.
+    const error = result.error ?? (result.checked === 0 ? result.service_errors?.[0] ?? null : null)
+    // Only hard errors raise the alert; a handle that wasn't found is not a scanner fault.
+    if (result.error) setRunError(state, result.error)
+    record({ ok: !error, checked: result.checked, actioned: result.actioned, error })
+    return result
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err)
+    setRunError(state, error)
+    record({ ok: false, checked: 0, actioned: 0, error })
+    throw err
   } finally {
     state.isScanning = false
     broadcastState(instanceId)

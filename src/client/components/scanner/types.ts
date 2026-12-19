@@ -2,6 +2,7 @@ import type { UsernameSignalsConfig, EmailSignalsConfig, AccountSignalsConfig, A
 import type { FraudBand, CountryEntry } from '../../../shared/scanner-defaults.ts'
 import type { DomainDnsResult } from '../../../shared/scanner-dns-types.ts'
 import type { IpReputationResult, EmailReputationResult } from '../../../shared/scanner-reputation-types.ts'
+import type { RecentScanRun } from '../../../shared/scanner-run-history.ts'
 export type { IpReputationResult, EmailReputationResult }
 
 export type IpqsEmailState = {
@@ -39,6 +40,8 @@ export interface ScannerConfig {
   last_run_at: string | null
   last_run_accounts_checked: number
   last_run_error: string | null
+  last_run_error_at?: string | null
+  recent_runs?: RecentScanRun[]
   rate_limited_until: string | null
   last_run_checked: number | null
   last_run_actioned: number | null

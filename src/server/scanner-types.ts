@@ -1,6 +1,7 @@
 import type { ScoredSignal } from '../shared/scanner-action-types.js'
 import type { CustomKeywordGroupTargets } from '../shared/scanner-defaults.js'
 import type { CompiledKeywordPattern } from '../shared/scanner-regex.js'
+import type { RecentScanRun } from '../shared/scanner-run-history.js'
 export type { ScoredSignal }
 
 export interface AdminAccount {
@@ -78,6 +79,10 @@ export interface InstanceScannerState {
   lastRunAt: Date | null
   lastRunAccountsChecked: number
   lastRunError: string | null
+  // When lastRunError was set; lastRunAt only moves on a successful run.
+  lastRunErrorAt: Date | null
+  // Newest first, capped at RECENT_RUNS_LIMIT; real runs only.
+  recentRuns: RecentScanRun[]
   isScanning: boolean
   isDryRunning: boolean
   rateLimitedUntil: Date | null

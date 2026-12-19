@@ -285,6 +285,50 @@ describe('runScanByHandles', () => {
       expect(result.error).toMatch(/429/)
       expect(result.checked).toBe(0)
       expect(getState(instanceId).rateLimitedUntil).not.toBeNull()
+      expect(getState(instanceId).recentRuns).toEqual([expect.objectContaining({ kind: 'handles', ok: false, error: result.error })])
+      // A hard failure raises the scanner alert too, with its own time.
+      expect(getState(instanceId).lastRunError).toBe(result.error)
+      expect(getState(instanceId).lastRunErrorAt).toBeInstanceOf(Date)
+    })
+
+    it('lists a handle that was not found as failed without raising the scanner alert', async () => {
+      const { instanceId, runScanByHandles, getState } = await setup()
+      vi.stubGlobal('fetch', mockFetch([
+        { match: '/api/v1/instance', status: 200, body: { languages: ['en'] } },
+        { match: '/api/v1/admin/accounts?username=', status: 200, body: [] },
+      ]))
+
+      await runScanByHandles(instanceId, ['ghost'], false)
+
+      expect(getState(instanceId).recentRuns).toEqual([expect.objectContaining({ ok: false, error: '@ghost: Not found' })])
+      expect(getState(instanceId).lastRunError).toBeNull()
+    })
+
+    it('records nothing while scanning is switched off globally', async () => {
+      const { instanceId, runScanByHandles, getState } = await setup()
+      const { setAppSetting } = await import('./db/app-settings.js')
+      setAppSetting('bot_scanner_disabled', 'true')
+      const account = makeAccount()
+      vi.stubGlobal('fetch', mockFetch(routesFor(account)))
+
+      await runScanByHandles(instanceId, [account.username], false, { trigger: 'webhook' })
+
+      expect(getState(instanceId).recentRuns).toHaveLength(0)
+      expect(getState(instanceId).lastRunError).toBeNull()
+    })
+
+    it('records real runs in recent runs with their trigger, but not dry runs', async () => {
+      const { instanceId, runScanByHandles, getState } = await setup()
+      const account = makeAccount()
+      vi.stubGlobal('fetch', mockFetch(routesFor(account)))
+
+      await runScanByHandles(instanceId, [account.username], true)
+      expect(getState(instanceId).recentRuns).toHaveLength(0)
+
+      await runScanByHandles(instanceId, [account.username], false, { trigger: 'webhook' })
+      expect(getState(instanceId).recentRuns).toEqual([
+        expect.objectContaining({ kind: 'handles', trigger: 'webhook', ok: true, checked: 1, error: null }),
+      ])
     })
 
     it('stops on a 429 from the instance lookup instead of carrying on', async () => {
