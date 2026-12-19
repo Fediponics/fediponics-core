@@ -3,17 +3,18 @@ import { useState } from 'react'
 // Shared collapsible-row chrome (chevron button + summary line + expandable
 // body) used by the scan-result detail panels — DNS, IP reputation, email
 // reputation — so their expand/collapse behavior and styling can't drift.
-export function CollapsiblePanel({ title, summary, compact, bodyClassName, onOpen, children }: {
+export function CollapsiblePanel({ title, summary, compact, defaultOpen = false, bodyClassName, onOpen, children }: {
   title: React.ReactNode
   summary: React.ReactNode
   compact?: boolean
+  defaultOpen?: boolean
   bodyClassName?: string
   // Fired each time the panel transitions from collapsed to expanded. Lets callers
   // lazily load detail (e.g. an account's IP history) only once the user opens the panel.
   onOpen?: () => void
   children: React.ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const wrapperClass = compact
     ? 'border border-gray-200 rounded-md bg-white'
     : 'border-t border-gray-100 bg-gray-50'

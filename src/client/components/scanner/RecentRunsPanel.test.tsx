@@ -1,16 +1,34 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { RecentRunsPanel } from './RecentRunsPanel.tsx'
+import { RecentRunsPanel, recentRunsVisible } from './RecentRunsPanel.tsx'
 import type { RecentScanRun } from '../../../shared/scanner-run-history.ts'
 
 const ok: RecentScanRun = { at: '2026-12-19T09:00:00.000Z', kind: 'recent', trigger: 'interval', ok: true, checked: 5, actioned: 0, error: null }
 const failed: RecentScanRun = { ...ok, at: '2026-12-19T08:55:00.000Z', ok: false, checked: 0, error: 'Mastodon API timed out after 20s' }
 
 describe('RecentRunsPanel', () => {
-  it('renders nothing with no runs', () => {
-    const { container } = render(<RecentRunsPanel runs={[]} />)
-    expect(container).toBeEmptyDOMElement()
+  it('says so when no runs have been recorded', () => {
+    render(<RecentRunsPanel runs={[]} defaultOpen />)
+    expect(screen.getByText('No runs yet since the last restart.')).toBeInTheDocument()
+  })
+
+  it('starts expanded with defaultOpen', () => {
+    render(<RecentRunsPanel runs={[ok]} defaultOpen />)
+    expect(screen.getByText('Checked 5, actioned 0')).toBeInTheDocument()
+  })
+
+  describe('recentRunsVisible', () => {
+    it('shows only after a failed run unless toggled', () => {
+      expect(recentRunsVisible([ok], null)).toBe(false)
+      expect(recentRunsVisible([ok, failed], null)).toBe(true)
+      expect(recentRunsVisible([], null)).toBe(false)
+    })
+
+    it('follows the toggle either way', () => {
+      expect(recentRunsVisible([ok], true)).toBe(true)
+      expect(recentRunsVisible([ok, failed], false)).toBe(false)
+    })
   })
 
   it('summarises the runs and failures while collapsed', () => {

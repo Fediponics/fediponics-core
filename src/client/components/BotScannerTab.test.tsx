@@ -145,6 +145,26 @@ describe('BotScannerTab — loading & status', () => {
     expect(await screen.findByText('Running')).toBeInTheDocument()
   })
 
+  const run = { at: '2026-12-19T09:00:00.000Z', kind: 'recent' as const, trigger: 'interval' as const, ok: true, checked: 5, actioned: 0, error: null }
+
+  it('hides Recent runs when every run succeeded; the status pill shows and hides it', async () => {
+    await renderTab(defaultConfig({ enabled: true, recent_runs: [run] }))
+    expect(screen.queryByText('Recent runs')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Running' }))
+    expect(screen.getByText('Checked 5, actioned 0')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Running' }))
+    expect(screen.queryByText('Recent runs')).not.toBeInTheDocument()
+  })
+
+  it('shows Recent runs on its own, collapsed, after a failed run', async () => {
+    await renderTab(defaultConfig({ enabled: true, recent_runs: [{ ...run, ok: false, error: 'timed out' }, run] }))
+    expect(screen.getByText('Recent runs')).toBeInTheDocument()
+    expect(screen.queryByText('timed out')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Running' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('shows the quick start guide by default and dismisses it to localStorage', async () => {
     await renderTab(defaultConfig())
     expect(screen.getByText('Quick start')).toBeInTheDocument()
