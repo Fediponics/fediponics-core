@@ -280,6 +280,13 @@ describe('scoreSimilarUsernames', () => {
     expect(r.reasons[0]).toBe('Username similar to 4 other accounts in this scan batch (@victorinno2, @victorinno3, @victorinno4, +1 more) (+20)')
   })
 
+  it('scores large clusters higher with the default tiers', () => {
+    const batch = [11, 14, 17, 22, 26, 28, 32, 33, 35, 36, 38].map((n) => `namo${n}lotus`)
+    expect(scoreSimilarUsernames('namo14lotus', batch, { enabled: true, score: 20 }).score).toBe(35)
+    const big = Array.from({ length: 16 }, (_, n) => `namo${n + 10}lotus`)
+    expect(scoreSimilarUsernames('namo10lotus', big, { enabled: true, score: 20 }).score).toBe(50)
+  })
+
   it('scores nothing when disabled or alone', () => {
     expect(scoreSimilarUsernames('victorinnoent', ['victorinnoent', 'victorinnocen'], { enabled: false, score: 20 }).score).toBe(0)
     expect(scoreSimilarUsernames('victorinnoent', ['victorinnoent'], check).score).toBe(0)

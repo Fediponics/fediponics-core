@@ -37,24 +37,25 @@ export function isMatchTierArray(v: unknown): v is MatchTier[] {
 }
 
 export interface TieredSignalCheck extends SignalCheck {
-  matchTiers?: MatchTier[] | null  // absent = half score at the first default count, full at the second; null on save = reset
+  matchTiers?: MatchTier[] | null  // absent = MATCH_TIER_DEFAULTS scaled by score; null on save = reset
 }
 
-// Batch signals scored by match tiers: [half-score count, full-score count] of other accounts.
-export const MATCH_TIER_DEFAULT_COUNTS = {
-  similarUsername: [2, 4],
-  usernameTemplate: [2, 4],
-  sharedDisplayName: [1, 2],
-  inviteRequestDuplicate: [1, 2],
-  inviteRequestNearDuplicate: [1, 2],
-  sharedMailbox: [1, 2],
-  sharedEmailDomain: [3, 5],
-  sharedSubnet: [3, 5],
-} as const satisfies Record<string, readonly [number, number]>
-export type MatchTierSignalKey = keyof typeof MATCH_TIER_DEFAULT_COUNTS
+// Batch signals' default tiers: [count of other accounts, fraction of the signal's score].
+// Large look-alike username clusters keep climbing past the full score.
+export const MATCH_TIER_DEFAULTS = {
+  similarUsername: [[2, 0.5], [4, 1], [8, 1.75], [15, 2.5]],
+  usernameTemplate: [[2, 0.5], [4, 1]],
+  sharedDisplayName: [[1, 0.5], [2, 1]],
+  inviteRequestDuplicate: [[1, 0.5], [2, 1]],
+  inviteRequestNearDuplicate: [[1, 0.5], [2, 1]],
+  sharedMailbox: [[1, 0.5], [2, 1]],
+  sharedEmailDomain: [[3, 0.5], [5, 1]],
+  sharedSubnet: [[3, 0.5], [5, 1]],
+} as const satisfies Record<string, readonly (readonly [number, number])[]>
+export type MatchTierSignalKey = keyof typeof MATCH_TIER_DEFAULTS
 
 export function isMatchTierSignal(key: string): key is MatchTierSignalKey {
-  return Object.prototype.hasOwnProperty.call(MATCH_TIER_DEFAULT_COUNTS, key)
+  return Object.prototype.hasOwnProperty.call(MATCH_TIER_DEFAULTS, key)
 }
 
 // The score a match-tier signal ships with, which its default tiers derive from.
@@ -65,11 +66,12 @@ export function defaultMatchTierScore(key: MatchTierSignalKey): number {
   return groups.find((g) => key in g)![key].score
 }
 
-// Saved tiers when valid, else the signal's default half-then-full tiers.
+// Saved tiers when valid, else the signal's default tiers scaled by its score.
 export function effectiveMatchTiers(check: { score: number; matchTiers?: unknown }, key: MatchTierSignalKey): MatchTier[] {
   if (isMatchTierArray(check.matchTiers)) return check.matchTiers
-  const [half, full] = MATCH_TIER_DEFAULT_COUNTS[key]
-  return [{ count: half, score: Math.round(check.score * 0.5) }, { count: full, score: check.score }].filter((t) => t.score >= 1)
+  return MATCH_TIER_DEFAULTS[key]
+    .map(([count, fraction]) => ({ count, score: Math.min(100, Math.round(check.score * fraction)) }))
+    .filter((t) => t.score >= 1)
 }
 
 // Highest score among the tiers `matches` reaches; tiers don't stack.

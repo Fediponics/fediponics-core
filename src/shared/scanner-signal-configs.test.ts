@@ -18,7 +18,7 @@ import {
   effectiveMatchTiers,
   matchTierScore,
   validMatchTiers,
-  MATCH_TIER_DEFAULT_COUNTS,
+  MATCH_TIER_DEFAULTS,
   MAX_MATCH_TIERS,
   MATCH_TIER_COUNT_MAX,
 } from './scanner-signal-configs.js'
@@ -36,13 +36,23 @@ describe('match tiers', () => {
   it('derives each signal\'s default tiers from its score', () => {
     expect(effectiveMatchTiers({ score: 25 }, 'usernameTemplate')).toEqual([{ count: 2, score: 13 }, { count: 4, score: 25 }])
     expect(effectiveMatchTiers({ score: 30 }, 'sharedDisplayName')).toEqual([{ count: 1, score: 15 }, { count: 2, score: 30 }])
-    expect(effectiveMatchTiers({ score: 1 }, 'similarUsername')).toEqual([{ count: 2, score: 1 }, { count: 4, score: 1 }])
+    expect(effectiveMatchTiers({ score: 1 }, 'similarUsername')).toEqual([
+      { count: 2, score: 1 }, { count: 4, score: 1 }, { count: 8, score: 2 }, { count: 15, score: 3 },
+    ])
     expect(effectiveMatchTiers({ score: 0 }, 'similarUsername')).toEqual([])
   })
 
+  it('keeps raising similar-username scores for large clusters, capped at 100', () => {
+    expect(effectiveMatchTiers({ score: 20 }, 'similarUsername')).toEqual([
+      { count: 2, score: 10 }, { count: 4, score: 20 }, { count: 8, score: 35 }, { count: 15, score: 50 },
+    ])
+    expect(effectiveMatchTiers({ score: 60 }, 'similarUsername').map((t) => t.score)).toEqual([30, 60, 100, 100])
+  })
+
   it('ignores invalid saved tiers', () => {
-    expect(effectiveMatchTiers({ score: 20, matchTiers: [{ count: 0, score: 5 }] }, 'similarUsername')).toEqual([{ count: 2, score: 10 }, { count: 4, score: 20 }])
-    expect(effectiveMatchTiers({ score: 20, matchTiers: null }, 'similarUsername')).toEqual([{ count: 2, score: 10 }, { count: 4, score: 20 }])
+    const defaults = effectiveMatchTiers({ score: 20 }, 'similarUsername')
+    expect(effectiveMatchTiers({ score: 20, matchTiers: [{ count: 0, score: 5 }] }, 'similarUsername')).toEqual(defaults)
+    expect(effectiveMatchTiers({ score: 20, matchTiers: null }, 'similarUsername')).toEqual(defaults)
   })
 
   it('scores the highest tier reached, in any order, and 0 below every tier', () => {
@@ -67,7 +77,7 @@ describe('match tiers', () => {
       ...Object.keys(DEFAULT_USERNAME_SIGNALS), ...Object.keys(DEFAULT_EMAIL_SIGNALS),
       ...Object.keys(DEFAULT_ACCOUNT_SIGNALS), ...Object.keys(DEFAULT_ACTIVITY_SIGNALS), ...Object.keys(DEFAULT_IP_SIGNALS),
     ])
-    for (const key of Object.keys(MATCH_TIER_DEFAULT_COUNTS)) expect(allKeys.has(key), key).toBe(true)
+    for (const key of Object.keys(MATCH_TIER_DEFAULTS)) expect(allKeys.has(key), key).toBe(true)
   })
 })
 
