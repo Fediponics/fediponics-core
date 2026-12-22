@@ -45,6 +45,8 @@ export interface TieredSignalCheck extends SignalCheck {
 export const MATCH_TIER_DEFAULTS = {
   similarUsername: [[2, 0.5], [4, 1], [8, 1.75], [15, 2.5]],
   usernameTemplate: [[2, 0.5], [4, 1]],
+  // At score 30: matches similarUsername's 10/20 for small clusters, then 45/60.
+  numberedUsername: [[2, 1 / 3], [4, 2 / 3], [8, 1.5], [15, 2]],
   sharedDisplayName: [[1, 0.5], [2, 1]],
   inviteRequestDuplicate: [[1, 0.5], [2, 1]],
   inviteRequestNearDuplicate: [[1, 0.5], [2, 1]],
@@ -174,6 +176,7 @@ export interface UsernameSignalsConfig {
   botPattern: SignalCheck     // FirstName_LastName or Name+NNxx templates
   similarUsername: SimilarUsernameSignalCheck // near-identical username elsewhere in this scan batch, scored by matchTiers
   usernameTemplate: UsernameTemplateSignalCheck // same prefix + random tail shape elsewhere in this scan batch, scored by matchTiers
+  numberedUsername: TieredSignalCheck // same letters, different digits elsewhere in this scan batch, scored by matchTiers
 }
 
 export interface EmailSignalsConfig {
@@ -322,6 +325,7 @@ export const DEFAULT_USERNAME_SIGNALS: UsernameSignalsConfig = {
   usernameTemplate: {
     enabled: true, score: 25, minTailLength: 8, maxPrefixLength: 6, prefixMatch: 'length', hexTails: true, digitTails: true,
   },
+  numberedUsername: { enabled: true, score: 30 },
 }
 
 export const DEFAULT_EMAIL_SIGNALS: EmailSignalsConfig = {

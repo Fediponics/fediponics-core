@@ -325,6 +325,12 @@ export function ScoringTestsSection(p: Props) {
               />
             )}
           </div>
+        ) : def.key === 'numberedUsername' ? (
+          <MatchTierRow
+            key={def.key} signalKey="numberedUsername" label={def.label} desc={def.desc} filterText={filterText}
+            check={p.usernameSignals.numberedUsername}
+            onChange={(numberedUsername) => p.setUsernameSignals({ ...p.usernameSignals, numberedUsername })}
+          />
         ) : (
           <SignalRow key={def.key} label={def.label} desc={def.desc} subtract={def.subtract} {...uSig(def.key)} filterText={filterText} />
         ))}

@@ -71,7 +71,8 @@ export const USERNAME_SIGS: KeyedSigDef<keyof UsernameSignalsConfig>[] = [
   { key: 'consonantRun', label: 'Long consonant run', desc: '5+ consecutive consonants in a row' },
   { key: 'botPattern', label: 'Bot name pattern', desc: 'Matches FirstName_LastName or Name+NNxx templates' },
   { key: 'similarUsername', label: 'Similar username in this batch', desc: 'Another account in this scan batch has a near-identical username (digits and underscores ignored; set the score per number of matching accounts, minimum length and strictness below)' },
-  { key: 'usernameTemplate', label: 'Same username template in this batch', desc: 'Another account in this scan batch has a short prefix and a random tail of the same length and kind (hex characters or digits), e.g. ms7788a59ecb77be6d / bp0cf710b58930f48a. Set the score per number of matching accounts, tail and prefix lengths, prefix matching and tail kinds below. When a username also matches "Similar username", only the higher score counts' },
+  { key: 'usernameTemplate', label: 'Same username template in this batch', desc: 'Another account in this scan batch has a short prefix and a random tail of the same length and kind (hex characters or digits), e.g. ms7788a59ecb77be6d / bp0cf710b58930f48a. Set the score per number of matching accounts, tail and prefix lengths, prefix matching and tail kinds below. When a username also matches "Similar username" or "Numbered username series", only the highest score counts' },
+  { key: 'numberedUsername', label: 'Numbered username series in this batch', desc: 'Another account in this scan batch has the same username apart from its numbers, e.g. namo35lotus / namo38lotus (underscores ignored, 6+ letters, and the numbers must differ). Set the score per number of matching accounts below. Only the highest of this, "Similar username" and "Same username template" counts' },
 ]
 
 export const DISPOSABLE_EMAIL_SIGS: KeyedSigDef<keyof EmailSignalsConfig>[] = [

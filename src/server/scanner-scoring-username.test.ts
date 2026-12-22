@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { scoreUsernameSignals, isSimilarUsername, scoreSimilarUsernames, scoreUsernameTemplates, usernameTemplate } from './scanner-scoring-username.js'
+import {
+  scoreUsernameSignals, isSimilarUsername, scoreSimilarUsernames, scoreUsernameTemplates, usernameTemplate, isNumberedUsernameMatch, scoreNumberedUsernames,
+} from './scanner-scoring-username.js'
 import { DEFAULT_USERNAME_SIGNALS } from '../shared/scanner-signal-configs.js'
 import type { UsernameSignalsConfig } from '../shared/scanner-signal-configs.js'
 
@@ -453,5 +455,52 @@ describe('scoreUsernameTemplates — options', () => {
   it('falls back to the defaults for invalid options', () => {
     const check = { enabled: true, score: 20, minTailLength: 99, maxPrefixLength: -1, prefixMatch: 'fuzzy', hexTails: 'yes', matchTiers: [{ count: 2, score: 20 }] } as never
     expect(scoreUsernameTemplates(ms[0], ms, check).score).toBe(20)
+  })
+})
+
+describe('isNumberedUsernameMatch', () => {
+  it('matches names that differ only in their digits or underscores', () => {
+    expect(isNumberedUsernameMatch('namo35lotus', 'namo38lotus')).toBe(true)
+    expect(isNumberedUsernameMatch('Namo35Lotus', 'namo_7_lotus')).toBe(true)
+    expect(isNumberedUsernameMatch('gardener1987', 'gardener42')).toBe(true)
+  })
+
+  it('needs different digits in both names and 6+ letters', () => {
+    expect(isNumberedUsernameMatch('namolotus', 'namo38lotus')).toBe(false)
+    expect(isNumberedUsernameMatch('namo_lotus', 'namolotus')).toBe(false)
+    expect(isNumberedUsernameMatch('namo35lotus', 'NAMO35LOTUS')).toBe(false)
+    expect(isNumberedUsernameMatch('namo35lotus', 'namo_35_lotus')).toBe(false)
+    expect(isNumberedUsernameMatch('anna1990', 'anna1992')).toBe(false)
+  })
+
+  it('does not match names whose letters differ', () => {
+    expect(isNumberedUsernameMatch('namo35lotus', 'namo38dharma')).toBe(false)
+    expect(isNumberedUsernameMatch('namo35lotus', 'namo38lotsu')).toBe(false)
+  })
+})
+
+describe('scoreNumberedUsernames', () => {
+  const check = { enabled: true, score: 30 }
+  const lotus = [11, 14, 17, 22, 26, 28, 32, 33, 35, 36, 38].map((n) => `namo${n}lotus`)
+
+  it('scores by default tiers and lists a few matches', () => {
+    const r = scoreNumberedUsernames('namo14lotus', lotus, check)
+    expect(r.score).toBe(45)
+    expect(r.signals).toEqual([{ key: 'numberedUsername', score: 45, detail: '10' }])
+    expect(r.reasons[0]).toBe('Username matches 10 other accounts in this scan batch except for its numbers (@namo11lotus, @namo17lotus, @namo22lotus, +7 more) (+45)')
+    expect(scoreNumberedUsernames('namo14lotus', lotus.slice(0, 3), check).score).toBe(10)
+    expect(scoreNumberedUsernames('namo14lotus', lotus.slice(0, 5), check).score).toBe(20)
+    expect(scoreNumberedUsernames('namo10lotus', Array.from({ length: 16 }, (_, n) => `namo${n + 10}lotus`), check).score).toBe(60)
+  })
+
+  it('uses saved tiers', () => {
+    expect(scoreNumberedUsernames('namo14lotus', lotus, { ...check, matchTiers: [{ count: 1, score: 70 }] }).score).toBe(70)
+  })
+
+  it('scores nothing when disabled, missing, alone or below every tier', () => {
+    expect(scoreNumberedUsernames('namo14lotus', lotus, { enabled: false, score: 30 }).score).toBe(0)
+    expect(scoreNumberedUsernames('namo14lotus', lotus, undefined).score).toBe(0)
+    expect(scoreNumberedUsernames('namo14lotus', ['namo14lotus'], check).score).toBe(0)
+    expect(scoreNumberedUsernames('namo14lotus', ['namo14lotus', 'namo11lotus'], check).score).toBe(0)
   })
 })

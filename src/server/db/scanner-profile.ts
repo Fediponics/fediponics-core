@@ -85,6 +85,7 @@ const SIGNAL_GROUPS: Array<{ configKey: SignalConfigKey; section: string; labels
       trailingDigits: 'Trailing digits', digitRatio: 'High digit ratio', vowelRatio: 'Low vowel ratio',
       hex: 'Hex/UUID-like username', length: 'Long username', consonantRun: 'Consonant run', botPattern: 'Bot name pattern',
       similarUsername: 'Similar username in batch', usernameTemplate: 'Username template in batch',
+      numberedUsername: 'Numbered username series in batch',
     },
   },
   {
