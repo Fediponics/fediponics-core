@@ -463,6 +463,8 @@ describe('isNumberedUsernameMatch', () => {
     expect(isNumberedUsernameMatch('namo35lotus', 'namo38lotus')).toBe(true)
     expect(isNumberedUsernameMatch('Namo35Lotus', 'namo_7_lotus')).toBe(true)
     expect(isNumberedUsernameMatch('gardener1987', 'gardener42')).toBe(true)
+    // Different numbers, though their digits run together the same.
+    expect(isNumberedUsernameMatch('namo1lotus23', 'namo12lotus3')).toBe(true)
   })
 
   it('needs different digits in both names and 6+ letters', () => {
@@ -471,6 +473,13 @@ describe('isNumberedUsernameMatch', () => {
     expect(isNumberedUsernameMatch('namo35lotus', 'NAMO35LOTUS')).toBe(false)
     expect(isNumberedUsernameMatch('namo35lotus', 'namo_35_lotus')).toBe(false)
     expect(isNumberedUsernameMatch('anna1990', 'anna1992')).toBe(false)
+    // The same number in another place isn't a series.
+    expect(isNumberedUsernameMatch('namo35lotus', 'namolotus35')).toBe(false)
+    expect(isNumberedUsernameMatch('gardener1', '1gardener')).toBe(false)
+    expect(isNumberedUsernameMatch('namo35lotus', 'namolotus36')).toBe(false)
+    // Zero padding is the same number.
+    expect(isNumberedUsernameMatch('gardener1', 'gardener01')).toBe(false)
+    expect(isNumberedUsernameMatch('gardener01', 'gardener02')).toBe(true)
   })
 
   it('does not match names whose letters differ', () => {

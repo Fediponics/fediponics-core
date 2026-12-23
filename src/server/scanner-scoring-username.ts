@@ -222,16 +222,16 @@ export function scoreSimilarUsernames(
 
 export const NUMBERED_USERNAME_MIN_LETTERS = 6
 
-// Same letters, different numbers (namo35lotus / namo38lotus): underscores
-// are ignored, and both names must contain a digit.
+// Same letters, different numbers in the same places (namo35lotus /
+// namo38lotus). Underscores are ignored; leading zeros don't make a new number.
 export function isNumberedUsernameMatch(a: string, b: string): boolean {
-  const la = a.toLowerCase()
-  const lb = b.toLowerCase()
-  const da = la.replace(/\D/g, '')
-  const db = lb.replace(/\D/g, '')
-  if (!da || !db || da === db) return false
-  const sa = usernameSkeleton(la)
-  return sa.length >= NUMBERED_USERNAME_MIN_LETTERS && sa === usernameSkeleton(lb)
+  const la = a.toLowerCase().replace(/_/g, '')
+  const lb = b.toLowerCase().replace(/_/g, '')
+  const numbers = (name: string) => (name.match(/\d+/g) ?? []).map(run => run.replace(/^0+(?=\d)/, '')).join(',')
+  const na = numbers(la)
+  if (!na || na === numbers(lb)) return false
+  const template = (name: string) => name.replace(/\d+/g, '#')
+  return usernameSkeleton(la).length >= NUMBERED_USERNAME_MIN_LETTERS && template(la) === template(lb)
 }
 
 // Scores a numbered series in the batch: names that differ only in their digits.

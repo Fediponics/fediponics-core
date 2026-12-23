@@ -824,7 +824,7 @@ export async function runScanForAccountId(instanceId: string, accountId: string,
       ipqs_cache_hits,
       service_errors,
       warnings: [
-        'Single-account check: signals that compare against other recent accounts (shared IP/subnet/display name/inbox/email domain, similar usernames, shared username templates, duplicate invite requests) are not included. A full scan may score this account higher.',
+        'Single-account check: signals that compare against other recent accounts (shared IP/subnet/display name/inbox/email domain, similar usernames, shared username templates, numbered username series, duplicate invite requests) are not included. A full scan may score this account higher.',
       ],
     }
   } catch (err) {
