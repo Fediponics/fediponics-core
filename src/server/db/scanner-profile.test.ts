@@ -108,7 +108,7 @@ describe('getPublicScannerProfile', () => {
 
     const items = db.getPublicScannerProfile(instanceId, instanceUrl)!.sections.find(s => s.label === 'Username signals')!.items
     const item = (field: string) => items.find(i => i.key === `username_signals.usernameTemplate.${field}`)
-    expect(item('minTailLength')).toMatchObject({ value: 10, default_value: 8 })
+    expect(item('minTailLength')).toMatchObject({ value: 10, default_value: 6 })
     expect(item('prefixMatch')).toMatchObject({ value: 'Exact prefix', default_value: 'Same prefix length' })
     expect(item('digitTails')).toMatchObject({ value: false, default_value: true })
     expect(item('hexTails')).toBeUndefined()

@@ -437,6 +437,11 @@ describe('scoreUsernameTemplates — options', () => {
     expect(scoreUsernameTemplates(short[0], short, { ...base, minTailLength: 12 }).score).toBe(0)
   })
 
+  it('groups short hex tails at the default tail length', () => {
+    const techref = ['techrefe19cb', 'techref573af', 'techref0b4e1']
+    expect(scoreUsernameTemplates(techref[0], techref, base).score).toBe(20)
+  })
+
   it('skips prefixes longer than the maximum prefix length', () => {
     const crypto = ['crypto7a1b2c3d4e5f', 'crypto0e9d8c7b6a5f', 'crypto5f4e3d2c1b0a']
     expect(scoreUsernameTemplates(crypto[0], crypto, base).score).toBe(20)

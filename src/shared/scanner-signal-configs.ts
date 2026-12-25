@@ -323,7 +323,7 @@ export const DEFAULT_USERNAME_SIGNALS: UsernameSignalsConfig = {
   botPattern: { enabled: true, score: 20 },
   similarUsername: { enabled: true, score: 20, minLength: 6, strictness: 'normal' },
   usernameTemplate: {
-    enabled: true, score: 25, minTailLength: 8, maxPrefixLength: 6, prefixMatch: 'length', hexTails: true, digitTails: true,
+    enabled: true, score: 25, minTailLength: 6, maxPrefixLength: 6, prefixMatch: 'length', hexTails: true, digitTails: true,
   },
   numberedUsername: { enabled: true, score: 30 },
 }
