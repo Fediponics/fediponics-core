@@ -12,6 +12,7 @@ export const SIGNAL_LABELS: Record<string, string> = {
   botPattern: 'Username matches a bot naming template',
   similarUsername: 'Username similar to others in batch',
   usernameTemplate: 'Username follows the same template as others in batch',
+  numberedUsername: 'Username matches others in batch except for its numbers',
   // email
   disposableLocal: 'Disposable email provider',
   disposableAlt: 'Disposable email provider (alt list)',

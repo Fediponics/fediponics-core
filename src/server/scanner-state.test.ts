@@ -27,7 +27,7 @@ describe('scanner-state', () => {
       const s = mods.state.getState(instanceId)
       expect(s).toEqual({
         timer: null, lastRunAt: null, lastRunAccountsChecked: 0,
-        lastRunError: null, isScanning: false, isDryRunning: false, rateLimitedUntil: null,
+        lastRunError: null, lastRunErrorAt: null, recentRuns: [], isScanning: false, isDryRunning: false, rateLimitedUntil: null,
         scopeErrorStreak: 0,
       })
     })
@@ -69,6 +69,51 @@ describe('scanner-state', () => {
 
     it('is a no-op for an instance with no state yet', () => {
       expect(() => mods.state.clearScannerError('999999')).not.toThrow()
+    })
+
+    it('clears the error time with the error', () => {
+      const s = mods.state.getState(instanceId)
+      mods.state.setRunError(s, 'oops')
+      mods.state.clearScannerError(instanceId)
+      expect(s.lastRunErrorAt).toBeNull()
+    })
+  })
+
+  describe('setRunError', () => {
+    it('stamps the error time, separate from lastRunAt', () => {
+      const s = mods.state.getState(instanceId)
+      s.lastRunAt = new Date('2026-12-19T08:13:00Z')
+      mods.state.setRunError(s, 'timed out')
+      expect(s.lastRunError).toBe('timed out')
+      expect(s.lastRunErrorAt).toBeInstanceOf(Date)
+      const payload = mods.state.buildScannerStatePayload(instanceId)
+      expect(payload.last_run_error_at).toBe(s.lastRunErrorAt!.toISOString())
+      expect(payload.last_run_at).toBe('2026-12-19T08:13:00.000Z')
+    })
+
+    it('reports null in the payload when there is no error', () => {
+      expect(mods.state.buildScannerStatePayload(instanceId).last_run_error_at).toBeNull()
+    })
+  })
+
+  describe('recordRecentRun', () => {
+    const run = { kind: 'recent' as const, trigger: 'interval' as const, ok: true, checked: 5, actioned: 0, error: null }
+
+    it('keeps runs newest first, stamped, and in the payload', () => {
+      const s = mods.state.getState(instanceId)
+      mods.state.recordRecentRun(s, run)
+      mods.state.recordRecentRun(s, { ...run, ok: false, checked: 0, error: 'timed out' })
+      expect(s.recentRuns.map((r) => r.error)).toEqual(['timed out', null])
+      expect(Date.parse(s.recentRuns[0].at)).not.toBeNaN()
+      expect(mods.state.buildScannerStatePayload(instanceId).recent_runs).toHaveLength(2)
+    })
+
+    it('caps the list at RECENT_RUNS_LIMIT, dropping the oldest', async () => {
+      const { RECENT_RUNS_LIMIT } = await import('../shared/scanner-run-history.js')
+      const s = mods.state.getState(instanceId)
+      for (let i = 0; i < RECENT_RUNS_LIMIT + 5; i++) mods.state.recordRecentRun(s, { ...run, checked: i })
+      expect(s.recentRuns).toHaveLength(RECENT_RUNS_LIMIT)
+      expect(s.recentRuns[0].checked).toBe(RECENT_RUNS_LIMIT + 4)
     })
   })
 

@@ -2024,4 +2024,23 @@ describe('scoreAccount — batch username signals', () => {
     // 2 others: half score on both, similar 10 and template 13; only the template counts.
     expect(batchKeys).toEqual([expect.objectContaining({ key: 'usernameTemplate', score: 13 })])
   })
+
+  it('counts only the highest of similar username, template and numbered series', async () => {
+    const { scoreAccount } = await import('./scanner-scoring.js')
+    const { DEFAULT_USERNAME_SIGNALS } = await import('../shared/scanner-signal-configs.js')
+    const batch = [11, 14, 17, 22, 26, 28, 32, 33, 35, 36, 38].map((n) => `namo${n}lotus`)
+    const usernameSignals = {
+      ...Object.fromEntries(Object.entries(DEFAULT_USERNAME_SIGNALS).map(([k, v]) => [k, { ...v, enabled: false }])),
+      similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: true },
+      usernameTemplate: { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, enabled: true },
+      numberedUsername: { ...DEFAULT_USERNAME_SIGNALS.numberedUsername, enabled: true },
+    }
+    const { signals } = await scoreAccount(
+      makeAccount({ username: 'namo14lotus' }), null, 'https://test.social', 'tok', null,
+      new Map(), new Map(), { usernameSignals } as ScoringOptions, undefined, batch,
+    )
+    const batchKeys = signals.filter((s) => ['similarUsername', 'usernameTemplate', 'numberedUsername'].includes(s.key))
+    // 10 others: similar 35 at its 8+ tier, numbered 45 at its 8+ tier.
+    expect(batchKeys).toEqual([expect.objectContaining({ key: 'numberedUsername', score: 45 })])
+  })
 })

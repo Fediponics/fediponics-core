@@ -6,7 +6,7 @@ import { mastodonFetch } from './scanner-mastodon.js'
 import type { AdminAccount, MastodonStatus, ScoreResult, ScoringOptions } from './scanner-types.js'
 import { createSignalTally } from './scanner-signal-tally.js'
 import { DEFAULT_USERNAME_SIGNALS, DEFAULT_EMAIL_SIGNALS, DEFAULT_ACCOUNT_SIGNALS, DEFAULT_ACTIVITY_SIGNALS, DEFAULT_POST_SIGNALS, DEFAULT_IP_SIGNALS } from '../shared/scanner-signal-configs.js'
-import { scoreUsernameSignals, scoreSimilarUsernames, scoreUsernameTemplates } from './scanner-scoring-username.js'
+import { scoreUsernameSignals, scoreSimilarUsernames, scoreUsernameTemplates, scoreNumberedUsernames } from './scanner-scoring-username.js'
 import { scoreEmailSignals, normalizeEmail, type EmailBatch, type EmailDnsResult } from './scanner-scoring-email.js'
 import { scoreAccountSignals, type InviteRequestBatch } from './scanner-scoring-account.js'
 import { scoreIpSignals, countryLookupIps, ipBucket, type IpCountry, type SubnetBatch } from './scanner-scoring-ip.js'
@@ -245,8 +245,9 @@ export async function scoreAccount(
   // A missing check (caller-built options) reads as off; invalid options fall back to defaults.
   const simResult = scoreSimilarUsernames(account.username, batchUsernames, usernameSignalConfig.similarUsername)
   const tplResult = scoreUsernameTemplates(account.username, batchUsernames, usernameSignalConfig.usernameTemplate)
-  // Name+digits batches (victor12345678 / victor87654321) match both, so only the higher counts.
-  merge(tplResult.score > simResult.score ? tplResult : simResult)
+  const numResult = scoreNumberedUsernames(account.username, batchUsernames, usernameSignalConfig.numberedUsername)
+  // These overlap (victor12345678 / victor87654321 can match all three), so only the highest counts.
+  merge([tplResult, numResult].reduce((best, r) => (r.score > best.score ? r : best), simResult))
 
   if (emailNorm) {
     merge(scoreEmailSignals({

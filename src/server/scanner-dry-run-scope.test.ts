@@ -190,3 +190,46 @@ describe('runScan dry-run scopes', () => {
     expect(result.checked).toBe(0)
   })
 })
+
+describe('runScan recent runs', () => {
+  beforeEach(() => vi.unstubAllGlobals())
+
+  it('records a real run with its trigger, and not a dry run', async () => {
+    const { instanceId, runScan } = await setup()
+    const { getState } = await import('./scanner-state.js')
+    stubMastodon([makeAccount('1'), makeAccount('2')])
+
+    await runScan(instanceId, true)
+    expect(getState(instanceId).recentRuns).toHaveLength(0)
+
+    await runScan(instanceId, false, { trigger: 'interval' })
+    expect(getState(instanceId).recentRuns).toEqual([
+      expect.objectContaining({ kind: 'recent', trigger: 'interval', ok: true, checked: 2, error: null }),
+    ])
+  })
+
+  it('records a timed-out run as failed and dates the error separately from the last success', async () => {
+    const { instanceId, runScan } = await setup()
+    const { getState } = await import('./scanner-state.js')
+    vi.stubGlobal('fetch', vi.fn(async () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }) }))
+
+    const result = await runScan(instanceId, false, { trigger: 'interval' })
+
+    expect(result.error).toMatch(/timed out/)
+    const state = getState(instanceId)
+    expect(state.recentRuns).toEqual([expect.objectContaining({ ok: false, error: result.error })])
+    expect(state.lastRunErrorAt).toBeInstanceOf(Date)
+    expect(state.lastRunAt).toBeNull()
+  })
+
+  it('does not record runs skipped during a rate-limit window', async () => {
+    const { instanceId, runScan } = await setup()
+    const { getState } = await import('./scanner-state.js')
+    getState(instanceId).rateLimitedUntil = new Date(Date.now() + 3600_000)
+
+    const result = await runScan(instanceId, false, { trigger: 'interval' })
+
+    expect(result.error).toBeTruthy()
+    expect(getState(instanceId).recentRuns).toHaveLength(0)
+  })
+})

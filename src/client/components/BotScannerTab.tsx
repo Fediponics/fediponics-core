@@ -25,6 +25,8 @@ import { getScannerExtraSections, getScannerExtraSearch, getScannerEnableNotices
 import SharedSignalsStatus from './scanner/SharedSignalsStatus.tsx'
 import { ScannerStatusPill } from './scanner/ScannerStatusPill.tsx'
 import { ScanAlertsPanel } from './scanner/ScanAlertsPanel.tsx'
+import { RecentRunsPanel, recentRunsVisible } from './scanner/RecentRunsPanel.tsx'
+import type { RecentScanRun } from '../../shared/scanner-run-history.ts'
 import { QuickStartGuide } from './scanner/QuickStartGuide.tsx'
 import { AutoScanCard } from './scanner/AutoScanCard.tsx'
 import { ActionRulesSection } from './scanner/ActionRulesSection.tsx'
@@ -80,6 +82,19 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   // countdowns tick themselves (TimeRemaining).
   const isRateLimited = useIsFuture(config?.rate_limited_until ? Date.parse(config.rate_limited_until) : null)
   const [unavailableAction, setUnavailableAction] = useState<'reject' | 'approve' | null>(null)
+  // Recent runs: null = automatic (shown only after a failed run); the status pill sets it.
+  const [runsOverride, setRunsOverride] = useState<boolean | null>(null)
+  // `pnpm dev` only: ?preview=runs|runs-ok|runs-empty shows example runs (see recent-runs-preview.ts).
+  const [previewRuns, setPreviewRuns] = useState<RecentScanRun[] | null>(null)
+  useEffect(() => {
+    const preview = import.meta.env.DEV ? new URLSearchParams(window.location.search).get('preview') : null
+    if (!preview?.startsWith('runs')) return
+    let cancelled = false
+    import('./scanner/recent-runs-preview.ts').then(({ RECENT_RUNS_PREVIEWS }) => {
+      if (!cancelled) setPreviewRuns(RECENT_RUNS_PREVIEWS[preview] ?? RECENT_RUNS_PREVIEWS.runs)
+    })
+    return () => { cancelled = true }
+  }, [])
   // 'unknown' (lookup failed) doesn't block: with no queue, neither ever fires.
   const [registrationMode, setRegistrationMode] = useState<RegistrationMode>('unknown')
   useEffect(() => {
@@ -331,6 +346,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
   if (loadingConfig) return <div className="text-center py-12 text-gray-400">Loading...</div>
 
   const isActivelyScanning = config?.is_scanning || running || dryRunning || config?.is_dry_running
+  const recentRuns = previewRuns ?? config?.recent_runs ?? []
+  const showRecentRuns = recentRunsVisible(recentRuns, runsOverride)
   const rateLimitedUntil = config?.rate_limited_until ? new Date(config.rate_limited_until) : null
 
   // Warn when the scanner's *selected* token can't perform the writes the
@@ -374,7 +391,12 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
     <div className="space-y-6">
       <div className="flex items-center gap-3">
         <h2 className="text-xl font-bold text-gray-900">Bot Scanner</h2>
-        <ScannerStatusPill scanning={!!isActivelyScanning} enabled={!!config?.enabled} />
+        <ScannerStatusPill
+          scanning={!!isActivelyScanning}
+          enabled={!!config?.enabled}
+          pressed={showRecentRuns}
+          onClick={() => setRunsOverride(!showRecentRuns)}
+        />
         {!guideOpen && (
           <button
             onClick={() => setGuideOpen(true)}
@@ -399,6 +421,8 @@ export default function BotScannerTab({ instanceUrl, appRole, currentUsername = 
 
       {/* Scan alerts — real errors and service warnings */}
       <ScanAlertsPanel config={config} isRateLimited={isRateLimited} onClear={clearAlerts} />
+      {/* Opened by the pill: start expanded. Shown on its own after a failure: start collapsed. */}
+      {showRecentRuns && <RecentRunsPanel runs={recentRuns} defaultOpen={runsOverride === true} />}
 
       {guideOpen && (
         <QuickStartGuide

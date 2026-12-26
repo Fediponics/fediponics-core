@@ -1,6 +1,6 @@
 import { DEFAULT_USERNAME_SIGNALS, effectiveMatchTiers, matchTierScore, withValidSimilarUsernameOptions, withValidUsernameTemplateOptions } from '../shared/scanner-signal-configs.js'
 import type {
-  SimilarUsernameSignalCheck, SimilarUsernameStrictness, UsernameSignalsConfig, UsernameTemplateOptions, UsernameTemplateSignalCheck,
+  SimilarUsernameSignalCheck, SimilarUsernameStrictness, TieredSignalCheck, UsernameSignalsConfig, UsernameTemplateOptions, UsernameTemplateSignalCheck,
 } from '../shared/scanner-signal-configs.js'
 import { createSignalTally, type SignalScore } from './scanner-signal-tally.js'
 
@@ -217,6 +217,42 @@ export function scoreSimilarUsernames(
     score: pts,
     reasons: [`Username similar to ${who} in this scan batch (${listed}${more}) (+${pts})`],
     signals: [{ key: 'similarUsername', score: pts, detail: String(matches.length) }],
+  }
+}
+
+export const NUMBERED_USERNAME_MIN_LETTERS = 6
+
+// Same letters, different numbers in the same places (namo35lotus /
+// namo38lotus). Underscores are ignored; leading zeros don't make a new number.
+export function isNumberedUsernameMatch(a: string, b: string): boolean {
+  const la = a.toLowerCase().replace(/_/g, '')
+  const lb = b.toLowerCase().replace(/_/g, '')
+  const numbers = (name: string) => (name.match(/\d+/g) ?? []).map(run => run.replace(/^0+(?=\d)/, '')).join(',')
+  const na = numbers(la)
+  if (!na || na === numbers(lb)) return false
+  const template = (name: string) => name.replace(/\d+/g, '#')
+  return usernameSkeleton(la).length >= NUMBERED_USERNAME_MIN_LETTERS && template(la) === template(lb)
+}
+
+// Scores a numbered series in the batch: names that differ only in their digits.
+export function scoreNumberedUsernames(
+  username: string,
+  batchUsernames: readonly string[],
+  check: TieredSignalCheck | undefined,
+): SignalScore {
+  const empty = { score: 0, reasons: [], signals: [] }
+  if (check?.enabled !== true || typeof check.score !== 'number' || batchUsernames.length < 2) return empty
+  const matches = batchUsernames.filter((other) => isNumberedUsernameMatch(username, other))
+  if (!matches.length) return empty
+  const pts = matchTierScore(effectiveMatchTiers(check, 'numberedUsername'), matches.length)
+  if (pts <= 0) return empty
+  const listed = matches.slice(0, SIMILAR_USERNAME_MAX_LISTED).map((m) => `@${m}`).join(', ')
+  const more = matches.length > SIMILAR_USERNAME_MAX_LISTED ? `, +${matches.length - SIMILAR_USERNAME_MAX_LISTED} more` : ''
+  const who = matches.length === 1 ? 'another account' : `${matches.length} other accounts`
+  return {
+    score: pts,
+    reasons: [`Username matches ${who} in this scan batch except for its numbers (${listed}${more}) (+${pts})`],
+    signals: [{ key: 'numberedUsername', score: pts, detail: String(matches.length) }],
   }
 }
 

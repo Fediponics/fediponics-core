@@ -152,6 +152,7 @@ describe('scanner config', () => {
         ...DEFAULT_USERNAME_SIGNALS, hex: { enabled: false, score: 30 },
         similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
         usernameTemplate: { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, enabled: false },
+        numberedUsername: { ...DEFAULT_USERNAME_SIGNALS.numberedUsername, enabled: false },
       })
       expect(config.email_signals.stopForumSpam).toEqual({ enabled: true, score: 90, useBlacklist: false, hashEmail: true })
       // A corrupt group falls back to the baseline, not to all-off.
@@ -214,6 +215,7 @@ describe('scanner config', () => {
         ...LEGACY_SIGNAL_BASELINE.username_signals,
         similarUsername: { ...DEFAULT_USERNAME_SIGNALS.similarUsername, enabled: false },
         usernameTemplate: { ...DEFAULT_USERNAME_SIGNALS.usernameTemplate, enabled: false },
+        numberedUsername: { ...DEFAULT_USERNAME_SIGNALS.numberedUsername, enabled: false },
       })
     })
   })
