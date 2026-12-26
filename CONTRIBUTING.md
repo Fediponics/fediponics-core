@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Node.js 24+
+- Node.js 26+ (`.nvmrc` pins it; better-sqlite3 fails under Node 24 in tests)
 - pnpm 10+
 
 ## Setup
