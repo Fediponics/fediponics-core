@@ -1,14 +1,11 @@
 # Fediponics Core
 
-The open-source core of [Fediponics](https://fediponics.com) — a self-hostable
-Mastodon moderation app: per-instance bot scanning, account scoring, reports,
-federation/blocklist management, and an admin dashboard. The hosted commercial
-product (multi-tenant operator tooling, billing, etc.) is built on top of this
-core.
-
-> **Note:** This repository is a downstream mirror. Development happens in a
-> private monorepo where this code lives under `src/core/`; changes are synced
-> here. See [Contributing](#contributing) for how to propose changes.
+The source-available core of [Fediponics](https://fediponics.com) — a
+self-hostable Mastodon moderation app: per-instance bot scanning, account
+scoring, reports, federation/blocklist management, and an admin dashboard. The
+hosted commercial product (multi-tenant operator tooling, billing, etc.) is
+built on top of this core. Licensed under the
+[PolyForm Perimeter License](#license).
 
 ## What's inside
 
@@ -21,7 +18,7 @@ core.
 
 ## Requirements
 
-- Node.js >= 24
+- Node.js >= 26
 - pnpm 10
 
 ## Run it
