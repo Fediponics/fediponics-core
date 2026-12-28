@@ -37,6 +37,15 @@ This build is locked to a single instance: set `INSTANCE_DOMAIN` to your Mastodo
 host (bare hostname, e.g. `mastodon.example.com`). Only that instance's admins and
 moderators can sign in, and sign-in stays disabled until the variable is set.
 
+## Running it? Say hi
+
+Core doesn't report installs, so the only way we know you're running it is if
+you tell us. Say hi in the
+[welcome discussion](https://github.com/Fediponics/fediponics-core/discussions/23):
+how setup went and what's missing both help decide what to improve. If you'd
+rather not post publicly, message
+[@fediponics on Mastodon](https://gardenstate.social/@fediponics).
+
 ## Develop
 
 ```sh
